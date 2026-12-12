@@ -8,26 +8,32 @@ const {renderMarkdown,splitThinkAndReply} = await import('data:text/javascript;b
 const main = read('main');
 const start = main.indexOf('  async runFallbackIntentTurn(');
 const end = main.indexOf('  recordTurnToMemoryHub(',start);
-if (start < 0 || end <= start) throw Error('Review fixture requires update');
-for (const prompt of ['最近的文件','如何暂停音乐？']) {
-  const calls = [];
-  const client = runInNewContext('({' + main.slice(start,end) + '})',{
-    async moduleRpc(domain,action,payload) {
-      calls.push([action,payload]);
-      return {ok:true,result:{}};
-    },
-    async rpc(method,params) {
-      calls.push([method,params]);
-      return {aborted:true};
-    }
-  });
-  client.incognitoMode = true;
-  client.populateAssistantBubble = async () => {};
-  await client.runFallbackIntentTurn(prompt,prompt,null,{},{},0,new AbortController().signal);
-  console.log(prompt,JSON.stringify(calls));
+if (start < 0) {
+  if (main.includes("'submit_intent'") || main.includes("'record_conversation_turn'"))
+    throw Error('Unsafe client fallback or duplicate writer');
+  if (splitThinkAndReply('<think>测试').reply) throw Error('Preview leaked');
+  console.log('Legacy fallback removed. Run scripts/test-audit-web.py for live DOM and RPC assertions.');
+} else {
+  for (const prompt of ['最近的文件','如何暂停音乐？']) {
+    const calls = [];
+    const client = runInNewContext('({' + main.slice(start,end) + '})',{
+      async moduleRpc(domain,action,payload) {
+        calls.push([action,payload]);
+        return {ok:true,result:{}};
+      },
+      async rpc(method,params) {
+        calls.push([method,params]);
+        return {aborted:true};
+      }
+    });
+    client.incognitoMode = true;
+    client.populateAssistantBubble = async () => {};
+    await client.runFallbackIntentTurn(prompt,prompt,null,{},{},0,new AbortController().signal);
+    console.log(prompt,JSON.stringify(calls));
+  }
+  const partial = '<think>测试';
+  console.log('preview',splitThinkAndReply(partial).reply || partial);
 }
-const partial = '<think>测试';
-console.log('preview',splitThinkAndReply(partial).reply || partial);
 const chunk = '**结果** abc12345\n';
 function trial(batch) {
   const el = {querySelectorAll:()=>[]};
