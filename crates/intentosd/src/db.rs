@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_v0_1_shell.sql");
+const MIGRATION_0004: &str = include_str!("../migrations/0004_memory_order.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_v0_2_step_ledger.sql");
 
 /// Persistent execution state for a side-effecting or audited step in `step_execution_log` (`H03`).
@@ -176,6 +177,16 @@ impl StateDb {
             )?;
         }
 
+        if current_ver < 4 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(MIGRATION_0004)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (4, ?1)",
+                params![Utc::now().to_rfc3339()],
+            )?;
+            tx.commit()?;
+        }
+
         let db = Self {
             conn: Mutex::new(conn),
         };
@@ -191,6 +202,7 @@ impl StateDb {
         conn.execute_batch(MIGRATION_0001)?;
         conn.execute_batch(MIGRATION_0002)?;
         conn.execute_batch(MIGRATION_0003)?;
+        conn.execute_batch(MIGRATION_0004)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -667,7 +679,7 @@ impl StateDb {
     pub fn list_active_memories(&self) -> anyhow::Result<Vec<(String, String, String)>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, subject, value FROM memories WHERE status = 'active' ORDER BY updated_at DESC LIMIT 50",
+            "SELECT id, subject, value FROM memories WHERE status = 'active' ORDER BY updated_at DESC, id DESC LIMIT 50",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         let mut out = Vec::new();
@@ -681,7 +693,7 @@ impl StateDb {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, mem_type, scope_kind, scope_id, subject, value, confidence, created_at, updated_at
-             FROM memories WHERE status = 'active' ORDER BY updated_at DESC LIMIT 100",
+             FROM memories WHERE status = 'active' ORDER BY updated_at DESC, id DESC LIMIT 100",
         )?;
         let rows = stmt.query_map([], |r| {
             let sk: String = r.get(2)?;
@@ -708,7 +720,7 @@ impl StateDb {
     pub fn get_memory_value(&self, subject: &str) -> Option<String> {
         let conn = self.conn.lock().ok()?;
         conn.query_row(
-            "SELECT value FROM memories WHERE subject = ?1 AND status = 'active' ORDER BY updated_at DESC LIMIT 1",
+            "SELECT value FROM memories WHERE subject = ?1 AND status = 'active' ORDER BY updated_at DESC, id DESC LIMIT 1",
             params![subject],
             |r| r.get(0),
         )
@@ -1646,5 +1658,30 @@ mod tests {
                 .contains("sk-liveCrashSecretToken1234567890abcd")
         );
         assert!(valid_cp.checkpoint_json.contains("[REDACTED_SECRET]"));
+    }
+
+    #[test]
+    fn audit_memory_order_migration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.db");
+        let db = StateDb::open(&path).unwrap();
+        db.conn.lock().unwrap().execute_batch("DROP INDEX idx_active_memories_recent; DROP INDEX idx_active_memories_subject; DELETE FROM schema_version WHERE version=4;").unwrap();
+        drop(db);
+        for db in [
+            StateDb::open(&path).unwrap(),
+            StateDb::open_in_memory().unwrap(),
+        ] {
+            let conn = db.conn.lock().unwrap();
+            for (filter, index) in [
+                ("", "idx_active_memories_recent"),
+                ("subject='x' AND ", "idx_active_memories_subject"),
+            ] {
+                let sql = format!(
+                    "EXPLAIN QUERY PLAN SELECT value FROM memories WHERE {filter}status='active' ORDER BY updated_at DESC, id DESC LIMIT 1"
+                );
+                let plan: String = conn.query_row(&sql, [], |row| row.get(3)).unwrap();
+                assert!(plan.contains(index), "{plan}");
+            }
+        }
     }
 }

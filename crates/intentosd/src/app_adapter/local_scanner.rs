@@ -40,7 +40,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::process::Command as TokioCommand;
 use tokio::time::timeout;
@@ -408,7 +408,9 @@ struct ScanCacheKey {
 struct CachedScanState {
     created_at: Instant,
     dirs_fingerprint: u64,
-    catalog: DeepScanCatalog,
+    records: Arc<Vec<RawDesktopRecord>>,
+    live_at: Instant,
+    catalog: Arc<DeepScanCatalog>,
 }
 
 static DEEP_SCAN_CACHE: OnceLock<Mutex<HashMap<ScanCacheKey, CachedScanState>>> = OnceLock::new();
@@ -1991,80 +1993,44 @@ pub async fn deep_scan_local_software(
         include_hidden: options.include_hidden,
     };
 
-    if !options.force_refresh {
-        let fast_fp = compute_scan_dirs_fingerprint(&scan_dirs, registry);
-        if let Ok(guard) = deep_scan_cache().lock()
-            && let Some(state) = guard.get(&cache_key)
-            && state.dirs_fingerprint == fast_fp
-            && state.created_at.elapsed() < SCAN_CACHE_TTL
+    // Cache the parsed desktop files independently of the volatile process snapshot.
+    // Concurrent callers share work, and no background refresh runs while idle.
+    let singleflight = deep_scan_singleflight().lock().await;
+    let dirs = scan_dirs.clone();
+    let reg = registry.clone();
+    let dirs_fingerprint =
+        tokio::task::spawn_blocking(move || compute_scan_dirs_fingerprint(&dirs, &reg))
+            .await
+            .expect("directory fingerprint worker");
+    let cached = deep_scan_cache().lock().ok().and_then(|guard| {
+        let state = guard.get(&cache_key)?;
+        if state.dirs_fingerprint != dirs_fingerprint
+            || (state.created_at < request_started_at
+                && (options.force_refresh || state.created_at.elapsed() >= SCAN_CACHE_TTL))
         {
-            return filter_catalog(state.catalog.clone(), options, true);
+            return None;
         }
-    }
-
-    // Single-flight coalescing guard: serialize full scans so concurrent callers coalesce onto one pass.
-    let _singleflight_guard = deep_scan_singleflight().lock().await;
-    let dirs_fingerprint = compute_scan_dirs_fingerprint(&scan_dirs, registry);
-    if let Ok(guard) = deep_scan_cache().lock()
-        && let Some(state) = guard.get(&cache_key)
-        && state.dirs_fingerprint == dirs_fingerprint
-        && ((!options.force_refresh && state.created_at.elapsed() < SCAN_CACHE_TTL)
-            || state.created_at >= request_started_at)
-    {
-        return filter_catalog(state.catalog.clone(), options, true);
-    }
-
-    DEEP_SCAN_EXECUTION_COUNT.fetch_add(1, Ordering::AcqRel);
-
-    // 1. Read & parse `.desktop` entries across all configured sources; higher-priority dirs override lower-priority dirs while merging metadata.
-    let mut merged_by_id: BTreeMap<String, RawDesktopRecord> = BTreeMap::new();
-    for (dir, kind) in &scan_dirs {
-        let Ok(rd) = fs::read_dir(dir) else {
-            continue;
-        };
-        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-        paths.sort();
-        for p in paths {
-            if p.extension().and_then(|s| s.to_str()) != Some("desktop") {
-                continue;
-            }
-            let Some(rec) = parse_raw_desktop_file(&p, kind) else {
-                continue;
-            };
-            let key = rec.desktop_id.clone();
-            if let Some(existing) = merged_by_id.get(&key) {
-                let combined = merge_user_override(rec, existing);
-                merged_by_id.insert(key, combined);
-            } else {
-                merged_by_id.insert(key, rec);
-            }
+        let fresh = state.live_at >= request_started_at
+            || (!options.only_running && state.live_at.elapsed() < Duration::from_secs(1));
+        Some((
+            state.created_at,
+            Arc::clone(&state.records),
+            fresh.then(|| Arc::clone(&state.catalog)),
+        ))
+    });
+    let (created_at, records, cache_hit) = match cached {
+        Some((_, _, Some(catalog))) => {
+            drop(singleflight);
+            return filter_catalog((*catalog).clone(), options, true);
         }
-    }
-
-    // 2. Harvest `x-scheme-handler/*` from hidden URL-handler companion `.desktop` files onto their visible parent apps.
-    let mut harvested_schemes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for rec in merged_by_id.values() {
-        if !rec.uri_schemes.is_empty() {
-            for parent_stem in url_handler_parent_candidates(&rec.stem_id) {
-                let entry = harvested_schemes.entry(parent_stem).or_default();
-                for s in &rec.uri_schemes {
-                    if !entry.iter().any(|x| x.eq_ignore_ascii_case(s)) {
-                        entry.push(s.clone());
-                    }
-                }
-            }
+        Some((created, records, None)) => (created, records, true),
+        None => {
+            let rows = tokio::task::spawn_blocking(move || read_desktop_records(scan_dirs))
+                .await
+                .expect("desktop parsing worker");
+            (Instant::now(), Arc::new(rows), false)
         }
-    }
-    for rec in merged_by_id.values_mut() {
-        let stem_lc = rec.stem_id.to_ascii_lowercase();
-        if let Some(extra_schemes) = harvested_schemes.get(&stem_lc) {
-            for s in extra_schemes {
-                if !rec.uri_schemes.iter().any(|x| x.eq_ignore_ascii_case(s)) {
-                    rec.uri_schemes.push(s.clone());
-                }
-            }
-        }
-    }
+    };
 
     // 3. Gather live runtime state cleanly
     let tray_apps = if options.scan_dirs.is_empty() {
@@ -2077,8 +2043,14 @@ pub async fn deep_scan_local_software(
     } else {
         Vec::new()
     };
-    let running_procs = snapshot_user_running_processes();
-    let companion_cli_tools = detect_companion_cli_tools();
+    let (running_procs, companion_cli_tools) = tokio::task::spawn_blocking(|| {
+        (
+            snapshot_user_running_processes(),
+            detect_companion_cli_tools(),
+        )
+    })
+    .await
+    .expect("software runtime snapshot");
 
     // 4. Filter visible entries, classify into 9 categories, correlate runtime & synthesize actions
     let mut apps = Vec::new();
@@ -2090,7 +2062,7 @@ pub async fn deep_scan_local_software(
         cat_counts.insert(cat.id, (0, 0));
     }
 
-    for rec in merged_by_id.into_values() {
+    for rec in records.iter().cloned() {
         let _ = &rec.entry_type;
         if is_pure_uninstaller_entry(&rec) && !options.include_hidden {
             continue;
@@ -2274,6 +2246,7 @@ pub async fn deep_scan_local_software(
         cached: false,
     };
 
+    let full_catalog = Arc::new(full_catalog);
     if let Ok(mut guard) = deep_scan_cache().lock() {
         if guard.len() >= 16
             && !guard.contains_key(&cache_key)
@@ -2287,14 +2260,73 @@ pub async fn deep_scan_local_software(
         guard.insert(
             cache_key,
             CachedScanState {
-                created_at: Instant::now(),
+                created_at,
                 dirs_fingerprint,
-                catalog: full_catalog.clone(),
+                records,
+                live_at: Instant::now(),
+                catalog: Arc::clone(&full_catalog),
             },
         );
     }
 
-    filter_catalog(full_catalog, options, false)
+    drop(singleflight);
+    filter_catalog((*full_catalog).clone(), options, cache_hit)
+}
+
+fn read_desktop_records(scan_dirs: Vec<(PathBuf, &'static str)>) -> Vec<RawDesktopRecord> {
+    DEEP_SCAN_EXECUTION_COUNT.fetch_add(1, Ordering::AcqRel);
+
+    // 1. Read & parse `.desktop` entries across all configured sources; higher-priority dirs override lower-priority dirs while merging metadata.
+    let mut merged_by_id: BTreeMap<String, RawDesktopRecord> = BTreeMap::new();
+    for (dir, kind) in &scan_dirs {
+        let Ok(rd) = fs::read_dir(dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            if p.extension().and_then(|s| s.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Some(rec) = parse_raw_desktop_file(&p, kind) else {
+                continue;
+            };
+            let key = rec.desktop_id.clone();
+            if let Some(existing) = merged_by_id.get(&key) {
+                let combined = merge_user_override(rec, existing);
+                merged_by_id.insert(key, combined);
+            } else {
+                merged_by_id.insert(key, rec);
+            }
+        }
+    }
+
+    // 2. Harvest `x-scheme-handler/*` from hidden URL-handler companion `.desktop` files onto their visible parent apps.
+    let mut harvested_schemes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for rec in merged_by_id.values() {
+        if !rec.uri_schemes.is_empty() {
+            for parent_stem in url_handler_parent_candidates(&rec.stem_id) {
+                let entry = harvested_schemes.entry(parent_stem).or_default();
+                for s in &rec.uri_schemes {
+                    if !entry.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+                        entry.push(s.clone());
+                    }
+                }
+            }
+        }
+    }
+    for rec in merged_by_id.values_mut() {
+        let stem_lc = rec.stem_id.to_ascii_lowercase();
+        if let Some(extra_schemes) = harvested_schemes.get(&stem_lc) {
+            for s in extra_schemes {
+                if !rec.uri_schemes.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+                    rec.uri_schemes.push(s.clone());
+                }
+            }
+        }
+    }
+
+    merged_by_id.into_values().collect()
 }
 
 // ============================================================================
@@ -5719,6 +5751,16 @@ mod tests {
             "warm deep_scan_local_software hit took {:?}",
             warm_elapsed
         );
+        assert_eq!(deep_scan_execution_count() - before_scans, 1);
+
+        // A live-only refresh must not parse the desktop files again.
+        let live = LocalScanOptions {
+            only_running: true,
+            ..opts.clone()
+        };
+        let live_cat = deep_scan_local_software(None, &reg, &live).await;
+        assert!(live_cat.cached);
+        assert!(live_cat.apps.iter().all(|app| app.is_running));
         assert_eq!(deep_scan_execution_count() - before_scans, 1);
 
         // 3. Adding a new `.desktop` file invalidates directory fingerprint immediately without force_refresh!
