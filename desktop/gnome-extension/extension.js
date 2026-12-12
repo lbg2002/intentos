@@ -914,7 +914,19 @@ export default class IntentOsQuickChatExtension extends Extension {
     }
 
     _setIncognito(enabled) {
+        if (this._turnBusy) {
+            if (this._privSwitchItem?.state !== this._incognito)
+                this._privSwitchItem?.setToggleState(this._incognito);
+            return;
+        }
+        if (this._incognito === Boolean(enabled)) return;
         this._incognito = Boolean(enabled);
+        this._inputHistory = [];
+        this._mentionHints = [];
+        this._mentionStrip?.hide();
+        if (this._memoryOpen) this._toggleMemoryStrip();
+        this._setClipboardContext('');
+        this._startNewSession();
         if (this._incogBtn) {
             this._incogBtn.set_style_class_name(
                 this._incognito ? 'intentos-icon-btn intentos-icon-btn-active' : 'intentos-icon-btn'
@@ -1479,6 +1491,7 @@ export default class IntentOsQuickChatExtension extends Extension {
     // Personal Memory Hub & Software Translation Quick View (`🧠`)
     // ------------------------------------------------------------------
     _toggleMemoryStrip() {
+        if (this._incognito && !this._memoryOpen) return;
         this._memoryOpen = !this._memoryOpen;
         if (this._memoryOpen) {
             this._switcherOpen = false;
@@ -1609,6 +1622,7 @@ export default class IntentOsQuickChatExtension extends Extension {
     }
 
     async _refreshMemoryAsync(reRender = false) {
+        if (this._incognito) return;
         try {
             const dash = await this._moduleRpc('memory_hub', 'get_memory_dashboard', {});
             if (dash && typeof dash === 'object')
@@ -1979,7 +1993,7 @@ export default class IntentOsQuickChatExtension extends Extension {
     }
 
     _updateMentionStrip(text) {
-        if (!this._mentionStrip)
+        if (this._incognito || !this._mentionStrip)
             return;
         const match = /(?:^|\s)@([^\s@]*)$/.exec(text || '');
         if (!match) {
@@ -3020,7 +3034,7 @@ export default class IntentOsQuickChatExtension extends Extension {
                 pending_approval: null,
             };
         } finally {
-            this._stopTurnEventPolling();
+            if (token === this._activeTurnToken) this._stopTurnEventPolling();
             if (this._activeTurnId === clientTurnId)
                 this._activeTurnId = null;
         }
@@ -3032,7 +3046,7 @@ export default class IntentOsQuickChatExtension extends Extension {
             return;
 
         this._setBusyState(false);
-        if (turnResult?.session_id)
+        if (!this._incognito && turnResult?.session_id)
             this._sessionId = String(turnResult.session_id);
         if (!this._visible)
             this._hasUnread = true;
@@ -3079,99 +3093,11 @@ export default class IntentOsQuickChatExtension extends Extension {
                 };
             }
         } catch (_bridgeErr) {
-            // Fall through to `submit_intent`
+            // Only the daemon can establish whether execution has started.
         }
-
-        const combined = clipCtx ? `${text}\n\n[剪贴板/选区内容]:\n${clipCtx.slice(0, 2000)}` : text;
-        const res = await this._rpcCall({
-            method: 'submit_intent',
-            params: {
-                protocol_version: 1,
-                text: combined,
-                session_id: this._incognito ? null : this._sessionId,
-                force_agent: false,
-                cwd: GLib.get_home_dir(),
-                incognito: this._incognito,
-            },
-        });
-
-        let replyMd = '';
-        if (res?.kind === 'passthrough' && res?.passthrough) {
-            const stdout = String(res.passthrough.stdout || '').trim();
-            replyMd = String(res.passthrough.message || '命令已执行');
-            if (stdout)
-                replyMd += `\n\`\`\`text\n${stdout}\n\`\`\``;
-        } else {
-            replyMd = String(res?.assistant_message || res?.goal || '✓ 已执行完成');
-            if (res?.handoff_command)
-                replyMd += `\n\n建议命令：\n\`\`\`bash\n${res.handoff_command}\n\`\`\``;
-        }
-
-        const csets = Array.isArray(res?.changeset_ids) ? res.changeset_ids : [];
-        const latestCs = csets.length > 0 ? csets[csets.length - 1] : null;
-        const route = String(res?.route || 'L0');
-        const pending = (res?.status === 'awaiting_approval' || res?.pending_approval)
-            ? (res.pending_approval || null)
-            : null;
-
-        let synthDots = [];
-        if (pending) {
-            synthDots = [{
-                kind: 'approval',
-                color: 'amber',
-                title: `待审批: ${pending.capability_id || ''}`,
-                detail: `${pending.summary || ''}\n${pending.diff_preview || ''}`.trim(),
-            }];
-        } else if (Array.isArray(res?.steps) && res.steps.length > 0) {
-            synthDots = res.steps.filter(s => s && typeof s === 'object').map(st => {
-                const cap = String(st.capability_id || st.tool || st.name || route);
-                const failed = st.ok === false || ['failed', 'error', 'denied'].includes(String(st.status || '').toLowerCase());
-                const unver = !failed && this._isUnverifiedStepOrDot(st);
-                return {
-                    kind: failed ? 'tool_err' : (unver ? 'tool_unverified' : 'tool_ok'),
-                    color: failed ? 'red' : (unver ? 'blue' : 'green'),
-                    title: `${cap} · ${failed ? '执行失败' : (unver ? '已发送请求（待桌面响应）' : '已验证完成')}`,
-                    detail: String(st.summary || st.detail || JSON.stringify(st, null, 2)),
-                    changeset_id: st.changeset_id || latestCs,
-                };
-            });
-        }
-        if (synthDots.length === 0) {
-            const failedTurn = ['failed', 'error', 'denied'].includes(String(res?.status || '').toLowerCase());
-            const unverTurn = !failedTurn && (
-                this._isUnverifiedStepOrDot(res) ||
-                replyMd.includes('待桌面响应') ||
-                replyMd.includes('未验证')
-            );
-            synthDots = [{
-                kind: failedTurn ? 'tool_err' : (unverTurn ? 'tool_unverified' : 'tool_ok'),
-                color: failedTurn ? 'red' : (unverTurn ? 'blue' : 'green'),
-                title: failedTurn
-                    ? `${route} 执行失败`
-                    : (unverTurn ? `${route} 已发送请求（待桌面响应）` : `${route} 系统能力已执行`),
-                detail: `${unverTurn ? '⏳ 验证状态: 已发送请求（待桌面响应 / RequestedUnverified）\n' : ''}状态: ${res?.status || 'completed'}${latestCs ? `\n变更集: ${latestCs}` : ''}`,
-                changeset_id: latestCs,
-            }];
-        }
-
-        const outSid = res?.session_id || this._sessionId;
-        if (!this._incognito) {
-            this._moduleRpc('memory_hub', 'record_conversation_turn', {
-                session_id: outSid,
-                user_text: text,
-                assistant_text: replyMd,
-                tool_steps: synthDots,
-                incognito: false,
-            }).catch(() => {});
-        }
-
         return {
-            session_id: outSid,
-            backend_used: route,
-            model_used: '',
-            reply_markdown: replyMd,
-            trace_dots: synthDots,
-            pending_approval: pending,
+            turn_id: clientTurnId, task_status: 'recovery_required', recovery_required: true,
+            reply_markdown: '结果待核验。未自动重复执行。', trace_dots: [], pending_approval: null,
         };
     }
 

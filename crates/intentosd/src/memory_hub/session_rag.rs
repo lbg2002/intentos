@@ -257,6 +257,14 @@ pub fn record_conversation_turn(
     core: &IntentOsCore,
     input: &RecordTurnInput,
 ) -> anyhow::Result<RecordTurnOutcome> {
+    record_turn_once(core,input,None)
+}
+
+pub(super) fn record_turn_once(
+    core: &IntentOsCore,
+    input: &RecordTurnInput,
+    turn_id: Option<&str>,
+) -> anyhow::Result<RecordTurnOutcome> {
     let fallback_sid = input
         .session_id
         .as_deref()
@@ -300,27 +308,6 @@ pub fn record_conversation_turn(
         &known_apps,
         None,
     );
-    let persisted_entities = upsert_entity_mentions(&db, &extracted_candidates, &session_id)?;
-
-    // Update long-term file & software usage counters for concrete actions
-    let mut updated_files = 0usize;
-    let mut updated_apps = 0usize;
-    for ent in &persisted_entities {
-        if ent.entity_kind == "file"
-            && ent.canonical_value.starts_with('/')
-            && !core.fs_engine.is_forbidden(Path::new(&ent.canonical_value))
-            && ent.action_verb != "mention"
-        {
-            record_file_usage(&db, &ent.canonical_value, Some("IntentOS"), 1)?;
-            updated_files += 1;
-        } else if ent.entity_kind == "app"
-            && ent.action_verb == "launch"
-            && record_app_launch(&db, &ent.canonical_value, 1)?
-        {
-            updated_apps += 1;
-        }
-    }
-
     // Persist session & messages (scrubbing secrets)
     let now = Utc::now();
     let now_rfc = now.to_rfc3339();
@@ -337,17 +324,28 @@ pub fn record_conversation_turn(
         },
         80,
     );
-    let entity_labels: Vec<String> = persisted_entities
+    let entity_labels: Vec<String> = extracted_candidates
         .iter()
         .map(|e| e.canonical_value.clone())
         .collect();
 
-    let user_msg_id = format!("msg_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    // Only a committed transcript can own usage updates. Explicitly repeated prompts
+    // have different turn IDs. Legacy callers without IDs remain independent.
+    let user_msg_id = match turn_id.filter(|id| !id.trim().is_empty()) {
+        Some(id) => {
+            use sha2::{Digest,Sha256};
+            format!("msg_{:x}",Sha256::digest(serde_json::to_vec(&(&session_id,id,"final"))?))
+        }
+        None => format!("msg_{}", uuid::Uuid::new_v4().simple()),
+    };
     let asst_msg_id = format!("msg_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
 
     {
         let mut conn = db.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if turn_id.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM chat_messages WHERE id=?1)",params![user_msg_id],|r|r.get::<_,bool>(0))? {
+            return Ok(RecordTurnOutcome {recorded:false,incognito:false,session_id,extracted_entities:vec![],updated_files:0,updated_apps:0});
+        }
 
         let msg_delta = if clean_asst.trim().is_empty() {
             1i64
@@ -424,6 +422,27 @@ pub fn record_conversation_turn(
         }
 
         tx.commit()?;
+    }
+
+    let persisted_entities = upsert_entity_mentions(&db, &extracted_candidates, &session_id)?;
+
+    // Update long-term file & software usage counters for concrete actions
+    let mut updated_files = 0usize;
+    let mut updated_apps = 0usize;
+    for ent in &persisted_entities {
+        if ent.entity_kind == "file"
+            && ent.canonical_value.starts_with('/')
+            && !core.fs_engine.is_forbidden(Path::new(&ent.canonical_value))
+            && ent.action_verb != "mention"
+        {
+            record_file_usage(&db, &ent.canonical_value, Some("IntentOS"), 1)?;
+            updated_files += 1;
+        } else if ent.entity_kind == "app"
+            && ent.action_verb == "launch"
+            && record_app_launch(&db, &ent.canonical_value, 1)?
+        {
+            updated_apps += 1;
+        }
     }
 
     Ok(RecordTurnOutcome {

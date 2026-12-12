@@ -905,6 +905,7 @@ pub async fn send_quick_chat_turn_with_options(
             core,
             "record_conversation_turn",
             json!({
+                "turn_id": turn_id,
                 "session_id": session.session_id,
                 "user_text": text,
                 "assistant_text": outcome.reply_markdown,
@@ -929,6 +930,7 @@ pub async fn send_quick_chat_turn_with_options(
         "task_id": outcome.task_id,
         "session_id": session.session_id,
         "status": turn_status,
+        "memory_owner": "daemon",
         "execution_mode": outcome.execution_mode,
         "privacy_policy": privacy,
         "structured_intent": structured_intent,

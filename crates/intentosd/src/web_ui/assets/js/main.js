@@ -7,7 +7,7 @@
  * 2. Slide-over `🧠` Memory & Software Translation Adapter Popover + `@` Mention Menu
  * 3. `📋` Clipboard Context Attach, `🕒` Session Switcher, `+` (`Ctrl+N`) New Chat, `🔒` Incognito, `⚙` 11-Page Settings Modal
  * 4. Incremental Markdown Chat Stream + `20px` Colored `Trace Dots` (`thinking`/`memory`/`adapter`/`approval`/`tool_ok`/`tool_err`) + `↻` Regenerate
- * 5. `backend_bridge::send_quick_chat_turn` with seamless fallback to `submit_intent` + `memory_hub` + `app_adapter`
+ * 5. `backend_bridge::send_quick_chat_turn` with server-owned execution and persistence
  */
 
 import { rpc, moduleRpc } from './rpc-client.js';
@@ -244,6 +244,7 @@ class QuickChatDialogApp {
 
   initSubcontrollers() {
     this.memoryController = new MemoryAdapterController({
+      isPrivate: () => this.incognitoMode,
       popoverEl: this.memoryPopoverEl,
       mentionMenuEl: this.mentionMenuEl,
       inputEl: this.inputEl,
@@ -1695,7 +1696,21 @@ class QuickChatDialogApp {
 
   /* ================= Sessions & Incognito ================= */
   toggleIncognito() {
+    if (this.isBusy) return this.showToast('请先结束当前回合');
     this.incognitoMode = !this.incognitoMode;
+    this.turns = [];
+    this.inputHistory = [];
+    this.historyCursor = -1;
+    this.historyDraft = '';
+    this.attachedMentions = [];
+    this.clipboardContext = '';
+    this.memoryController.closeMentionMenu();
+    this.memoryController.loadedOnce = false;
+    this.renderContextStrip();
+    for (const button of [this.btnMemory, this.btnSessionHistory]) {
+      if (button) button.disabled = this.incognitoMode;
+    }
+    this.startNewChat();
     if (this.dialogEl) {
       this.dialogEl.setAttribute('data-incognito', String(this.incognitoMode));
     }
@@ -1711,6 +1726,7 @@ class QuickChatDialogApp {
   }
 
   async startNewChat() {
+    if (this.isBusy) return;
     this.closeOverlayPopovers();
     if (this.turns.length > 0 && !this.incognitoMode) {
       this.localSessionsCache.set(this.currentSessionId, {
@@ -1724,18 +1740,6 @@ class QuickChatDialogApp {
     this.turns = [];
     this.currentSessionId = `ses_${Date.now().toString(36)}`;
 
-    if (!this.incognitoMode) {
-      const created = await moduleRpc(
-        'memory_hub',
-        'create_session',
-        { title: '随问新对话' },
-        async () => null
-      );
-      if (created && created.ok && created.result && created.result.session_id) {
-        this.currentSessionId = created.result.session_id;
-      }
-    }
-
     this.renderAllTurns();
     if (this.inputEl) {
       this.inputEl.value = '';
@@ -1745,6 +1749,8 @@ class QuickChatDialogApp {
   }
 
   async openSessionsPopover() {
+    if (this.incognitoMode || this.isBusy) return;
+    const origin = this.currentSessionId;
     if (!this.sessionsPopoverEl) return;
     this.sessionsPopoverEl.hidden = false;
     this.sessionsPopoverEl.innerHTML = `
@@ -1768,6 +1774,7 @@ class QuickChatDialogApp {
     };
 
     const res = await moduleRpc('memory_hub', 'list_sessions', { limit: 20 }, async () => null);
+    if (this.incognitoMode || this.isBusy || origin !== this.currentSessionId) return;
     const remoteList =
       (res && res.ok && res.result && (res.result.sessions || res.result)) || [];
 
@@ -1842,6 +1849,8 @@ class QuickChatDialogApp {
   }
 
   async loadSessionById(sessionId) {
+    if (this.incognitoMode || this.isBusy) return;
+    const origin = this.currentSessionId;
     if (this.localSessionsCache.has(sessionId)) {
       const cached = this.localSessionsCache.get(sessionId);
       this.currentSessionId = sessionId;
@@ -1856,6 +1865,7 @@ class QuickChatDialogApp {
       { session_id: sessionId },
       async () => null
     );
+    if (this.incognitoMode || this.isBusy || origin !== this.currentSessionId) return;
     if (res && res.ok && res.result) {
       this.currentSessionId = sessionId;
       const msgs = Array.isArray(res.result.messages) ? res.result.messages : [];
@@ -1913,7 +1923,6 @@ class QuickChatDialogApp {
       moduleRpc('backend_bridge', 'cancel_turn', { turn_id: this.activeTurnId }, async () => null);
       this.activeTurnId = null;
     }
-    this.setBusyState(false);
     this.showToast('⏹ 已中止当前生成');
   }
 
@@ -2101,7 +2110,7 @@ class QuickChatDialogApp {
     this.memoryController.closeMentionMenu();
 
     // Record input history
-    if (this.inputHistory[this.inputHistory.length - 1] !== userText) {
+    if (!this.incognitoMode && this.inputHistory[this.inputHistory.length - 1] !== userText) {
       this.inputHistory.push(userText);
     }
     this.historyCursor = -1;
@@ -2126,6 +2135,8 @@ class QuickChatDialogApp {
     const clientTurnId = `turn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     const turnObj = {
       id: clientTurnId,
+      privateSession: this.incognitoMode,
+      sessionId: this.currentSessionId,
       userText,
       clipboardContext,
       mentions,
@@ -2270,10 +2281,10 @@ class QuickChatDialogApp {
         'send_quick_chat_turn',
         {
           turn_id: clientTurnId,
-          session_id: this.incognitoMode ? null : this.currentSessionId,
+          session_id: turnObj.privateSession ? null : turnObj.sessionId,
           text: effectiveText,
           clipboard_context: clipboardContext || null,
-          incognito: this.incognitoMode,
+          incognito: turnObj.privateSession,
           reasoning_effort: (this.catalog.active && this.catalog.active.reasoning_effort) || 'default',
         },
         null,
@@ -2336,22 +2347,16 @@ class QuickChatDialogApp {
         this.setBusyState(false, hasPendingApproval);
 
         if (!this.incognitoMode) {
-          this.recordTurnToMemoryHub(userText, turnObj.replyMarkdown, turnObj.traceDots);
+          // turn_engine owns both the transcript and usage counters.
           this.memoryController.loadedOnce = false;
         }
         return;
       }
 
-      // 2. Seamless Automatic Fallback: `memory_hub` + `app_adapter` + `rpc('submit_intent')`
-      await this.runFallbackIntentTurn(
-        userText,
-        effectiveText,
-        clipboardContext,
-        turnObj,
-        mounted,
-        turnIdx,
-        abortCtrl.signal
-      );
+      // A lost reply is not proof that a mutating operation failed.
+      turnObj.taskStatus = 'recovery_required';
+      turnObj.replyMarkdown = '未收到完整结果。请核验原任务，避免重复执行。';
+      await this.populateAssistantBubble(mounted.asstBubble, mounted.mdBody, turnObj, turnIdx, false);
     } finally {
       stopLiveTurnStream();
       this.activeAbortController = null;
@@ -2363,256 +2368,9 @@ class QuickChatDialogApp {
     }
   }
 
-  async runFallbackIntentTurn(
-    userText,
-    effectiveText,
-    clipboardContext,
-    turnObj,
-    mounted,
-    turnIdx,
-    signal
-  ) {
-    // Query personal memory & adapter context in parallel for rich AIOS answers
-    const asksFiles = /文件|文档|周报|最近|常用/.test(userText);
-    const asksApps = /装了哪些|常用软件|有哪些软件|应用/.test(userText);
-    const asksMediaOrAdapter = /音乐|播放|暂停|下一首|上一首|转译/.test(userText);
-
-    const [memQueryRes, memDashRes, adapterProbeRes] = await Promise.all([
-      moduleRpc(
-        'memory_hub',
-        'query_personal_memory',
-        { query: userText, kind: 'all', limit: 6 },
-        async () => null,
-        { signal }
-      ),
-      asksFiles || asksApps
-        ? moduleRpc('memory_hub', 'get_memory_dashboard', {}, async () => null, { signal })
-        : Promise.resolve(null),
-      asksMediaOrAdapter
-        ? moduleRpc('app_adapter', 'probe_live_controllable_apps', {}, async () => null, { signal })
-        : Promise.resolve(null),
-    ]);
-
-    const memoryHits =
-      (memQueryRes && memQueryRes.ok && memQueryRes.result && memQueryRes.result.hits) || [];
-    const memoryContext =
-      (memQueryRes && memQueryRes.ok && memQueryRes.result && memQueryRes.result.context_markdown) || '';
-
-    const adapterActions = [];
-    let adapterMarkdown = '';
-
-    // If user explicitly asks to view/control music via Software Translation Layer
-    if (asksMediaOrAdapter) {
-      const actionVerb = /暂停/.test(userText)
-        ? 'pause'
-        : /下一/.test(userText)
-        ? 'next'
-        : /上一/.test(userText)
-        ? 'previous'
-        : /继续|播放音乐/.test(userText) && !/查看/.test(userText)
-        ? 'play_pause'
-        : 'get_now_playing';
-
-      const adExec = await moduleRpc(
-        'app_adapter',
-        'translate_and_execute',
-        { app_hint: 'media_player', intent_action: actionVerb, params: {} },
-        async () => null,
-        { signal }
-      );
-      if (adExec && adExec.ok && adExec.result && adExec.result.status !== 'stub') {
-        const ar = adExec.result;
-        adapterActions.push({
-          app_id: ar.app_id || 'mpris2',
-          app_name: ar.app_id || '媒体播放器',
-          channel_used: ar.channel_used || 'dbus_mpris',
-          summary: ar.summary || '已通过 MPRIS2 / D-Bus 通道完成转译调用',
-          verification: ar.verification || 'verified',
-          changeset_id: ar.changeset_id || null,
-        });
-        if (ar.summary) {
-          adapterMarkdown = `### 🔌 软件转译层执行结果\n- **转译通道**：\`${ar.channel_used || 'MPRIS2 / D-Bus'}\`\n- **状态摘要**：${ar.summary}`;
-        }
-      } else if (adapterProbeRes && adapterProbeRes.ok && adapterProbeRes.result) {
-        const players = adapterProbeRes.result.mpris_players || [];
-        adapterActions.push({
-          app_id: 'mpris2-probe',
-          app_name: 'MPRIS2 媒体会话探测',
-          channel_used: 'dbus_mpris',
-          summary:
-            players.length > 0
-              ? `发现活跃播放器: ${players.join(', ')}`
-              : 'MPRIS2 / D-Bus 转译层就绪（当前无正在播放的桌面媒体会话）',
-        });
-      }
-    }
-
-    const fullIntentInput = clipboardContext
-      ? `${effectiveText}\n\n[剪贴板上下文]:\n${clipboardContext.slice(0, 1200)}`
-      : effectiveText;
-
-    const intentRes = await rpc(
-      'submit_intent',
-      {
-        protocol_version: 1,
-        text: fullIntentInput,
-        session_id: this.incognitoMode ? null : this.currentSessionId,
-        force_agent: true,
-        selected_candidate_id: null,
-        incognito: this.incognitoMode,
-      },
-      { signal }
-    );
-
-    if (intentRes && intentRes.aborted) {
-      turnObj.replyMarkdown = '_（已取消本次提问）_';
-      turnObj.traceDots = [{ kind: 'thinking', title: '已中止', detail: '用户取消了当前回合。' }];
-      await this.populateAssistantBubble(mounted.asstBubble, mounted.mdBody, turnObj, turnIdx, false);
-      return;
-    }
-
-    let replyMd = '';
-    let dots = [];
-
-    if (intentRes && intentRes.ok && intentRes.result) {
-      if (intentRes.result.kind === 'passthrough' && intentRes.result.passthrough) {
-        const pt = intentRes.result.passthrough;
-        replyMd = `${pt.message || '直通命令执行结果：'}\n\n\`\`\`bash\n$ ${pt.command}\n${(
-          pt.stdout ||
-          pt.stderr ||
-          '(无输出)'
-        ).trim()}\n\`\`\``;
-        dots = [
-          {
-            kind: pt.status === 'ok' ? 'tool_ok' : 'tool_err',
-            title: `$ ${pt.command}`,
-            detail: `cwd: ${pt.cwd} · exit: ${pt.exit_code ?? 0}`,
-          },
-        ];
-      } else {
-        const task = intentRes.result;
-        turnObj.task = task;
-        if (!this.incognitoMode && task.session_id) {
-          this.currentSessionId = task.session_id;
-        }
-        this.syncVisualEffects(task);
-
-        const rawMsg = task.assistant_message || task.result_summary || '';
-        const split = splitThinkAndReply(rawMsg);
-        replyMd = split.reply || rawMsg;
-
-        // Enrich file / software starter answers if memory_hub dashboard returned structured items
-        if (memDashRes && memDashRes.ok && memDashRes.result) {
-          const d = memDashRes.result;
-          if (asksFiles && (!replyMd || replyMd.includes('未找到') || replyMd.length < 30)) {
-            const mf = Array.isArray(d.mentioned_files) ? d.mentioned_files.slice(0, 5) : [];
-            const ff = Array.isArray(d.frequent_files) ? d.frequent_files.slice(0, 6) : [];
-            if (mf.length > 0 || ff.length > 0) {
-              const lines = ['### 📂 您的个人文件记忆画像'];
-              if (mf.length > 0) {
-                lines.push('\n**之前对话提到的文件：**');
-                mf.forEach((f) =>
-                  lines.push(`- \`${f.display_name || f.canonical_value}\` — ${f.canonical_value || ''}`)
-                );
-              }
-              if (ff.length > 0) {
-                lines.push('\n**长期高频使用的文件：**');
-                ff.forEach((f) =>
-                  lines.push(
-                    `- \`${f.title || f.path}\` (${f.open_count || 1} 次) — \`${f.path || ''}\``
-                  )
-                );
-              }
-              replyMd = lines.join('\n');
-              memoryHits.push(...mf.slice(0, 3), ...ff.slice(0, 3));
-            }
-          } else if (asksApps && (!replyMd || replyMd.includes('未找到') || replyMd.length < 30)) {
-            const apps = Array.isArray(d.frequent_apps) ? d.frequent_apps.slice(0, 8) : [];
-            const total =
-              (d.installed_apps_summary &&
-                (d.installed_apps_summary.total_installed || d.installed_apps_summary.total_count)) ||
-              apps.length;
-            if (apps.length > 0) {
-              const lines = [`### 🧩 本机已装与常用软件画像（共识别 ${total} 款桌面应用）`];
-              apps.forEach((a) =>
-                lines.push(
-                  `- **${a.name_zh || a.name}**${
-                    a.launch_count ? `（使用 ${a.launch_count} 次）` : ''
-                  }${a.category ? ` · _${a.category}_` : ''}`
-                )
-              );
-              replyMd = lines.join('\n');
-              memoryHits.push(...apps.slice(0, 4));
-            }
-          }
-        }
-
-        if (adapterMarkdown) {
-          replyMd = replyMd ? `${adapterMarkdown}\n\n${replyMd}` : adapterMarkdown;
-        }
-
-        dots = buildTraceDotsFromTask(task, {
-          thinking: split.thinking,
-          memoryHits,
-          memoryContext,
-          adapterActions,
-        });
-        this.captureLatestChangeset(dots, task);
-      }
-    } else {
-      const errMsg = (intentRes && intentRes.error) || '核心服务暂未响应';
-      replyMd = adapterMarkdown || `⚠️ 请求未能完成：${errMsg}`;
-      dots = [
-        ...adapterActions.map((a) => ({
-          kind: 'adapter',
-          title: `转译层: ${a.app_name}`,
-          channel: a.channel_used,
-          detail: a.summary,
-        })),
-        { kind: 'tool_err', title: '请求异常', detail: errMsg },
-      ];
-    }
-
-    turnObj.replyMarkdown = replyMd || '已完成执行。';
-    turnObj.traceDots = dots;
-    turnObj.modelLabel =
-      (turnObj.task && turnObj.task.route) ||
-      `${BACKEND_LABELS[this.catalog.active.backend] || 'AIOS'} · ${this.catalog.active.model}`;
-
-    const awaitingApproval = dots.some((d) => d.kind === 'approval' && !d.resolved_status);
-    await this.populateAssistantBubble(
-      mounted.asstBubble,
-      mounted.mdBody,
-      turnObj,
-      turnIdx,
-      true,
-      signal
-    );
-    this.setBusyState(false, awaitingApproval);
-
-    if (!this.incognitoMode) {
-      this.recordTurnToMemoryHub(userText, turnObj.replyMarkdown, dots);
-      this.memoryController.loadedOnce = false;
-    }
-  }
-
-  recordTurnToMemoryHub(userText, assistantText, traceDots) {
-    moduleRpc(
-      'memory_hub',
-      'record_conversation_turn',
-      {
-        session_id: this.currentSessionId,
-        user_text: userText,
-        assistant_text: assistantText,
-        tool_steps: (traceDots || []).filter((d) => d.kind === 'tool_ok' || d.kind === 'adapter'),
-        incognito: false,
-      },
-      async () => null
-    ).catch(() => {});
-  }
-
   /* ================= Inline Scoped Approval (`✓ 批准本次` / `⏱ 本会话放行此范围` / `✕ 拒绝`) & Undo ================= */
   async handleInlineApproval(decision, dot, turn, asstBubble, mdBody, turnIdx) {
+    if (this.isBusy || !this.turns.includes(turn) || dot.resolved_status) return;
     const pa = dot.pending_approval || dot;
     const meta = extractApprovalMetadata(pa);
     const mode =
@@ -2638,8 +2396,7 @@ class QuickChatDialogApp {
             scope_kind: meta.scopeKind,
             scope_value: meta.scopeValue,
             ttl_minutes: 60,
-          },
-          async () => null
+          }
         );
 
         const isUnknownAction =
@@ -2736,13 +2493,13 @@ class QuickChatDialogApp {
           return;
         }
 
-        if (resumeRes && !resumeRes.ok && !isUnknownAction) {
+        if (!isUnknownAction) {
           dot.resolved_mode = mode;
-          dot.resolved_status = `⚠ 授权续跑异常: ${resumeRes.error || '未知错误'}`;
+          dot.resolved_status = `⚠ 授权续跑异常: ${resumeRes?.error || '结果待核验'}`;
           turn.approvalResolvedBanner = {
             mode,
             title: `⚠️ 授权执行未能完成`,
-            detail: String(resumeRes.error || '请重试或检查策略状态'),
+            detail: String(resumeRes?.error || '请核验原任务'),
             changesetId: null,
           };
           await this.populateAssistantBubble(asstBubble, mdBody, turn, turnIdx, false);

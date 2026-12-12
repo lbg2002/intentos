@@ -84,7 +84,16 @@ pub fn record_conversation_turn_with_policy(
     input: &RecordTurnInput,
     policy: PrivacySessionPolicy,
 ) -> anyhow::Result<RecordTurnOutcome> {
-    if !policy.allows_memory_write() || !policy.allows_habit_learning() {
+    record_turn_once(core, input, policy, None)
+}
+
+pub(crate) fn record_turn_once(
+    core: &IntentOsCore,
+    input: &RecordTurnInput,
+    policy: PrivacySessionPolicy,
+    turn_id: Option<&str>,
+) -> anyhow::Result<RecordTurnOutcome> {
+    if input.incognito || !policy.allows_memory_write() || !policy.allows_habit_learning() {
         return Ok(RecordTurnOutcome {
             recorded: false,
             incognito: true,
@@ -116,7 +125,7 @@ pub fn record_conversation_turn_with_policy(
         trace_dots: clean_dots,
         incognito: false,
     };
-    session_rag::record_conversation_turn(core, &sanitized)
+    session_rag::record_turn_once(core, &sanitized, turn_id)
 }
 
 /// Privacy-guarded `[Personal OS Memory]` RAG prompt builder.
@@ -233,6 +242,13 @@ pub async fn handle_module_rpc(
     action: &str,
     payload: Value,
 ) -> anyhow::Result<Value> {
+    let policy = parse_policy_from_json(&payload);
+    if !policy.allows_memory_read() && matches!(action, "get_memory_dashboard" | "get_session" | "list_sessions" | "preview_session_compression") {
+        return Ok(json!({"incognito_isolated": true, "messages": [], "sessions": []}));
+    }
+    if !policy.allows_memory_write() && matches!(action, "sync_system_usage" | "create_session") {
+        return Ok(json!({"synced": false, "created": false}));
+    }
     match action {
         "ping" => {
             let db_path = MemoryHubDb::path_for_core(core);
@@ -274,7 +290,7 @@ pub async fn handle_module_rpc(
                 .get("auto_sync")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            if auto_sync {
+            if auto_sync && policy.allows_memory_write() {
                 ensure_lazy_synced(core, &db);
                 ensure_document_outlines_synced(core, &db);
             }
@@ -384,7 +400,7 @@ pub async fn handle_module_rpc(
                 .unwrap_or(false);
             let policy = parse_policy_from_json(&payload);
 
-            let out = record_conversation_turn_with_policy(
+            let out = record_turn_once(
                 core,
                 &RecordTurnInput {
                     session_id,
@@ -396,6 +412,7 @@ pub async fn handle_module_rpc(
                     incognito,
                 },
                 policy,
+                payload.get("turn_id").and_then(Value::as_str),
             )?;
             Ok(serde_json::to_value(out)?)
         }
@@ -1560,5 +1577,22 @@ mod tests {
                 .iter()
                 .any(|m| m.content.starts_with("确认执行："))
         );
+    }
+
+    #[tokio::test]
+    async fn audit_private_dashboard_and_replayed_transcript() {
+        let (_tmp,core) = make_test_core();
+        let private = handle_module_rpc(&core,"get_memory_dashboard",json!({"incognito":true})).await.unwrap();
+        assert_eq!(private["incognito_isolated"],true);
+        assert!(private.get("mentioned_files").is_none());
+        for (id,expected) in [("a",true),("a",false),("b",true)] {
+            let r=handle_module_rpc(&core,"record_conversation_turn",json!({
+                "session_id":"audit", "turn_id":id, "user_text":"hello", "assistant_text":"world"
+            })).await.unwrap();
+            assert_eq!(r["recorded"],expected);
+        }
+        let db=MemoryHubDb::open_for_core(&core).unwrap();
+        let n:i64=db.conn.lock().unwrap().query_row("SELECT count(*) FROM chat_messages WHERE session_id='audit'",[],|row|row.get(0)).unwrap();
+        assert_eq!(n,4);
     }
 }

@@ -188,6 +188,7 @@ export class MemoryAdapterController {
     this.onInsertMention = opts.onInsertMention;
     this.onQuickAction = opts.onQuickAction;
     this.onOpenAdapterWorkbench = opts.onOpenAdapterWorkbench || null;
+    this.isPrivate = opts.isPrivate || (() => false);
     this.getSessionId = opts.getSessionId || (() => null);
     this.onToast = opts.onToast || (() => {});
 
@@ -231,10 +232,12 @@ export class MemoryAdapterController {
   }
 
   async openPopover() {
+    if (this.isPrivate()) return;
     if (!this.popoverEl) return;
     this.popoverEl.hidden = false;
     this.renderPopoverSkeleton();
     await this.refreshSnapshot();
+    if (this.isPrivate()) return;
     this.renderPopoverBody();
   }
 
@@ -245,10 +248,12 @@ export class MemoryAdapterController {
   }
 
   async refreshSnapshot(forceSync = false) {
+    if (this.isPrivate()) return;
     if (forceSync) {
       await moduleRpc('memory_hub', 'sync_system_usage', {}, async () => ({ synced: true }));
     }
 
+    if (this.isPrivate()) return;
     const activeSessionId = this.getSessionId ? this.getSessionId() : null;
 
     const [
@@ -283,6 +288,7 @@ export class MemoryAdapterController {
       rpc('get_status'),
     ]);
 
+    if (this.isPrivate()) return;
     const mem = (memRes && memRes.ok && memRes.result) || {};
     const personalAdp = (personalAdpRes && personalAdpRes.ok && personalAdpRes.result) || {};
     const adp = (adpRes && adpRes.ok && adpRes.result) || {};
@@ -1396,6 +1402,7 @@ export class MemoryAdapterController {
   }
 
   async handleInputForMention() {
+    if (this.isPrivate()) return;
     if (!this.inputEl || !this.mentionMenuEl) return;
     const val = this.inputEl.value;
     const caret = this.inputEl.selectionStart ?? val.length;
@@ -1416,6 +1423,7 @@ export class MemoryAdapterController {
       await this.refreshSnapshot(false);
     }
 
+    if (this.isPrivate()) return;
     const items = this.buildCombinedMentionCandidates(query);
     if (items.length === 0) {
       this.closeMentionMenu();

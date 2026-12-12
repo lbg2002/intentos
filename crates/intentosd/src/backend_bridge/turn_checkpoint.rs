@@ -3695,7 +3695,7 @@ pub(crate) async fn resume_suspended_checkpoint_and_finalize(
             .ok()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
-        let _ = crate::memory_hub::record_conversation_turn(
+        let _ = crate::memory_hub::record_turn_once(
             core,
             &crate::memory_hub::RecordTurnInput {
                 session_id: Some(cp.session.session_id.clone()),
@@ -3706,6 +3706,8 @@ pub(crate) async fn resume_suspended_checkpoint_and_finalize(
                 trace_dots: dots_val,
                 incognito: false,
             },
+            PrivacySessionPolicy::Standard,
+            Some(&cp.effect_ledger.turn_id),
         );
     }
 
@@ -3873,7 +3875,7 @@ pub(crate) fn finalize_non_checkpoint_approved_turn(
             .ok()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
-        let _ = crate::memory_hub::record_conversation_turn_with_policy(
+        let _ = crate::memory_hub::record_turn_once(
             core,
             &crate::memory_hub::RecordTurnInput {
                 session_id: Some(sid.clone()),
@@ -3885,6 +3887,7 @@ pub(crate) fn finalize_non_checkpoint_approved_turn(
                 incognito: false,
             },
             effective_privacy,
+            Some(resume_turn_id),
         );
     }
 
@@ -4026,7 +4029,7 @@ pub(crate) fn build_denied_resume_response(
                 .ok()
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default();
-            let _ = crate::memory_hub::record_conversation_turn(
+            let _ = crate::memory_hub::record_turn_once(
                 core,
                 &crate::memory_hub::RecordTurnInput {
                     session_id: Some(cp.session.session_id.clone()),
@@ -4037,6 +4040,8 @@ pub(crate) fn build_denied_resume_response(
                     trace_dots: dots_val,
                     incognito: false,
                 },
+                PrivacySessionPolicy::Standard,
+                Some(&cp.effect_ledger.turn_id),
             );
         }
 
@@ -4106,7 +4111,7 @@ pub(crate) fn build_denied_resume_response(
             .ok()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
-        let _ = crate::memory_hub::record_conversation_turn(
+        let _ = crate::memory_hub::record_turn_once(
             core,
             &crate::memory_hub::RecordTurnInput {
                 session_id: Some(sid.clone()),
@@ -4117,6 +4122,8 @@ pub(crate) fn build_denied_resume_response(
                 trace_dots: dots_val,
                 incognito: false,
             },
+            PrivacySessionPolicy::Standard,
+            Some(resume_turn_id),
         );
     }
 

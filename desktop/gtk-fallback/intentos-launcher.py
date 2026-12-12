@@ -737,7 +737,7 @@ def execute_chat_turn_sync(
     reasoning_effort: str,
     turn_id: str | None = None,
 ) -> dict[str, Any]:
-    """Call `backend_bridge.send_quick_chat_turn` with seamless fallback to `submit_intent`."""
+    """Call `backend_bridge.send_quick_chat_turn` once, preserving uncertainty on transport failure."""
     req_payload: dict[str, Any] = {
         "turn_id": turn_id,
         "session_id": None if incognito else session_id,
@@ -779,147 +779,11 @@ def execute_chat_turn_sync(
                 }
     except Exception:
         pass
-
-    combined_text = text
-    if clipboard_context:
-        combined_text = f"{text}\n\n[剪贴板/选区上下文]:\n{clipboard_context[:2000]}"
-
-    intent_res = call_ui_rpc(
-        "submit_intent",
-        {
-            "protocol_version": 1,
-            "text": combined_text,
-            "session_id": None if incognito else session_id,
-            "force_agent": False,
-            "incognito": incognito,
-        },
-        timeout=60.0,
-    )
-    if not intent_res.get("ok"):
-        err_msg = str(intent_res.get("error") or "请求失败")
-        return {
-            "ok": False,
-            "session_id": session_id,
-            "backend_used": "core",
-            "model_used": "",
-            "reply_markdown": f"请求未能完成：`{err_msg}`",
-            "trace_dots": [
-                {
-                    "kind": "tool_err",
-                    "color": "red",
-                    "title": "执行错误",
-                    "detail": err_msg,
-                    "changeset_id": None,
-                    "duration_ms": None,
-                }
-            ],
-            "pending_approval": None,
-        }
-
-    r = intent_res.get("result") or {}
-    if r.get("kind") == "passthrough" and isinstance(r.get("passthrough"), dict):
-        pt = r["passthrough"]
-        stdout = str(pt.get("stdout") or "").strip()
-        reply_md = str(pt.get("message") or "命令已执行")
-        if stdout:
-            reply_md += f"\n```text\n{stdout}\n```"
-    else:
-        reply_md = str(r.get("assistant_message") or r.get("goal") or "✓ 已执行完成")
-        if r.get("handoff_command"):
-            reply_md += f"\n\n建议终端命令：\n```bash\n{r['handoff_command']}\n```"
-
-    synth_dots: list[dict[str, Any]] = []
-    csets = r.get("changeset_ids") or []
-    latest_cs = csets[-1] if isinstance(csets, list) and csets else None
-    route = str(r.get("route") or "L0")
-    pa_pending = (
-        r.get("pending_approval")
-        if isinstance(r.get("pending_approval"), dict) and r.get("pending_approval")
-        else None
-    )
-    if r.get("status") == "awaiting_approval" or pa_pending is not None:
-        pa = pa_pending or {}
-        synth_dots.append(
-            {
-                "kind": "approval",
-                "color": "amber",
-                "title": f"待审批: {pa.get('capability_id', '受控操作')}",
-                "detail": f"{pa.get('summary', '')}\n{pa.get('diff_preview', '')}".strip(),
-                "changeset_id": None,
-                "duration_ms": None,
-            }
-        )
-    else:
-        raw_steps = r.get("steps")
-        if isinstance(raw_steps, list) and raw_steps:
-            for st in raw_steps:
-                if not isinstance(st, dict):
-                    continue
-                cap = str(st.get("capability_id") or st.get("tool") or st.get("name") or route)
-                failed = st.get("ok") is False or str(st.get("status") or "").lower() in ("failed", "error", "denied")
-                unver = (not failed) and is_unverified_step_or_dot(st)
-                synth_dots.append(
-                    {
-                        "kind": "tool_err" if failed else ("tool_unverified" if unver else "tool_ok"),
-                        "color": "red" if failed else ("blue" if unver else "green"),
-                        "title": (
-                            f"{cap} · 执行失败"
-                            if failed
-                            else (f"{cap} · 已发送请求（待桌面响应）" if unver else f"{cap} · 已验证完成")
-                        ),
-                        "detail": str(st.get("summary") or st.get("detail") or json.dumps(st, ensure_ascii=False, indent=2)),
-                        "changeset_id": st.get("changeset_id") or latest_cs,
-                        "duration_ms": st.get("duration_ms"),
-                    }
-                )
-        if not synth_dots:
-            failed_turn = str(r.get("status") or "").lower() in ("failed", "error", "denied")
-            unver_turn = (not failed_turn) and (is_unverified_step_or_dot(r) or "待桌面响应" in reply_md or "未验证" in reply_md)
-            synth_dots.append(
-                {
-                    "kind": "tool_err" if failed_turn else ("tool_unverified" if unver_turn else "tool_ok"),
-                    "color": "red" if failed_turn else ("blue" if unver_turn else "green"),
-                    "title": (
-                        f"{route} 执行失败"
-                        if failed_turn
-                        else (f"{route} 已发送请求（待桌面响应）" if unver_turn else f"{route} 系统执行完成")
-                    ),
-                    "detail": (
-                        ("⏳ 验证状态: 已发送请求（待桌面响应 / RequestedUnverified）\n" if unver_turn else "")
-                        + f"状态: {r.get('status', 'completed')}"
-                        + (f"\n变更集: {latest_cs}" if latest_cs else "")
-                    ),
-                    "changeset_id": latest_cs,
-                    "duration_ms": None,
-                }
-            )
-
-    out_sid = r.get("session_id") or session_id
-    if not incognito:
-        try:
-            call_module_rpc(
-                "memory_hub",
-                "record_conversation_turn",
-                {
-                    "session_id": out_sid or "gtk_quick_chat",
-                    "user_text": text,
-                    "assistant_text": reply_md,
-                    "tool_steps": synth_dots,
-                    "incognito": False,
-                },
-                timeout=4.0,
-            )
-        except Exception:
-            pass
-
     return {
-        "ok": True,
-        "session_id": out_sid,
-        "backend_used": route,
-        "model_used": "",
-        "reply_markdown": reply_md,
-        "trace_dots": synth_dots,
-        "pending_approval": pa_pending,
+        "ok": False, "turn_id": turn_id, "session_id": session_id,
+        "task_status": "recovery_required", "recovery_required": True,
+        "reply_markdown": "结果待核验。未自动重复执行。",
+        "trace_dots": [], "pending_approval": None,
     }
 
 
@@ -1755,6 +1619,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 self._refresh_memory_hints_async(re_render=True)
 
         def _refresh_memory_hints_async(self, re_render: bool = False) -> None:
+            if self.incognito:
+                return
             sid_now = self.session_id
 
             def _worker() -> None:
@@ -1828,6 +1694,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             comp_prev: dict[str, Any],
             re_render: bool,
         ) -> bool:
+            if self.incognito:
+                return False
             if dash:
                 self.memory_cache = dash
             if adapters:
@@ -2282,7 +2150,17 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         # Window Toggles (Incognito / Pin / Theme / Clipboard / Session)
         # ------------------------------------------------------------------
         def on_incog_toggled(self, btn: Gtk.ToggleButton) -> None:
+            if self.turn_busy:
+                if btn.get_active() != self.incognito:
+                    btn.set_active(self.incognito)
+                return
             self.incognito = btn.get_active()
+            self.input_history.clear()
+            self.mention_candidates.clear()
+            self.mem_btn.set_active(False)
+            self.mem_btn.set_sensitive(not self.incognito)
+            self._set_clipboard_context("")
+            self.start_new_session()
             self.status_dot.set_tooltip_text("隐私无痕会话" if self.incognito else "标准会话")
 
         def on_pin_toggled(self, btn: Gtk.ToggleButton) -> None:
@@ -3416,7 +3294,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     if token != self.active_turn_token:
                         return False
                     self._set_busy_state(False)
-                    if turn_res.get("session_id"):
+                    if not incog and turn_res.get("session_id"):
                         self.session_id = str(turn_res["session_id"])
                     self._append_assistant_turn(turn_res, text)
                     self._refresh_memory_hints_async()
