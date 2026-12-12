@@ -3512,7 +3512,7 @@ pub(crate) async fn resume_suspended_checkpoint_and_finalize(
                 trace_dots: dots_val,
                 incognito: false,
             },
-            PrivacySessionPolicy::Standard,
+            cp.effect_ledger.privacy(),
             Some(&cp.effect_ledger.turn_id),
         );
     }
@@ -3846,7 +3846,7 @@ pub(crate) fn build_denied_resume_response(
                     trace_dots: dots_val,
                     incognito: false,
                 },
-                PrivacySessionPolicy::Standard,
+                cp.effect_ledger.privacy(),
                 Some(&cp.effect_ledger.turn_id),
             );
         }
@@ -3900,17 +3900,24 @@ pub(crate) fn build_denied_resume_response(
                 .map(String::from)
         })
         .unwrap_or_else(|| core.sessions.get_or_create(None).session_id);
-    let incognito = sid.starts_with("incog_")
+    let private = payload["incognito"].as_bool().unwrap_or(false)
         || denied_task
             .as_ref()
             .is_some_and(|t| t.id.starts_with("incog_"));
+    let policy = PrivacySessionPolicy::resolve(
+        denied_task
+            .as_ref()
+            .map(|t| core.task_privacy_policy(&t.id)),
+        private,
+        Some(&sid),
+    );
     let user_goal = denied_task
         .as_ref()
         .map(|t| t.goal.clone())
         .unwrap_or_default();
     let final_dots = vec![denied_dot];
 
-    if !incognito && !user_goal.trim().is_empty() {
+    if policy.allows_memory_write() && !user_goal.trim().is_empty() {
         core.sessions
             .append_turn(&sid, &user_goal, session_reply_text, None);
         let dots_val = serde_json::to_value(&final_dots)
@@ -3928,14 +3935,24 @@ pub(crate) fn build_denied_resume_response(
                 trace_dots: dots_val,
                 incognito: false,
             },
-            PrivacySessionPolicy::Standard,
+            policy,
             Some(approval_id),
         );
     }
 
-    let session_obj = core.sessions.get_or_create(Some(&sid));
+    let session_obj = if policy.allows_memory_write() {
+        core.sessions.get_or_create(Some(&sid))
+    } else {
+        SessionState {
+            session_id: sid.clone(),
+            messages: vec![],
+            last_resource_path: None,
+            updated_at: Utc::now(),
+        }
+    };
     let cc_stats =
-        crate::memory_hub::build_compressed_session_history(core, &session_obj, incognito).stats;
+        crate::memory_hub::build_compressed_session_history_with_policy(core, &session_obj, policy)
+            .stats;
     let empty_ledger = TurnEffectLedger::new(resume_turn_id);
     let mut resp = json!({
         "turn_id": resume_turn_id,
@@ -4780,5 +4797,39 @@ mod tests {
             reloaded.budget_tracker.exhausted_dimension.as_deref(),
             Some("max_tool_calls")
         );
+    }
+
+    #[tokio::test]
+    async fn audit_long_poll_wakes_and_replays_without_loss() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let identity = TurnIdentity::from_request(
+            &id,
+            Some("ses_test"),
+            "hello",
+            None,
+            true,
+            "test",
+            "managed_broker_tools",
+            PrivacySessionPolicy::Standard,
+        );
+        let TurnRegistrationOutcome::Started(handle) = register_or_join_turn(identity) else {
+            panic!("registration")
+        };
+        let cursor = handle.event_bus.poll_since(0).next_seq;
+        let payload = json!({"turn_id":id,"since_seq":cursor,"wait_ms":1500});
+        let waiting = wait_turn_events(&payload);
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut waiting)
+                .await
+                .is_err()
+        );
+        handle.emit_event(AgentEventKind::GoalResolved);
+        let result = tokio::time::timeout(Duration::from_millis(500), waiting)
+            .await
+            .unwrap();
+        assert_eq!(result["events"][0]["seq"], cursor + 1);
+        assert_eq!(result["gap"], false);
+        assert!(abort_turn_atomic(&handle));
     }
 }

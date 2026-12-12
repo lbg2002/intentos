@@ -750,14 +750,17 @@ def execute_chat_turn_sync(
         bridge_res = call_module_rpc("backend_bridge", "send_quick_chat_turn", req_payload, timeout=60.0)
         if bridge_res.get("ok") and isinstance(bridge_res.get("result"), dict):
             r = bridge_res["result"]
-            if any(k in r for k in ("reply_markdown", "reply", "assistant_message", "trace_dots", "pending_approval")):
+            if r.get("status") != "stub" and (
+                any(isinstance(r.get(k), str) for k in ("reply_markdown", "reply", "assistant_message"))
+                or isinstance(r.get("pending_approval"), dict)
+            ):
                 pa_obj = r.get("pending_approval") if isinstance(r.get("pending_approval"), dict) else None
                 reply_md = str(
                     r.get("reply_markdown")
                     or r.get("reply")
                     or r.get("assistant_message")
                     or r.get("message")
-                    or ("🛡️ 该操作涉及敏感路径或系统控制权限，请在下方审批卡片中确认。" if pa_obj else "✓ 已完成")
+                    or ("🛡️ 该操作涉及敏感路径或系统控制权限，请在下方审批卡片中确认。" if pa_obj else "未返回可显示的正文。")
                 )
                 return {
                     "ok": True,
@@ -777,12 +780,24 @@ def execute_chat_turn_sync(
                     else None,
                     "changeset_ids": r.get("changeset_ids") if isinstance(r.get("changeset_ids"), list) else [],
                 }
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError):
         pass
+    # After a missing reply only inspect the original turn. Never resend the action.
+    status = None
+    if turn_id:
+        try:
+            snap = call_module_rpc("backend_bridge", "poll_turn_events",
+                                   {"turn_id": turn_id, "since_seq": 0}, timeout=3.0)
+            if snap.get("ok") and isinstance(snap.get("result"), dict):
+                status = snap["result"].get("task_status")
+        except (OSError, ValueError):
+            pass
+    label = {"completed": "回合已结束", "cancelled": "已取消", "failed": "执行失败",
+             "waiting_approval": "等待审批"}.get(status, "结果待核验")
     return {
         "ok": False, "turn_id": turn_id, "session_id": session_id,
         "task_status": "recovery_required", "recovery_required": True,
-        "reply_markdown": "结果待核验。未自动重复执行。",
+        "reply_markdown": f"{label}。未收到完整响应，未自动重复执行。",
         "trace_dots": [], "pending_approval": None,
     }
 
@@ -2155,6 +2170,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     btn.set_active(self.incognito)
                 return
             self.incognito = btn.get_active()
+            self._set_input_text("")
+            self.mention_bar.set_visible(False)
             self.input_history.clear()
             self.mention_candidates.clear()
             self.mem_btn.set_active(False)
@@ -2234,7 +2251,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.history_cursor = -1
             if not self.incognito:
                 threading.Thread(
-                    target=lambda: self._create_remote_session(self.session_id),
+                    target=self._create_remote_session, args=(self.session_id,),
                     daemon=True,
                 ).start()
             self._clear_box(self.chat_stream)
@@ -2246,7 +2263,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 res = call_module_rpc("memory_hub", "create_session", {"session_id": sid}, timeout=4.0)
                 if res.get("ok") and isinstance(res.get("result"), dict):
                     remote_id = res["result"].get("session_id") or res["result"].get("id")
-                    if remote_id:
+                    if remote_id and not self.incognito and sid == self.session_id:
                         self.session_id = str(remote_id)
             except Exception:
                 pass

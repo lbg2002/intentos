@@ -922,6 +922,7 @@ export default class IntentOsQuickChatExtension extends Extension {
         if (this._incognito === Boolean(enabled)) return;
         this._incognito = Boolean(enabled);
         this._inputHistory = [];
+        this._setEntryTextSilent('');
         this._mentionHints = [];
         this._mentionStrip?.hide();
         if (this._memoryOpen) this._toggleMemoryStrip();
@@ -1623,12 +1624,14 @@ export default class IntentOsQuickChatExtension extends Extension {
 
     async _refreshMemoryAsync(reRender = false) {
         if (this._incognito) return;
+        const sessionId = this._sessionId;
         try {
             const dash = await this._moduleRpc('memory_hub', 'get_memory_dashboard', {});
             if (dash && typeof dash === 'object')
                 this._memoryDashboard = dash;
         } catch (_e) {}
 
+        if (this._incognito || sessionId !== this._sessionId) return;
         try {
             const adResp = await this._moduleRpc('app_adapter', 'list_adapters', {});
             if (Array.isArray(adResp?.adapters))
@@ -1637,11 +1640,13 @@ export default class IntentOsQuickChatExtension extends Extension {
                 this._adaptersList = adResp;
         } catch (_e) {}
 
+        if (this._incognito || sessionId !== this._sessionId) return;
         try {
             const trayResp = await this._moduleRpc('app_adapter', 'list_live_tray_apps', {});
             this._liveTrayApps = this._normalizeLiveTrayApps(trayResp);
         } catch (_e) {}
 
+        if (this._incognito || sessionId !== this._sessionId) return;
         try {
             const dsResp = await this._moduleRpc('app_adapter', 'deep_scan_local_software', {
                 force_refresh: false,
@@ -1655,16 +1660,16 @@ export default class IntentOsQuickChatExtension extends Extension {
             }
         } catch (_e) {}
 
+        if (this._incognito || sessionId !== this._sessionId) return;
         try {
-            const ccResp = this._incognito
-                ? await this._moduleRpc('memory_hub', 'get_context_compression_config', {})
-                : await this._moduleRpc('memory_hub', 'preview_session_compression', {
+            const ccResp = await this._moduleRpc('memory_hub', 'preview_session_compression', {
                       session_id: this._sessionId,
                   });
             if (ccResp && typeof ccResp === 'object')
                 this._compressionPreview = ccResp.stats || ccResp;
         } catch (_e) {}
 
+        if (this._incognito || sessionId !== this._sessionId) return;
         const hints = [];
         const d = this._memoryDashboard || {};
         for (const item of (d.mentioned_files || d.recent_mentions || []).slice(0, 8)) {
@@ -3074,11 +3079,10 @@ export default class IntentOsQuickChatExtension extends Extension {
                 incognito: this._incognito,
                 reasoning_effort: this._selectedEffort,
             });
-            if (bridgeResp && (
+            if (bridgeResp && bridgeResp.status !== 'stub' && (
                 bridgeResp.reply_markdown !== undefined ||
                 bridgeResp.reply !== undefined ||
                 bridgeResp.assistant_message !== undefined ||
-                Array.isArray(bridgeResp.trace_dots) ||
                 bridgeResp.pending_approval
             )) {
                 return {
@@ -3092,7 +3096,7 @@ export default class IntentOsQuickChatExtension extends Extension {
                     recovery_required: Boolean(bridgeResp.recovery_required),
                     thinking: bridgeResp.thinking || '',
                     reply_markdown: String(
-                        bridgeResp.reply_markdown ?? bridgeResp.reply ?? bridgeResp.assistant_message ?? '✓ 已完成'
+                        bridgeResp.reply_markdown ?? bridgeResp.reply ?? bridgeResp.assistant_message ?? (bridgeResp.pending_approval ? '等待确认操作。' : '未返回可显示的正文。')
                     ),
                     trace_dots: bridgeResp.trace_dots || [],
                     memory_hits: bridgeResp.memory_hits || [],
@@ -3104,9 +3108,21 @@ export default class IntentOsQuickChatExtension extends Extension {
         } catch (_bridgeErr) {
             // Only the daemon can establish whether execution has started.
         }
+        let label = '结果待核验';
+        if (clientTurnId) {
+            try {
+                const snap = await this._moduleRpc('backend_bridge', 'poll_turn_events', {
+                    turn_id: clientTurnId, since_seq: 0,
+                });
+                const states = {completed: '回合已结束', failed: '执行失败', cancelled: '已取消', waiting_approval: '等待审批'};
+                label = states[snap?.task_status] || label;
+            } catch (_err) {
+                // The daemon may still be offline.
+            }
+        }
         return {
             turn_id: clientTurnId, task_status: 'recovery_required', recovery_required: true,
-            reply_markdown: '结果待核验。未自动重复执行。', trace_dots: [], pending_approval: null,
+            reply_markdown: label + '。未收到完整响应，未自动重复执行。', trace_dots: [], pending_approval: null,
         };
     }
 

@@ -249,13 +249,23 @@ pub async fn handle_module_rpc(
             "get_memory_dashboard"
                 | "get_session"
                 | "list_sessions"
+                | "inspect_document"
+                | "get_context_compression_config"
                 | "preview_session_compression"
         )
     {
         return Ok(json!({"incognito_isolated": true, "messages": [], "sessions": []}));
     }
-    if !policy.allows_memory_write() && matches!(action, "sync_system_usage" | "create_session") {
-        return Ok(json!({"synced": false, "created": false}));
+    if !policy.allows_memory_write()
+        && matches!(
+            action,
+            "sync_system_usage"
+                | "create_session"
+                | "delete_session"
+                | "set_context_compression_config"
+        )
+    {
+        return Ok(json!({"synced": false, "created": false, "deleted": false}));
     }
     match action {
         "ping" => {
@@ -366,7 +376,7 @@ pub async fn handle_module_rpc(
                 .or_else(|| payload.get("chapter"))
                 .or_else(|| payload.get("section_hint"))
                 .and_then(|v| v.as_str());
-            inspect_document(core, query, section)
+            inspect_document_with_sync(core, query, section, policy.allows_memory_write())
         }
 
         "record_conversation_turn" => {
@@ -651,7 +661,16 @@ pub async fn handle_module_rpc(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            execute_memory_tool(core, name, &args)
+            // Neither layer can relax the policy set by the other.
+            let nested = parse_policy_from_json(&args);
+            let effective = if !policy.allows_memory_read() || !nested.allows_memory_read() {
+                PrivacySessionPolicy::StrictIsolated
+            } else if !policy.allows_memory_write() || !nested.allows_memory_write() {
+                PrivacySessionPolicy::EphemeralReadOnly
+            } else {
+                PrivacySessionPolicy::Standard
+            };
+            execute_memory_tool_with_policy(core, name, &args, effective)
         }
 
         other => anyhow::bail!("未知的 memory_hub RPC 动作: {}", other),
@@ -1595,6 +1614,10 @@ mod tests {
             .unwrap();
         assert_eq!(private["incognito_isolated"], true);
         assert!(private.get("mentioned_files").is_none());
+        let nested = handle_module_rpc(&core, "execute_tool", json!({
+            "incognito":true, "tool_name":"memory_search", "arguments":{"privacy_policy":"standard"}
+        })).await.unwrap();
+        assert_eq!(nested["incognito_isolated"], true);
         for (id, expected) in [("a", true), ("a", false), ("b", true)] {
             let r=handle_module_rpc(&core,"record_conversation_turn",json!({
                 "session_id":"audit", "turn_id":id, "user_text":"hello", "assistant_text":"world"
