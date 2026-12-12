@@ -257,7 +257,7 @@ pub fn record_conversation_turn(
     core: &IntentOsCore,
     input: &RecordTurnInput,
 ) -> anyhow::Result<RecordTurnOutcome> {
-    record_turn_once(core,input,None)
+    record_turn_once(core, input, None)
 }
 
 pub(super) fn record_turn_once(
@@ -333,8 +333,11 @@ pub(super) fn record_turn_once(
     // have different turn IDs. Legacy callers without IDs remain independent.
     let user_msg_id = match turn_id.filter(|id| !id.trim().is_empty()) {
         Some(id) => {
-            use sha2::{Digest,Sha256};
-            format!("msg_{:x}",Sha256::digest(serde_json::to_vec(&(&session_id,id,"final"))?))
+            use sha2::{Digest, Sha256};
+            format!(
+                "msg_{:x}",
+                Sha256::digest(serde_json::to_vec(&(&session_id, id, "final"))?)
+            )
         }
         None => format!("msg_{}", uuid::Uuid::new_v4().simple()),
     };
@@ -343,8 +346,21 @@ pub(super) fn record_turn_once(
     {
         let mut conn = db.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if turn_id.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM chat_messages WHERE id=?1)",params![user_msg_id],|r|r.get::<_,bool>(0))? {
-            return Ok(RecordTurnOutcome {recorded:false,incognito:false,session_id,extracted_entities:vec![],updated_files:0,updated_apps:0});
+        if turn_id.is_some()
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE id=?1)",
+                params![user_msg_id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(RecordTurnOutcome {
+                recorded: false,
+                incognito: false,
+                session_id,
+                extracted_entities: vec![],
+                updated_files: 0,
+                updated_apps: 0,
+            });
         }
 
         let msg_delta = if clean_asst.trim().is_empty() {

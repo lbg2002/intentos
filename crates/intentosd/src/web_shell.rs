@@ -175,7 +175,7 @@ async fn turn_events_sse_handler(
         .get("last-event-id")
         .and_then(|h| h.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok());
-    let since_seq = query.since_seq.or(header_since).unwrap_or(0);
+    let since_seq = query.since_seq.unwrap_or(0).max(header_since.unwrap_or(0));
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(128);
     tokio::spawn(async move {
@@ -183,7 +183,10 @@ async fn turn_events_sse_handler(
         let mut sub_opt = subscribe_turn_event_stream(&turn_id, since_seq);
         if sub_opt.is_none() {
             for _ in 0..80 {
-                tokio::time::sleep(Duration::from_millis(15)).await;
+                tokio::select! {
+                    _ = tx.closed() => return,
+                    _ = tokio::time::sleep(Duration::from_millis(15)) => {}
+                }
                 sub_opt = subscribe_turn_event_stream(&turn_id, since_seq);
                 if sub_opt.is_some() {
                     break;
@@ -195,6 +198,11 @@ async fn turn_events_sse_handler(
             return;
         };
 
+        let gap = || Ok(Event::default().event("gap").data("{}"));
+        if since_seq < sub.snapshot.dropped_before_seq {
+            let _ = tx.send(gap()).await;
+            return;
+        }
         let mut last_seq = since_seq;
         for ev in &sub.snapshot.events {
             if ev.seq > last_seq {
@@ -215,7 +223,11 @@ async fn turn_events_sse_handler(
         }
 
         loop {
-            match sub.rx.recv().await {
+            let received = tokio::select! {
+                _ = tx.closed() => return,
+                result = sub.rx.recv() => result,
+            };
+            match received {
                 Ok(ev) => {
                     if ev.seq <= last_seq {
                         continue;
@@ -236,6 +248,10 @@ async fn turn_events_sse_handler(
                         "turn_id": turn_id,
                         "since_seq": last_seq,
                     }));
+                    if catchup["gap"].as_bool() == Some(true) {
+                        let _ = tx.send(gap()).await;
+                        return;
+                    }
                     if let Some(arr) = catchup.get("events").and_then(|v| v.as_array()) {
                         for val in arr {
                             if let Ok(ev) = serde_json::from_value::<AgentEvent>(val.clone())

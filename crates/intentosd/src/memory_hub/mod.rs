@@ -243,7 +243,15 @@ pub async fn handle_module_rpc(
     payload: Value,
 ) -> anyhow::Result<Value> {
     let policy = parse_policy_from_json(&payload);
-    if !policy.allows_memory_read() && matches!(action, "get_memory_dashboard" | "get_session" | "list_sessions" | "preview_session_compression") {
+    if !policy.allows_memory_read()
+        && matches!(
+            action,
+            "get_memory_dashboard"
+                | "get_session"
+                | "list_sessions"
+                | "preview_session_compression"
+        )
+    {
         return Ok(json!({"incognito_isolated": true, "messages": [], "sessions": []}));
     }
     if !policy.allows_memory_write() && matches!(action, "sync_system_usage" | "create_session") {
@@ -1581,18 +1589,29 @@ mod tests {
 
     #[tokio::test]
     async fn audit_private_dashboard_and_replayed_transcript() {
-        let (_tmp,core) = make_test_core();
-        let private = handle_module_rpc(&core,"get_memory_dashboard",json!({"incognito":true})).await.unwrap();
-        assert_eq!(private["incognito_isolated"],true);
+        let (_tmp, core) = make_test_core();
+        let private = handle_module_rpc(&core, "get_memory_dashboard", json!({"incognito":true}))
+            .await
+            .unwrap();
+        assert_eq!(private["incognito_isolated"], true);
         assert!(private.get("mentioned_files").is_none());
-        for (id,expected) in [("a",true),("a",false),("b",true)] {
+        for (id, expected) in [("a", true), ("a", false), ("b", true)] {
             let r=handle_module_rpc(&core,"record_conversation_turn",json!({
                 "session_id":"audit", "turn_id":id, "user_text":"hello", "assistant_text":"world"
             })).await.unwrap();
-            assert_eq!(r["recorded"],expected);
+            assert_eq!(r["recorded"], expected);
         }
-        let db=MemoryHubDb::open_for_core(&core).unwrap();
-        let n:i64=db.conn.lock().unwrap().query_row("SELECT count(*) FROM chat_messages WHERE session_id='audit'",[],|row|row.get(0)).unwrap();
-        assert_eq!(n,4);
+        let db = MemoryHubDb::open_for_core(&core).unwrap();
+        let n: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM chat_messages WHERE session_id='audit'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 4);
     }
 }

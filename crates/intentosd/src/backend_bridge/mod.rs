@@ -11,8 +11,10 @@
 
 pub mod broker_bridge;
 pub mod detector;
+mod events;
 pub mod providers_cli;
 pub mod providers_http;
+mod trace;
 pub mod turn_checkpoint;
 pub mod turn_engine;
 
@@ -108,7 +110,7 @@ pub async fn handle_module_rpc(
 
         "cancel_turn" => Ok(cancel_turn(core, &payload)),
 
-        "poll_turn_events" => Ok(poll_turn_events(&payload)),
+        "poll_turn_events" => Ok(turn_checkpoint::wait_turn_events(&payload).await),
 
         other => anyhow::bail!("backend_bridge: unknown action '{}'", other),
     }

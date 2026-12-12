@@ -2183,9 +2183,10 @@ export default class IntentOsQuickChatExtension extends Extension {
         this._historyCursor = -1;
 
         if (!this._incognito) {
-            this._moduleRpc('memory_hub', 'create_session', {session_id: this._sessionId})
+            const sessionId = this._sessionId;
+            this._moduleRpc('memory_hub', 'create_session', {session_id: sessionId})
                 .then(res => {
-                    if (res?.session_id || res?.id)
+                    if (!this._incognito && sessionId === this._sessionId && (res?.session_id || res?.id))
                         this._sessionId = String(res.session_id || res.id);
                 })
                 .catch(() => {});
@@ -2923,49 +2924,57 @@ export default class IntentOsQuickChatExtension extends Extension {
 
     _startTurnEventPolling(turnId, token, thinkingBubble) {
         this._stopTurnEventPolling();
-        let sinceSeq = 0;
-        let streamedPreview = '';
-        let pollingInFlight = false;
-
-        this._turnPollTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 140, () => {
-            if (!this._turnBusy || token !== this._activeTurnToken) {
+        let cursor = 0;
+        let tail = '';
+        let delay = 100;
+        const current = () => this._turnBusy && token === this._activeTurnToken &&
+            turnId === this._activeTurnId && thinkingBubble?.get_parent?.();
+        const schedule = () => {
+            this._turnPollTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
                 this._turnPollTimerId = 0;
+                if (current()) poll().catch(() => {});
                 return GLib.SOURCE_REMOVE;
-            }
-            if (pollingInFlight)
-                return GLib.SOURCE_CONTINUE;
-
-            pollingInFlight = true;
-            this._moduleRpc('backend_bridge', 'poll_turn_events', {
-                turn_id: turnId,
-                since_seq: sinceSeq,
-            }).then(snap => {
-                if (!this._turnBusy || token !== this._activeTurnToken || !thinkingBubble?.get_parent?.())
-                    return;
-                const events = Array.isArray(snap?.events) ? snap.events : [];
-                for (const ev of events) {
-                    if (typeof ev?.seq === 'number' && ev.seq > sinceSeq)
-                        sinceSeq = ev.seq;
-                    if (ev?.event === 'message_delta' && ev?.delta) {
-                        streamedPreview += String(ev.delta);
-                        const preview = streamedPreview.length > 260
-                            ? `…${streamedPreview.slice(-260)}`
-                            : streamedPreview;
-                        thinkingBubble._statusLbl?.set_text(`  ${preview}`);
-                    } else if (ev?.event === 'tool_started' && ev?.capability_id && !streamedPreview) {
-                        thinkingBubble._statusLbl?.set_text(`  ⚡ 正在执行能力 ${ev.capability_id}… (Esc 中止)`);
-                    } else if (ev?.event === 'progress' && ev?.detail && !streamedPreview) {
-                        thinkingBubble._statusLbl?.set_text(`  ✦ ${ev.detail} (Esc 中止)`);
-                    }
-                }
-                if (events.length > 0)
-                    this._scrollToBottom();
-            }).catch(() => {}).finally(() => {
-                pollingInFlight = false;
             });
-
-            return GLib.SOURCE_CONTINUE;
-        });
+        };
+        const poll = async () => {
+            let snap;
+            try {
+                snap = await this._moduleRpc('backend_bridge', 'poll_turn_events', {
+                    turn_id: turnId, since_seq: cursor, wait_ms: 1200,
+                });
+            } catch (_e) {
+                // Back off if the daemon is unavailable or still registering.
+            }
+            if (!current()) return;
+            let gap = snap?.gap || cursor < (snap?.dropped_before_seq || 0);
+            const events = Array.isArray(snap?.events) ? snap.events : [];
+            let label = '';
+            for (const ev of events) {
+                if (gap) break;
+                if (!Number.isSafeInteger(ev.seq) || ev.seq <= cursor) continue;
+                if (ev.seq !== cursor + 1) {
+                    gap = true;
+                    break;
+                }
+                cursor = ev.seq;
+                if (ev.event === 'message_delta' && ev.delta) {
+                    tail = (tail + ev.delta).slice(-261);
+                    label = tail.length > 260 ? '…' + tail.slice(-260) : tail;
+                } else if (!tail && ev.event === 'tool_started') {
+                    label = '正在执行 ' + ev.capability_id;
+                } else if (!tail && ev.event === 'progress') {
+                    label = ev.detail;
+                }
+            }
+            if (gap) label = '正在同步完整结果…';
+            if (label) {
+                thinkingBubble._statusLbl?.set_text('  ' + label);
+                this._scrollToBottom();
+            }
+            delay = events.length ? 60 : Math.min(1000, delay * 2);
+            if (!gap && !snap?.done && current()) schedule();
+        };
+        schedule();
     }
 
     _abortActiveTurn() {
@@ -3534,16 +3543,6 @@ export default class IntentOsQuickChatExtension extends Extension {
             this._showVoiceSetupBanner(`⚠️ 语音转写异常: ${err?.message || err}`, false, false);
         } finally {
             this._voiceTranscribing = false;
-        this._activeTurnId = null;
-
-        if (this._turnPollTimerId) {
-            GLib.source_remove(this._turnPollTimerId);
-            this._turnPollTimerId = 0;
-        }
-        if (this._fallbackSchemaCancellable) {
-            this._fallbackSchemaCancellable.cancel();
-            this._fallbackSchemaCancellable = null;
-        }
             this._micBtn?.set_style_class_name('intentos-mic-btn');
             this._micBtn?.set_label('🎙');
             if (this._inputEntry)
@@ -3560,16 +3559,6 @@ export default class IntentOsQuickChatExtension extends Extension {
         }
         this._voiceRecording = false;
         this._voiceTranscribing = false;
-        this._activeTurnId = null;
-
-        if (this._turnPollTimerId) {
-            GLib.source_remove(this._turnPollTimerId);
-            this._turnPollTimerId = 0;
-        }
-        if (this._fallbackSchemaCancellable) {
-            this._fallbackSchemaCancellable.cancel();
-            this._fallbackSchemaCancellable = null;
-        }
         this._micBtn?.set_style_class_name('intentos-mic-btn');
         this._micBtn?.set_label('🎙');
         if (this._inputEntry)

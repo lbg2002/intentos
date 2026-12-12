@@ -721,7 +721,7 @@ def poll_turn_events_sync(turn_id: str, since_seq: int = 0) -> dict[str, Any]:
     res = call_module_rpc(
         "backend_bridge",
         "poll_turn_events",
-        {"turn_id": turn_id, "since_seq": max(0, int(since_seq))},
+        {"turn_id": turn_id, "since_seq": max(0, int(since_seq)), "wait_ms": 1200},
         timeout=3.0,
     )
     if res.get("ok") and isinstance(res.get("result"), dict):
@@ -3219,21 +3219,32 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             def _poll_events_worker() -> None:
                 since_seq = 0
                 streamed_preview = ""
-                while not stop_poll.wait(0.15):
+                delay = 0.1
+                while not stop_poll.wait(delay):
                     if token != self.active_turn_token:
                         break
-                    snap = poll_turn_events_sync(client_turn_id, since_seq)
+                    try:
+                        snap = poll_turn_events_sync(client_turn_id, since_seq)
+                    except (OSError, ValueError, TimeoutError):
+                        snap = {}
+                    if stop_poll.is_set() or token != self.active_turn_token:
+                        break
+                    gap = snap.get("gap") or since_seq < (snap.get("dropped_before_seq") or 0)
                     events = snap.get("events") if isinstance(snap.get("events"), list) else []
                     new_text: str | None = None
                     for ev in events:
                         if not isinstance(ev, dict):
                             continue
                         seq = int(ev.get("seq") or 0)
-                        if seq > since_seq:
-                            since_seq = seq
+                        if seq <= since_seq:
+                            continue
+                        if gap or seq != since_seq + 1:
+                            gap = True
+                            break
+                        since_seq = seq
                         ev_name = str(ev.get("event") or "")
                         if ev_name == "message_delta" and ev.get("delta"):
-                            streamed_preview += str(ev["delta"])
+                            streamed_preview = (streamed_preview + str(ev["delta"]))[-261:]
                             new_text = (
                                 f"…{streamed_preview[-260:]}"
                                 if len(streamed_preview) > 260
@@ -3243,6 +3254,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                             new_text = f"⚡ 正在执行能力 {ev['capability_id']}… (Esc 中止)"
                         elif ev_name == "progress" and ev.get("detail") and not streamed_preview:
                             new_text = f"✦ {ev['detail']} (Esc 中止)"
+                    if gap:
+                        new_text = "正在同步完整结果…"
                     if new_text is not None:
                         def _apply_lbl(txt_val: str = new_text) -> bool:
                             lbl_w = getattr(placeholder_row, "_thinking_lbl", None)
@@ -3251,6 +3264,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                                 self._scroll_to_bottom()
                             return False
                         GLib.idle_add(_apply_lbl)
+                    if gap or snap.get("done"):
+                        break
+                    delay = 0.06 if events else min(1.0, delay * 2)
 
             threading.Thread(target=_poll_events_worker, daemon=True).start()
 
