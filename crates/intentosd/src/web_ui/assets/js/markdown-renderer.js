@@ -21,24 +21,67 @@ export function escapeHtml(str) {
 export function splitThinkAndReply(raw) {
   const text = String(raw ?? '');
   const extracted = [];
-  let cleaned = text.replace(/<think>([\s\S]*?)<\/think>/gi, (_m, inner) => {
-    if (inner && inner.trim()) extracted.push(inner.trim());
-    return '';
-  });
-
-  // Handle unclosed <think> while streaming
-  const openIdx = cleaned.search(/<think>/i);
-  if (openIdx !== -1) {
-    const partial = cleaned.slice(openIdx + 7).trim();
-    if (partial) extracted.push(partial);
-    cleaned = cleaned.slice(0, openIdx);
+  let reply = '';
+  let thought = '';
+  let hidden = false;
+  let fence = '';
+  let offset = 0;
+  // Code examples are literal. A backtick in hidden text cannot reopen the reply.
+  for (const match of text.matchAll(/`+|<\/?think(?:ing)?>/gi)) {
+    const part = text.slice(offset, match.index);
+    if (hidden) thought += part;
+    else reply += part;
+    const token = match[0];
+    if (hidden) {
+      if (token.startsWith('</')) {
+        extracted.push(thought.trim());
+        thought = '';
+        hidden = false;
+      } else thought += token;
+    } else if (token.startsWith('`')) {
+      fence = fence === token ? '' : fence || token;
+      reply += token;
+    } else if (fence) reply += token;
+    else if (!token.startsWith('</')) hidden = true;
+    offset = match.index + token.length;
   }
-
-  return {
-    thinking: extracted.join('\n\n').trim(),
-    reply: cleaned.trim(),
-  };
+  if (hidden) extracted.push((thought + text.slice(offset)).trim());
+  else reply += text.slice(offset);
+  return { thinking: extracted.filter(Boolean).join('\n\n'), reply: reply.trim() };
 }
+
+// Preserve already rendered paragraphs. Only blank lines outside code fences
+// can finalize a preview block. The authoritative response replaces the preview.
+export function renderPreview(el, raw) {
+  let { reply } = splitThinkAndReply(raw);
+  const suffix = reply.slice(reply.lastIndexOf('<')).toLowerCase();
+  if (suffix.startsWith('<') && ['<think>', '<thinking>'].some(tag => tag.startsWith(suffix)))
+    reply = reply.slice(0, -suffix.length);
+  if (!reply) return;
+  let preview = previews.get(el);
+  if (!preview || !reply.startsWith(preview.prefix)) {
+    const tail = document.createElement('div');
+    el.replaceChildren(tail);
+    preview = { prefix: '', tail };
+    previews.set(el, preview);
+  }
+  let text = reply.slice(preview.prefix.length);
+  let fenced = false;
+  let end = 0;
+  for (const match of text.matchAll(/^[ \t]*```[^\n]*|\n\n/gm)) {
+    if (match[0] !== '\n\n') fenced = !fenced;
+    else if (!fenced) end = match.index + 2;
+  }
+  if (end) {
+    const block = document.createElement('div');
+    renderMarkdown(block, text.slice(0, end));
+    preview.tail.before(block);
+    preview.prefix += text.slice(0, end);
+    text = text.slice(end);
+  }
+  renderMarkdown(preview.tail, text);
+}
+const previews = new WeakMap();
 
 function isSafeUrl(url) {
   const trimmed = String(url || '').trim().toLowerCase();
@@ -298,19 +341,19 @@ export function renderMarkdown(containerEl, markdown) {
   const codeStore = [];
   containerEl.innerHTML = markdownToSafeHtml(markdown, codeStore);
 
-  containerEl.querySelectorAll('.qc-code-copy-btn').forEach((btn) => {
-    btn.onclick = async () => {
-      const idx = Number(btn.getAttribute('data-code-idx'));
-      const raw = codeStore[idx] ?? '';
-      const ok = await copyTextSafe(raw);
-      btn.textContent = ok ? '✓ 已复制' : '复制失败';
-      btn.classList.add('copied');
-      setTimeout(() => {
-        btn.textContent = '复制';
-        btn.classList.remove('copied');
-      }, 1500);
-    };
-  });
+  previews.delete(containerEl);
+  containerEl.onclick = async event => {
+    const btn = event.target.closest?.('.qc-code-copy-btn');
+    if (!btn || !containerEl.contains(btn)) return;
+    event.stopPropagation();
+    const ok = await copyTextSafe(codeStore[Number(btn.dataset.codeIdx)] ?? '');
+    btn.textContent = ok ? '✓ 已复制' : '复制失败';
+    btn.classList.add('copied');
+    setTimeout(() => {
+      btn.textContent = '复制';
+      btn.classList.remove('copied');
+    }, 1500);
+  };
 }
 
 /**
@@ -323,7 +366,8 @@ export function renderMarkdown(containerEl, markdown) {
 export async function streamMarkdownInto(containerEl, fullMarkdown, opts = {}) {
   if (!containerEl) return;
   const text = String(fullMarkdown ?? '');
-  if (text.length <= 36) {
+  if (text.length <= 36 || document.documentElement.dataset.eco === 'true' ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     renderMarkdown(containerEl, text);
     if (opts.onStepScroll) opts.onStepScroll();
     return;

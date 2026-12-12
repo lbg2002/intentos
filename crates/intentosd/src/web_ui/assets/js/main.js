@@ -11,7 +11,7 @@
  */
 
 import { rpc, moduleRpc } from './rpc-client.js';
-import { escapeHtml, splitThinkAndReply, renderMarkdown, streamMarkdownInto } from './markdown-renderer.js';
+import { escapeHtml, splitThinkAndReply, renderPreview, renderMarkdown, streamMarkdownInto } from './markdown-renderer.js';
 import {
   extractApprovalMetadata,
   normalizeTraceDots,
@@ -52,7 +52,7 @@ class QuickChatDialogApp {
     this.activeAbortController = null;
     this.activeTurnId = null;
 
-    this.currentSessionId = `ses_${Date.now().toString(36)}`;
+    this.currentSessionId = `ses_${crypto.randomUUID()}`;
     this.turns = []; // [{ id, userText, clipboardContext, mentions, replyMarkdown, traceDots, modelLabel, task }]
     this.localSessionsCache = new Map();
 
@@ -113,6 +113,25 @@ class QuickChatDialogApp {
     this.initTheme();
     this.initSubcontrollers();
     this.bindEvents();
+    this.followReply = true;
+    this.jumpButton = document.getElementById('qc-jump-latest');
+    this.jumpButton.onclick = () => this.scrollToBottom(true);
+    this.chatStreamEl.addEventListener('scroll', () => {
+      const el = this.chatStreamEl;
+      this.followReply = el.scrollHeight - el.clientHeight - el.scrollTop < 36;
+      this.jumpButton.hidden = this.followReply;
+    }, { passive: true });
+    const eco = document.getElementById('qc-eco');
+    const setEco = enabled => {
+      document.documentElement.dataset.eco = String(enabled);
+      eco.setAttribute('aria-pressed', String(enabled));
+      eco.classList.toggle('active', enabled);
+    };
+    try { setEco(localStorage.getItem('intentos-eco') === 'true'); } catch (_) { setEco(false); }
+    eco.onclick = () => {
+      setEco(document.documentElement.dataset.eco !== 'true');
+      try { localStorage.setItem('intentos-eco', document.documentElement.dataset.eco); } catch (_) {}
+    };
     this.bindFloatingDrag();
     this.autoResizeTextarea();
 
@@ -1699,6 +1718,8 @@ class QuickChatDialogApp {
     if (this.isBusy) return this.showToast('请先结束当前回合');
     this.incognitoMode = !this.incognitoMode;
     this.turns = [];
+    this.lastChangesetId = null;
+    this.hideUndoToast();
     this.inputHistory = [];
     this.historyCursor = -1;
     this.historyDraft = '';
@@ -1738,7 +1759,7 @@ class QuickChatDialogApp {
     }
 
     this.turns = [];
-    this.currentSessionId = `ses_${Date.now().toString(36)}`;
+    this.currentSessionId = `ses_${crypto.randomUUID()}`;
 
     this.renderAllTurns();
     if (this.inputEl) {
@@ -1915,6 +1936,7 @@ class QuickChatDialogApp {
   }
 
   cancelActiveTurn() {
+    if (!this.activeAbortController && !this.activeTurnId) return;
     if (this.activeAbortController) {
       this.activeAbortController.abort();
       this.activeAbortController = null;
@@ -1926,7 +1948,12 @@ class QuickChatDialogApp {
     this.showToast('⏹ 已中止当前生成');
   }
 
-  scrollToBottom() {
+  scrollToBottom(force = false) {
+    if (force) {
+      this.followReply = true;
+      if (this.jumpButton) this.jumpButton.hidden = true;
+    }
+    if (this.followReply === false) return;
     if (this.chatStreamEl) {
       this.chatStreamEl.scrollTop = this.chatStreamEl.scrollHeight;
     }
@@ -1940,7 +1967,7 @@ class QuickChatDialogApp {
     this.turns.forEach((turn, idx) => {
       this.mountTurnElements(turn, idx, false);
     });
-    this.scrollToBottom();
+    this.scrollToBottom(true);
   }
 
   mountTurnElements(turn, turnIdx, isPendingStream = false) {
@@ -2017,6 +2044,43 @@ class QuickChatDialogApp {
 
     asstBubble.appendChild(barWrapEl);
     asstBubble.appendChild(drawerEl);
+
+    if (['recovery_required', 'partially_completed'].includes(turn.taskStatus)) {
+      const panel = document.createElement('section');
+      panel.className = 'qc-verification';
+      const status = document.createElement('strong');
+      status.setAttribute('role', 'status');
+      status.textContent = turn.taskStatus === 'recovery_required' ? '⚠ 结果待核验' : '◐ 部分完成';
+      const check = document.createElement('button');
+      check.type = 'button';
+      check.className = 'qc-mini-btn';
+      check.textContent = '重新核验';
+      const history = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = '查看执行记录';
+      const log = document.createElement('div');
+      log.textContent = (turn.traceDots || []).map(dot => dot.title).join(' · ') || '暂无执行记录';
+      history.append(summary, log);
+      check.onclick = async () => {
+        check.disabled = true;
+        try {
+          const result = turn.taskId && !turn.privateSession
+            ? await rpc('get_task', { task_id: turn.taskId })
+            : await moduleRpc('backend_bridge', 'poll_turn_events', { turn_id: turn.id, since_seq: 0 });
+          const r = result?.ok && result.result;
+          const state = r?.task_status || r?.status;
+          const states = { running: '执行中', completed: '回合已结束', failed: '执行失败',
+            cancelled: '已取消', partially_completed: '部分完成', waiting_approval: '等待审批',
+            awaiting_approval: '等待审批', recovery_required: '结果待核验' };
+          status.textContent = states[state] || '尚无可核验结果';
+          const rows = r?.steps || r?.events || [];
+          if (rows.length) log.textContent = rows.map(row =>
+            [row.capability_id || row.event, row.status].filter(Boolean).join(' · ')).join('\n');
+        } finally { check.disabled = false; }
+      };
+      panel.append(status, check, history);
+      asstBubble.appendChild(panel);
+    }
 
     // Compact Resolved Approval Banner (shown sleekly after user approves/denies without raw JSON preview)
     if (turn.approvalResolvedBanner) {
@@ -2150,7 +2214,7 @@ class QuickChatDialogApp {
     this.turns.push(turnObj);
 
     const mounted = this.mountTurnElements(turnObj, turnIdx, true);
-    this.scrollToBottom();
+    this.scrollToBottom(true);
 
     const abortCtrl = new AbortController();
     this.activeAbortController = abortCtrl;
@@ -2162,16 +2226,29 @@ class QuickChatDialogApp {
     let fallbackPollTimer = null;
     let lastSeenSeq = 0;
 
+    let frame = 0;
+    let stopped = false;
+    const markGap = () => {
+      stopLiveTurnStream();
+      mounted.mdBody.textContent = '正在同步完整结果…';
+    };
     const applyLiveTurnEvent = (ev) => {
-      if (!ev || abortCtrl.signal.aborted || !mounted || !mounted.mdBody) return;
-      if (typeof ev.seq === 'number' && ev.seq > lastSeenSeq) {
-        lastSeenSeq = ev.seq;
+      if (stopped || !ev || abortCtrl.signal.aborted || !mounted?.mdBody) return;
+      if (!Number.isSafeInteger(ev.seq) || ev.seq <= lastSeenSeq) return;
+      if (ev.seq !== lastSeenSeq + 1) return markGap();
+      lastSeenSeq = ev.seq;
+      if (['completed', 'failed', 'cancelled', 'awaiting_approval'].includes(ev.event)) {
+        stopLiveTurnStream();
+        return;
       }
       if (ev.event === 'message_delta' && ev.delta) {
         liveStreamedText += String(ev.delta);
-        const splitLive = splitThinkAndReply(liveStreamedText);
-        renderMarkdown(mounted.mdBody, splitLive.reply || liveStreamedText);
-        this.scrollToBottom();
+        if (!frame) frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (stopped || abortCtrl.signal.aborted) return;
+          renderPreview(mounted.mdBody, liveStreamedText);
+          this.scrollToBottom();
+        });
       } else if (ev.event === 'tool_started' && ev.capability_id && !liveStreamedText) {
         mounted.mdBody.innerHTML = `<span class="qc-streaming-placeholder">⚡ 正在执行能力 <code>${escapeHtml(
           ev.capability_id
@@ -2183,7 +2260,12 @@ class QuickChatDialogApp {
       }
     };
 
+    const streamAbort = new AbortController();
     const stopLiveTurnStream = () => {
+      stopped = true;
+      streamAbort.abort();
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
       if (turnEventSource) {
         try {
           turnEventSource.close();
@@ -2191,34 +2273,29 @@ class QuickChatDialogApp {
         turnEventSource = null;
       }
       if (fallbackPollTimer) {
-        clearInterval(fallbackPollTimer);
+        clearTimeout(fallbackPollTimer);
         fallbackPollTimer = null;
       }
     };
 
+    abortCtrl.signal.addEventListener('abort', stopLiveTurnStream, { once: true });
     const startFallbackEventPolling = () => {
-      if (fallbackPollTimer || abortCtrl.signal.aborted) return;
-      let pollBusy = false;
-      fallbackPollTimer = setInterval(async () => {
-        if (pollBusy || abortCtrl.signal.aborted) return;
-        pollBusy = true;
-        try {
-          const snapRes = await moduleRpc(
-            'backend_bridge',
-            'poll_turn_events',
-            { turn_id: clientTurnId, since_seq: lastSeenSeq },
-            async () => null
-          );
-          const evs =
-            (snapRes && snapRes.ok && snapRes.result && snapRes.result.events) || [];
-          if (Array.isArray(evs)) {
-            evs.forEach(applyLiveTurnEvent);
-          }
-        } catch (_) {
-        } finally {
-          pollBusy = false;
-        }
-      }, 150);
+      if (fallbackPollTimer || stopped) return;
+      let delay = 100;
+      const poll = async () => {
+        if (stopped) return;
+        const res = await moduleRpc('backend_bridge', 'poll_turn_events', {
+          turn_id: clientTurnId, since_seq: lastSeenSeq, wait_ms: 1200,
+        }, null, { signal: streamAbort.signal });
+        if (stopped) return;
+        const snap = res?.result;
+        if (snap?.gap || snap?.dropped_before_seq > lastSeenSeq) return markGap();
+        const events = Array.isArray(snap?.events) ? snap.events : [];
+        events.forEach(applyLiveTurnEvent);
+        delay = events.length ? 60 : Math.min(1000, delay * 2);
+        if (!stopped && !snap?.done) fallbackPollTimer = setTimeout(poll, delay);
+      };
+      fallbackPollTimer = setTimeout(poll, delay);
     };
 
     if (typeof EventSource !== 'undefined') {
@@ -2226,6 +2303,7 @@ class QuickChatDialogApp {
         turnEventSource = new EventSource(
           `/api/turn-events?turn_id=${encodeURIComponent(clientTurnId)}&since_seq=0`
         );
+        turnEventSource.addEventListener('gap', () => { if (!stopped) markGap(); });
         const sseEventNames = [
           'started',
           'goal_resolved',
@@ -2292,7 +2370,7 @@ class QuickChatDialogApp {
       );
       stopLiveTurnStream();
 
-      if (bridgeRes && bridgeRes.aborted) {
+      if (abortCtrl.signal.aborted || bridgeRes?.aborted) {
         turnObj.replyMarkdown = '_（已取消本次提问）_';
         turnObj.traceDots = [{ kind: 'thinking', title: '已中止', detail: '用户主动取消了当前回合。' }];
         await this.populateAssistantBubble(mounted.asstBubble, mounted.mdBody, turnObj, turnIdx, false);
@@ -2304,7 +2382,9 @@ class QuickChatDialogApp {
         bridgeRes.ok &&
         bridgeRes.result &&
         bridgeRes.result.status !== 'stub' &&
-        (typeof bridgeRes.result.reply_markdown === 'string' || typeof bridgeRes.result.reply === 'string')
+        (typeof bridgeRes.result.reply_markdown === 'string' ||
+          typeof bridgeRes.result.reply === 'string' || bridgeRes.result.pending_approval ||
+          typeof bridgeRes.result.assistant_message === 'string')
       ) {
         const r = bridgeRes.result;
         this.activeTurnId = r.turn_id || clientTurnId;
@@ -2312,23 +2392,19 @@ class QuickChatDialogApp {
           this.currentSessionId = r.session_id;
         }
 
-        const rawReply = r.reply_markdown ?? r.reply ?? '';
+        const rawReply = r.reply_markdown ?? r.reply ?? r.assistant_message ?? '';
         const split = splitThinkAndReply(rawReply);
         const mergedThinking = [r.thinking, split.thinking].filter(Boolean).join('\n\n');
 
-        turnObj.replyMarkdown = split.reply || rawReply || '已完成处理。';
+        turnObj.replyMarkdown = split.reply || (r.pending_approval ? '等待确认操作。' : '未返回可显示的正文。');
         turnObj.taskStatus = r.task_status || r.status || 'completed';
         turnObj.traceDots = normalizeTraceDots({
           ...r,
           thinking: mergedThinking,
         });
-        const statusBadge =
-          turnObj.taskStatus === 'recovery_required' || r.recovery_required
-            ? '🛑 需恢复核验'
-            : turnObj.taskStatus === 'partially_completed'
-            ? '⚠️ 部分完成'
-            : '';
-        turnObj.modelLabel = [r.backend_used, r.model_used, statusBadge].filter(Boolean).join(' · ');
+        if (r.recovery_required) turnObj.taskStatus = 'recovery_required';
+        turnObj.taskId = r.task_id || r.task?.id;
+        turnObj.modelLabel = [r.backend_used, r.model_used].filter(Boolean).join(' · ');
         turnObj.contextCompression = r.context_compression || null;
         turnObj.task = r.task || null;
 
@@ -2341,7 +2417,7 @@ class QuickChatDialogApp {
           mounted.mdBody,
           turnObj,
           turnIdx,
-          liveStreamedText.length === 0,
+          liveStreamedText.length === 0 && lastSeenSeq === 0,
           abortCtrl.signal
         );
         this.setBusyState(false, hasPendingApproval);
@@ -2389,6 +2465,7 @@ class QuickChatDialogApp {
           'backend_bridge',
           'resume_approved_turn',
           {
+            incognito: turn.privateSession ?? this.incognitoMode,
             approval_id: pa.approval_id || '',
             nonce: pa.nonce || '',
             digest: pa.digest || '',
@@ -2411,6 +2488,8 @@ class QuickChatDialogApp {
           resumeRes.result.status !== 'stub'
         ) {
           const r = resumeRes.result;
+          turn.taskStatus = r.recovery_required ? 'recovery_required' : r.task_status || r.status;
+          turn.taskId = r.task_id || turn.taskId;
           if (!this.incognitoMode && r.session_id) {
             this.currentSessionId = r.session_id;
           }
@@ -2424,7 +2503,7 @@ class QuickChatDialogApp {
             await this.refreshSecurityPosture();
           }
 
-          const rawReply = r.reply_markdown ?? r.reply ?? '';
+          const rawReply = r.reply_markdown ?? r.reply ?? r.assistant_message ?? '';
           const split = splitThinkAndReply(rawReply);
           const mergedThinking = [r.thinking, split.thinking].filter(Boolean).join('\n\n');
 
@@ -2473,7 +2552,6 @@ class QuickChatDialogApp {
 
           turn.replyMarkdown =
             split.reply ||
-            rawReply ||
             (mode === 'deny' ? '已拒绝执行该敏感操作。' : '已完成授权执行并继续会话。');
 
           if (latestCsId) {
@@ -2494,6 +2572,7 @@ class QuickChatDialogApp {
         }
 
         if (!isUnknownAction) {
+          turn.taskStatus = 'recovery_required';
           dot.resolved_mode = mode;
           dot.resolved_status = `⚠ 授权续跑异常: ${resumeRes?.error || '结果待核验'}`;
           turn.approvalResolvedBanner = {
@@ -2690,6 +2769,7 @@ class QuickChatDialogApp {
       await this.populateAssistantBubble(asstBubble, mdBody, turn, turnIdx, false);
       this.setBusyState(false, false);
     } finally {
+      this.inputEl?.focus();
       if (this.isBusy) {
         this.setBusyState(false, false);
       }

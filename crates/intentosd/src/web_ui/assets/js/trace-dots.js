@@ -198,7 +198,7 @@ function formatVerificationText(v, unverified = false) {
     return v;
   }
   if (typeof v === 'object') {
-    const raw = String(v.state || v.status || v.summary || 'Passed');
+    const raw = String(v.state || v.status || v.summary || '未核验');
     if (
       raw.toLowerCase().includes('requestedunverified') ||
       raw.toLowerCase().includes('unverified') ||
@@ -360,7 +360,7 @@ export function normalizeTraceDots(turn = {}) {
           pending_approval: act,
           task_id: effectiveTaskId,
         });
-      } else if (act && isUnverifiedExecution(act)) {
+      } else if (act && (!act.verification || isUnverifiedExecution(act))) {
         dots.push({
           kind: 'tool_unverified',
           title: `已发送请求（待桌面响应） · ${act.app_name || act.app_id || '桌面软件'}`,
@@ -839,8 +839,8 @@ export function renderTraceDotsHeader(opts) {
         }
         ${
           metaInfo.reversible
-            ? `<span class="qc-channel-pill ok">↶ 生成可逆 ChangeSet · 支持一键撤销</span>`
-            : `<span class="qc-channel-pill">🔒 openat2 沙箱边界与进程校验保护</span>`
+            ? `<span class="qc-channel-pill ok">↶ 可撤销性以执行后的变更集为准</span>`
+            : `<span class="qc-channel-pill">未确认可撤销</span>`
         }
       `;
       body.appendChild(badgesRow);
@@ -942,7 +942,8 @@ export function renderTraceDotsHeader(opts) {
         const btnOnce = document.createElement('button');
         btnOnce.type = 'button';
         btnOnce.className = 'qc-approve-btn qc-btn-approve primary';
-        btnOnce.textContent = '✓ 批准本次';
+        btnOnce.textContent = '仅本次允许';
+        btnOnce.title = '批准本次操作，不授予后续权限';
 
         const btnScope = document.createElement('button');
         btnScope.type = 'button';
@@ -984,8 +985,16 @@ export function renderTraceDotsHeader(opts) {
         btnDeny.onclick = () => handleDecision('deny');
 
         btnBar.appendChild(btnOnce);
-        btnBar.appendChild(btnScope);
         btnBar.appendChild(btnDeny);
+        if (pa.approval_id && metaInfo.scopeValue && !['*', '/'].includes(metaInfo.scopeValue)) {
+          const advanced = document.createElement('details');
+          const scope = document.createElement('summary');
+          scope.textContent = '更多授权选项';
+          const target = document.createElement('div');
+          target.textContent = '授权范围 · ' + metaInfo.scopeValue;
+          advanced.append(scope, target, btnScope);
+          btnBar.appendChild(advanced);
+        }
         body.appendChild(btnBar);
         body.appendChild(pendingStatusEl);
       }

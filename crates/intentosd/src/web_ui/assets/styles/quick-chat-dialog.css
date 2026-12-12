@@ -2472,3 +2472,73 @@ body.qc-desktop-body {
   color: #ffffff;
   font-weight: 600;
 }
+
+/* Reading, recovery and motion preferences */
+.qc-verification {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-inline-start: 3px solid #e69b37;
+  border-radius: 8px;
+  background: rgba(230, 155, 55, .09);
+  color: var(--text-primary);
+}
+.qc-verification details { grid-column: 1 / -1; white-space: pre-wrap; }
+.qc-verification summary, .qc-approval-actions summary { cursor: pointer; padding: 5px 0; }
+.qc-approval-actions details { flex-basis: 100%; font-size: 12px; }
+.qc-approval-actions details > div { margin-bottom: 6px; }
+.qc-approval-actions, .qc-approval-target-grid { flex-wrap: wrap; }
+.qc-approval-target-grid .qc-channel-pill, .qc-approval-summary,
+.qc-approval-actions details, .qc-verification, .qc-md-body, .qc-bubble-user {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.qc-approval-target-grid .qc-channel-pill { white-space: normal; }
+.qc-code-pre, .qc-md-body table { max-width: 100%; overflow-x: auto; }
+.qc-md-body table { display: block; }
+.qc-bubble-assistant { min-width: 0; }
+#qc-jump-latest {
+  align-self: center;
+  margin: 4px 0;
+  padding: 6px 14px;
+  border-radius: 18px;
+  color: var(--text-primary);
+  background: var(--bg-page);
+  border: 1px solid var(--border-strong);
+  cursor: pointer;
+}
+.quick-chat-dialog :is(button, input, textarea, summary, select):focus-visible {
+  outline: 2px solid #549df6;
+  outline-offset: 2px;
+}
+[data-eco="true"] .quick-chat-dialog {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--bg-page);
+}
+[data-eco="true"] .desktop-backdrop::before { display: none; }
+[data-eco="true"] .quick-chat-dialog * { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .quick-chat-dialog, .quick-chat-dialog * {
+    scroll-behavior: auto !important;
+    animation: none !important;
+    transition: none !important;
+  }
+}
+@media (max-width: 610px) {
+  .desktop-backdrop { padding: 6px; }
+  .quick-chat-dialog { width: 100%; height: min(98dvh, 800px); border-radius: 15px; }
+  .qc-header { flex-wrap: wrap; height: auto; padding: 8px; }
+  .qc-header-left, .qc-header-right { width: 100%; min-width: 0; justify-content: space-between; }
+  .qc-header-right { gap: 2px; flex-wrap: wrap; }
+  .qc-engine-pill { min-width: 0; flex: 1; }
+  .qc-brand span:last-child { display: none; }
+  .qc-strip-row { flex-wrap: wrap; }
+  .qc-chat-stream { padding: 10px 8px; }
+  .qc-approval-actions { gap: 6px; }
+  .qc-approval-actions > button { flex: 1 1 auto; }
+}
