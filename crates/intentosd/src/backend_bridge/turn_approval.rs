@@ -158,12 +158,11 @@ async fn resume_approved_turn_with_options_in_scope(
                 && step.verification.state == intentos_protocol::VerificationState::Passed
         })
         && let Some((sk, sv)) = extract_approval_grant_target(None, None, pa_ref.as_ref())
+        && let Some(pa) = pa_ref.as_ref()
     {
-        if let Some(pa) = pa_ref.as_ref() {
-            let sid = payload["session_id"].as_str().unwrap_or("");
-            core.policy
-                .add_quick_chat_grant(sid, pa, &sk, &sv, ttl_minutes);
-        }
+        let sid = payload["session_id"].as_str().unwrap_or("");
+        core.policy
+            .add_quick_chat_grant(sid, pa, &sk, &sv, ttl_minutes);
     }
 
     if let Some(sid) = checkpoint
