@@ -31,7 +31,18 @@ class TurnNotifications:
             return False
         try:
             if self._deliver is None:
-                from gi.repository import Gio
+                from gi.repository import Gio, GLib
+                conn=self.application.get_dbus_connection()
+                if conn is None:
+                    return False
+                # Do not autostart a helper or leave silence if no desktop
+                # notification service owns a standard name. Only this small,
+                # local session-bus check (80ms bound) runs for a terminal hint.
+                reply=conn.call_sync("org.freedesktop.DBus","/org/freedesktop/DBus","org.freedesktop.DBus",
+                    "ListNames",None,GLib.VariantType.new("(as)"),Gio.DBusCallFlags.NO_AUTO_START,80,None)
+                names=reply.unpack()[0]
+                if not any(x in names for x in ("org.freedesktop.Notifications","org.gtk.Notifications")):
+                    return False
                 self.application.send_notification("quick-chat-"+key, Gio.Notification.new(self.STATES[state]))
             else:
                 self._deliver("quick-chat-"+key, self.STATES[state])

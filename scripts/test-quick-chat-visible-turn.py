@@ -83,9 +83,14 @@ def exercise(app,win):
     wait(lambda:surface.flight is None and surface.verification is None)
     assert sum(x[0]=="quick_chat_launch" for x in calls)==1
     assert sum(x[0]=="quick_chat_launch_status" for x in calls)==1
-    assert "未能确认" in surface.notice.get_label() and "点击核验" not in surface.notice.get_label()
-    wait(lambda:not surface.notice.get_visible(),timeout=4)
+    assert not surface.notice.get_visible()  # successful system-notification substitute, no duplicate blue bar
     assert len(notices)==1 and "fixture" not in str(notices)
+    old_delivery=app.quick_notifications._deliver
+    app.quick_notifications._deliver=lambda *_:(_ for _ in ()).throw(RuntimeError("no desktop"))
+    surface.launch_hint("未能确认 · 合成 fallback","launch_unverified","fixture-fallback")
+    assert surface.notice.get_visible() and "未能确认" in surface.notice.get_label()
+    wait(lambda:not surface.notice.get_visible(),timeout=4)
+    app.quick_notifications._deliver=old_delivery
     for mode in ("classic","immersive","capsule","launcher"):
         surface.apply(mode);enter("问候 "+mode)
     fixture_mode[0]="error";enter("失败示例")

@@ -953,14 +953,14 @@ class QuickSurface:
         if not self.fresh():
             self.hide_choices()
             self.ensure_catalog()
-            self.short_notice("候选已过期 · 请重新选择")
+            self.launch_hint("候选已过期 · 请重新选择", "launch_failed",uuid.uuid4().hex)
             return
         if self.verification:
             self.verify(None)
             return
         mode = self.a.security_posture.get("security_mode")
         if self.a.incognito or mode not in ("balanced", "developer") or self.a.security_posture.get("read_only"):
-            self.short_notice("当前权限仅可搜索 · 未请求启动")
+            self.launch_hint("当前权限仅可搜索 · 未请求启动", "launch_failed",uuid.uuid4().hex)
             return
         req = {"request_id": uuid.uuid4().hex, "epoch": self.catalog.epoch, "desktop_id": hit.desktop_id}
         self.dispatch(req, False)
@@ -970,6 +970,16 @@ class QuickSurface:
         if source:
             GLib.source_remove(source)
             setattr(self, attr, 0)
+
+    def launch_hint(self,label,state,request_id):
+        notifier=getattr(self.a,"quick_notifications",None)
+        sent=notifier and notifier.event("app-"+request_id,state,hidden=not self.a.win.get_visible(),
+            private=bool(self.a.incognito),foreground_error=True)
+        if sent:
+            self._remove_notice_timer("notice_source")
+            self.notice.set_visible(False)
+        else:
+            self.short_notice(label)
 
     def short_notice(self, label, duration=2800):
         self._remove_notice_timer("notice_source")
@@ -1042,12 +1052,7 @@ class QuickSurface:
                     "unavailable": "应用不可用",
                 }[outcome]
                 self.notice.set_tooltip_text(label)
-                self.short_notice(label)
-                notifier=getattr(self.a,"quick_notifications",None)
-                if notifier:
-                    notifier.event("app-"+req["request_id"],
-                        "launch_verified" if outcome=="verified" else "launch_unverified" if outcome in ("unknown","unverifiable") else "launch_failed",
-                        hidden=not self.a.win.get_visible(),private=bool(self.a.incognito),foreground_error=True)
+                self.launch_hint(label, "launch_verified" if outcome=="verified" else "launch_unverified" if outcome in ("unknown","unverifiable") else "launch_failed",req["request_id"])
                 # Clear only the same original draft; a user may already be
                 # writing a different question during verification.
                 if outcome=="verified" and self.generation==self.launch_generation and self.a.win.get_visible():
