@@ -2087,10 +2087,10 @@ pub fn find_running_pids_for_profile_or_hint(
             }
         }
     }
-    if let Some((sw, _)) = best_sw {
-        if let Some(ref b) = sw.binary_name {
-            push_bin(&mut binary_names, b);
-        }
+    if let Some((sw, _)) = best_sw
+        && let Some(ref b) = sw.binary_name
+    {
+        push_bin(&mut binary_names, b);
     }
 
     let target = ResolvedCloseTarget { binary_names };
@@ -2133,8 +2133,7 @@ fn protected_or_shared_runtime(name: &str) -> bool {
             "systemctl",
             "sh -c",
         ]
-        .iter()
-        .any(|v| name == *v)
+        .contains(&name)
         || [
             "python",
             "pypy",
