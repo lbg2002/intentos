@@ -41,6 +41,42 @@ pub fn brain_toml_path(paths: &XdgPaths) -> std::path::PathBuf {
     paths.config_dir.join("brain.toml")
 }
 
+/// Fast, bounded, read-only policy path; never enrich telemetry, probe backends,
+/// or hydrate user history during a conversation.
+pub fn read_memory_config(core: &IntentOsCore) -> anyhow::Result<MemoryDomainConfig> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    const MAX: u64 = 2 * 1024 * 1024;
+    let path = domains_json_path(&core.paths);
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(MemoryDomainConfig::default());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let metadata = file.metadata()?;
+    anyhow::ensure!(
+        metadata.is_file() && metadata.len() <= MAX,
+        "无效的本地记忆配置"
+    );
+    let mut raw = Vec::new();
+    file.take(MAX + 1).read_to_end(&mut raw)?;
+    anyhow::ensure!(raw.len() as u64 <= MAX, "本地记忆配置超限");
+    #[derive(serde::Deserialize)]
+    struct MemoryOnly {
+        #[serde(default)]
+        memory_config: MemoryDomainConfig,
+    }
+    let result = serde_json::from_slice::<MemoryOnly>(&raw)?.memory_config;
+    super::personalization::validate_personalization(&result)?;
+    Ok(result)
+}
+
 /// Probe CLI dependencies (`wpctl`, `gsettings`, `nmcli`, `rg`, `fd`, `bwrap`, `git`, `secret-tool`, etc., §8.7).
 pub fn probe_cli_dependencies() -> Vec<CliDependencyStatus> {
     let cache = CACHED_CLI_DEPS.get_or_init(|| Mutex::new(None));
@@ -343,6 +379,7 @@ pub fn update_domain_in_store(
             let mut cur_val = serde_json::to_value(&cfg.memory_config)?;
             merge_json_value(&mut cur_val, data);
             let next: MemoryDomainConfig = serde_json::from_value(cur_val)?;
+            super::personalization::validate_personalization(&next)?;
             cfg.memory_config = next;
         }
         "capabilities_config" => {

@@ -12,6 +12,7 @@
 
 pub mod brain_manager;
 pub mod egress_matrix;
+pub mod personalization;
 pub mod provider_tester;
 pub mod schema;
 pub mod store;
@@ -118,6 +119,14 @@ pub async fn handle_module_rpc(
                         "偏好已由另一个窗口修改，请重新打开设置"
                     );
                 }
+            }
+            if let Some(expected) = payload.get("expected_memory_config") {
+                anyhow::ensure!(
+                    normalize_domain_key(raw_key) == Some("memory_config"),
+                    "仅支持记忆配置条件更新"
+                );
+                let current = serde_json::to_value(&store::read_memory_config(core)?)?;
+                personalization::check_memory_cas(&current, data, expected)?;
             }
             let res = update_domain_in_store(core, &mut cfg, raw_key, data)?;
             let _ = core.state_db.record_audit(

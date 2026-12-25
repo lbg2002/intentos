@@ -488,8 +488,27 @@ impl Default for BrainDomainConfig {
 // Domain 3: Memory (`memory_config`, §11, §14.2)
 // ============================================================================
 
+/// User-owned draft templates. They are never executed merely by selection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuickPrompt {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub slash: String,
+    pub prompt: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryDomainConfig {
+    /// Additional user-level guidance, not a grant or a system override.
+    #[serde(default)]
+    pub assistant_prompt: String,
+    /// Preserves the existing explicit-memory behavior; users can turn it off.
+    #[serde(default = "default_true")]
+    pub share_explicit_memories: bool,
+    /// None uses built-in drafts; Some(empty) intentionally disables the list.
+    #[serde(default)]
+    pub quick_prompts: Option<Vec<QuickPrompt>>,
     #[serde(default = "default_compaction_tokens")]
     pub session_compaction_threshold_tokens: usize,
     #[serde(default = "default_true")]
@@ -519,6 +538,9 @@ fn default_max_recalled() -> usize {
 impl Default for MemoryDomainConfig {
     fn default() -> Self {
         Self {
+            assistant_prompt: String::new(),
+            share_explicit_memories: true,
+            quick_prompts: None,
             session_compaction_threshold_tokens: 48000,
             propose_candidates_on_session_end: true,
             auto_save_explicit_preferences: true,

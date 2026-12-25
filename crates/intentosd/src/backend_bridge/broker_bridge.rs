@@ -20,7 +20,7 @@ use crate::db::StepExecutionLogRow;
 use crate::intent_engine::cognitive_parser::parse_structured_intent;
 use crate::intent_engine::compound_splitter::split_compound_intent;
 use crate::intent_engine::goal_schema::CognitiveIntentKind;
-use crate::runtime::{SessionState, build_context_blocks};
+use crate::runtime::{SessionState, build_context_blocks_with_privacy};
 use crate::security_guard::PrivacySessionPolicy;
 use chrono::Utc;
 use intentos_protocol::{
@@ -2811,10 +2811,28 @@ pub fn prepare_turn_context_blocks_with_policy(
     extra_blocks: &[ContextBlock],
     privacy: PrivacySessionPolicy,
 ) -> (Vec<ContextBlock>, Vec<Taint>, DataClass) {
-    let (mut blocks, _, _) = build_context_blocks(&core.state_db, extra_blocks.to_vec());
-    if !privacy.allows_memory_read() {
-        // Strictly remove `StateDb` explicit preferences (`user_memories`) when `!allows_memory_read()`!
-        blocks.retain(|b| b.id != "user_memories");
+    let mut blocks =
+        build_context_blocks_with_privacy(&core.state_db, &[], extra_blocks.to_vec(), privacy);
+    // The explicit-memory feature has a user-controlled switch. A malformed
+    // configuration is not permission to send any memory block.
+    if privacy == PrivacySessionPolicy::Standard {
+        if let Ok(policy) = crate::config_center::store::read_memory_config(core) {
+            if !policy.share_explicit_memories {
+                blocks.retain(|b| b.id != "user_memories" && b.id != "user_memories_curated");
+            }
+            if let Some(pref) = crate::config_center::personalization::prompt_block(&policy) {
+                blocks.push(pref);
+            }
+        } else {
+            blocks.retain(|b| b.id != "user_memories" && b.id != "user_memories_curated");
+        }
+    } else {
+        // No new personalization egress for temporary/private conversations.
+        blocks.retain(|b| {
+            b.id != "user_memories"
+                && b.id != "user_memories_curated"
+                && b.id != "user_assistant_preferences"
+        });
     }
 
     let mut taints = vec![Taint::User];
