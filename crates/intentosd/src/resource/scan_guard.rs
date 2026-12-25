@@ -13,6 +13,7 @@ use std::{
 #[derive(Clone, Debug)]
 struct Mount {
     id: u64,
+    parent: u64,
     path: PathBuf,
     local: bool,
 }
@@ -59,8 +60,9 @@ impl MountGuard {
             let Some(kind) = b.split_whitespace().next() else {
                 continue;
             };
-            let (Some(id), Some(path)) = (
+            let (Some(id), Some(parent), Some(path)) = (
                 p.first().and_then(|s| s.parse().ok()),
+                p.get(1).and_then(|s| s.parse().ok()),
                 p.get(4).and_then(|s| decode(s)),
             ) else {
                 continue;
@@ -71,7 +73,12 @@ impl MountGuard {
                 kind,
                 "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs" | "tmpfs" | "overlay" | "zfs"
             );
-            mounts.push(Mount { id, path, local });
+            mounts.push(Mount {
+                id,
+                parent,
+                path,
+                local,
+            });
         }
         Self { mounts }
     }
@@ -82,28 +89,54 @@ impl MountGuard {
         {
             return None;
         }
-        // If stacked mounts share a path, refuse it instead of guessing the active layer.
         let deepest = self
             .mounts
             .iter()
             .filter(|m| p.starts_with(&m.path))
             .max_by_key(|m| m.path.components().count())?;
-        if !deepest.local
-            || self
-                .mounts
-                .iter()
-                .filter(|m| m.path == deepest.path)
-                .count()
-                != 1
-            || self
-                .mounts
-                .iter()
-                .any(|m| p.starts_with(&m.path) && !m.local)
+        if self
+            .mounts
+            .iter()
+            .any(|m| p.starts_with(&m.path) && !m.local)
         {
             return None;
         }
-        Some(deepest)
+        // Bubblewrap, private tmpfs and bind-over-bind can legitimately stack
+        // local mounts at one path. Require exactly one provable top and a
+        // single parent chain containing every layer; never choose by listing
+        // order and never accept mixed local/remote layers.
+        let layers: Vec<_> = self
+            .mounts
+            .iter()
+            .filter(|m| m.path == deepest.path)
+            .collect();
+        let tops: Vec<_> = layers
+            .iter()
+            .copied()
+            .filter(|m| {
+                !layers
+                    .iter()
+                    .any(|child| child.parent == m.id && child.id != m.id)
+            })
+            .collect();
+        if tops.len() != 1 {
+            return None;
+        }
+        let top = tops[0];
+        let mut seen = std::collections::HashSet::new();
+        let mut cur = Some(top);
+        while let Some(layer) = cur {
+            if !layer.local || !seen.insert(layer.id) {
+                return None;
+            }
+            cur = layers
+                .iter()
+                .copied()
+                .find(|parent| parent.id == layer.parent);
+        }
+        (seen.len() == layers.len()).then_some(top)
     }
+
     fn open(&self, p: &Path, flags: OFlags) -> Option<OwnedFd> {
         let m = self.mount(p)?;
         // Open the known local anchor with all symlink resolution prohibited, then
@@ -295,6 +328,21 @@ mod tests {
         assert!(!m.same_mount(p, Path::new("/home/u/bind/x")));
         assert!(m.mount(Path::new("/home/u/../x")).is_none());
         assert!(MountGuard::parse("").mount(p).is_none());
+    }
+    #[test]
+    fn accepts_only_a_single_proven_local_stack() {
+        let m = MountGuard::parse(
+            "1 0 8:1 / / rw - ext4 /dev/fake rw\n2 1 0:1 / /tmp ro - tmpfs tmpfs rw\n3 2 0:2 / /tmp rw - tmpfs tmpfs rw",
+        );
+        assert_eq!(m.mount(Path::new("/tmp/example")).map(|x| x.id), Some(3));
+        let fork = MountGuard::parse(
+            "1 0 8:1 / / rw - ext4 /dev/fake rw\n2 1 0:1 / /tmp ro - tmpfs tmpfs rw\n3 1 0:2 / /tmp rw - tmpfs tmpfs rw",
+        );
+        assert!(fork.mount(Path::new("/tmp/example")).is_none());
+        let remote = MountGuard::parse(
+            "1 0 8:1 / / rw - ext4 /dev/fake rw\n2 1 0:1 / /tmp rw - fuse.rclone none rw\n3 2 0:2 / /tmp rw - tmpfs tmpfs rw",
+        );
+        assert!(remote.mount(Path::new("/tmp/example")).is_none());
     }
     #[test]
     fn no_symlink_ancestors_and_bounded_dirs() {

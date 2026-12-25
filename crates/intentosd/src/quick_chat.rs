@@ -43,6 +43,17 @@ pub(crate) struct FileIdentity {
 }
 impl FileIdentity {
     fn read(path: &Path, desktop_id: &str) -> Option<Self> {
+        Self::read_guarded(
+            path,
+            desktop_id,
+            &crate::resource::scan_guard::MountGuard::current(),
+        )
+    }
+    fn read_guarded(
+        path: &Path,
+        desktop_id: &str,
+        mounts: &crate::resource::scan_guard::MountGuard,
+    ) -> Option<Self> {
         // Never accept a path from the client. Only a concrete indexed .desktop
         // entry (not a synthetic catalog seed) may be displayed or dispatched.
         if !path.is_absolute()
@@ -57,7 +68,7 @@ impl FileIdentity {
         }
         // Same guarded local metadata as the installed-app index: no FUSE,
         // no symlink ancestors, no stale canonicalize on a moved desktop entry.
-        let m = crate::resource::scan_guard::MountGuard::current().metadata(path)?;
+        let m = mounts.metadata(path)?;
         (m.is_file() && m.len() <= 1024 * 1024).then(|| Self {
             path: path.into(),
             dev: m.dev(),
@@ -116,6 +127,7 @@ fn load_catalog(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<Entry>> {
     if rows.len() > LIMIT {
         bail!("应用目录超过上限，未截断结果；请使用原启动器")
     }
+    let mounts = crate::resource::scan_guard::MountGuard::current();
     Ok(rows
         .into_iter()
         .filter_map(
@@ -126,7 +138,7 @@ fn load_catalog(db: &IndexDb, roots: &[PathBuf]) -> Result<Vec<Entry>> {
                 {
                     return None;
                 }
-                let file = FileIdentity::read(Path::new(&path), &desktop_id)?;
+                let file = FileIdentity::read_guarded(Path::new(&path), &desktop_id, &mounts)?;
                 let source = if path.contains("/flatpak/") {
                     "Flatpak"
                 } else if path.contains("/snap") {
