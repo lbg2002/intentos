@@ -16,3 +16,6 @@
 复跑：cargo test --locked -p intentosd --lib --no-run；取打印的绝对单元测试二进制路径，执行 scripts/qc-validation/test-close-identity.sh。缺少 bwrap/cc/Linux pidfd 支持时仍保持拒绝，不能记真实通过。该测试不代表实体桌面各种真实应用均已通过退出能力验收。
 
 最后安全门：准确且唯一的合成进程即使传入 force=true 也未被触及，返回 bound_process_approval_required 且不请求二次授权；随后普通 force=false 可正常退出。多实例普通请求也拒绝。
+
+### 原 Wave3 集成测试的显式预期更新
+保留历史测试全名 wave3_e2e_real_verified_process_close_sodam_tray_and_hung_escalation（先前基线预期允许模糊关闭、脚本强杀及 AwaitingApproval→Completed，现不合规）。改为实际桌面登记专用合成 ELF，经过真实 router/broker 的普通退出须 Completed + Exited + Passed；不能证明身份的别名、没有可证实例、拒绝响应的真实 ELF 均 RecoveryRequired，无可消费的强制审批；旧 force 布尔直接拒绝，不触及测试进程。测试没有修改产品逻辑。非隔离运行只执行纯路由与强制请求安全拒绝，不枚举或停止应用。完整私有 PID 回归：先构建 cargo test --locked -p intentosd --lib --test e2e_wave3 --no-run，再将两个绝对测试二进制路径传给 scripts/qc-validation/test-close-identity.sh。

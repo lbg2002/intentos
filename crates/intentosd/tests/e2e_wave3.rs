@@ -10,7 +10,7 @@
 //!    with `SafeFsEngine::approve_path_scope`) + `incognito` zero-SQLite-write pending approvals +
 //!    hard `Deny` invariant on `~/.ssh/id_ed25519` & `/etc/shadow`.
 //! 4) Real `/proc`-verified process close (`SodaM` / tray app simulation via `SIGTERM` + PID exit
-//!    readback verification, honest not-running reporting, and hung-process `SIGKILL` approval escalation).
+//!    readback verification and fail-closed escalation without process-bound approval).
 
 use axum::{
     Json, Router,
@@ -27,7 +27,7 @@ use intentosd::core::IntentOsCore;
 use intentosd::router::RoutedIntent;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -39,18 +39,6 @@ fn repo_root_dir() -> PathBuf {
         .parent()
         .unwrap()
         .to_path_buf()
-}
-
-fn write_executable_script(path: &Path, script: &str) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    std::fs::write(path, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
 }
 
 fn build_thesis_docx_bytes() -> Vec<u8> {
@@ -871,24 +859,6 @@ async fn wave3_e2e_sensitive_path_interactive_approval_incognito_and_forbidden_g
 // Scenario 4: Real Verified Process Close (`SodaM` Tray Simulation & Hung Escalation)
 // =============================================================================
 
-fn spawn_reaped_child(exe: &Path) -> (u32, Arc<Mutex<Option<std::process::ExitStatus>>>) {
-    let mut child = Command::new(exe)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn child process");
-    let pid = child.id();
-    let exit_holder = Arc::new(Mutex::new(None));
-    let exit_clone = exit_holder.clone();
-    std::thread::spawn(move || {
-        if let Ok(st) = child.wait() {
-            *exit_clone.lock().unwrap() = Some(st);
-        }
-    });
-    (pid, exit_holder)
-}
-
 #[tokio::test]
 async fn wave3_e2e_real_verified_process_close_sodam_tray_and_hung_escalation() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -974,151 +944,173 @@ async fn wave3_e2e_real_verified_process_close_sodam_tray_and_hung_escalation() 
         save_resp.error
     );
 
-    // 3. Spawn real sleeping tray-like child process `sodam-test-player` and close it via `"关闭SODAM音乐"`
-    let sodam_script = bin_dir.join("sodam-test-player");
-    write_executable_script(
-        &sodam_script,
-        "#!/bin/sh\ntrap 'exit 0' TERM INT\nsleep 30\n",
+    // A legacy force Boolean has no process-bound approval. Verify this pure
+    // denial even when the actual PID fixture is unavailable.
+    let force_rpc = |app: &str| UiRpcRequest::ModuleRpc {
+        domain: "app_adapter".into(),
+        action: "close_app_verified".into(),
+        payload: json!({"app_query":app,"force_kill_approved":true}),
+    };
+    let rejected = core
+        .handle_trusted_ui_rpc(
+            "rpc_force_before_discovery".into(),
+            force_rpc("sodam-test-player"),
+        )
+        .await;
+    assert!(rejected.ok);
+    let rejected = rejected.result.unwrap();
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["requires_approval"], false);
+    assert_eq!(
+        rejected["verification"]["method"],
+        "bound_process_approval_required"
     );
-    let (pid, exit_holder) = spawn_reaped_child(&sodam_script);
-    tokio::time::sleep(Duration::from_millis(80)).await;
     assert!(
-        Path::new(&format!("/proc/{}", pid)).exists(),
-        "spawned sodam-test-player PID {} should be running in /proc",
-        pid
-    );
-
-    let close_task = core
-        .submit_intent(
-            IntentRequest {
-                protocol_version: 1,
-                text: "关闭SODAM音乐".into(),
-                session_id: Some("ses_sodam".into()),
-                force_agent: false,
-                selected_candidate_id: None,
-                cwd: None,
-                incognito: false,
-                privacy_policy: None,
-            },
-            Vec::new(),
+        core.approve_pending(
+            "nonexistent-fixture-approval",
+            "unbound-nonce",
+            "unbound-digest"
         )
         .await
-        .expect("submit 关闭SODAM音乐");
+        .is_err()
+    );
+    if std::env::var("QC_PRIVATE_PID_FIXTURE").as_deref() != Ok("1") {
+        eprintln!(
+            "Wave3 process fixture skipped outside private PID namespace; route/force denial only."
+        );
+        return;
+    }
+    assert_eq!(
+        std::fs::read_to_string("/proc/1/comm").unwrap().trim(),
+        "bwrap"
+    );
 
-    assert_eq!(close_task.status, TaskStatus::Completed);
-    assert_eq!(close_task.steps.len(), 1);
+    let apps = base.join("applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let compile = |id: &str, hung: bool| {
+        let bin = bin_dir.join(id);
+        let src = bin_dir.join(format!("{id}.c"));
+        let code = if hung {
+            "#include <signal.h>\n#include <unistd.h>\nint main(void){signal(SIGTERM,SIG_IGN);sleep(45);return 0;}\n"
+        } else {
+            "#include <unistd.h>\nint main(void){sleep(45);return 0;}\n"
+        };
+        std::fs::write(&src, code).unwrap();
+        assert!(
+            Command::new("/usr/bin/cc")
+                .arg(&src)
+                .arg("-o")
+                .arg(&bin)
+                .status()
+                .unwrap()
+                .success()
+        );
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            apps.join(format!("{id}.desktop")),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={id}\nExec={}\nCategories=Utility;\n",
+                bin.display()
+            ),
+        )
+        .unwrap();
+        bin
+    };
+    let native = compile("sodam-test-player", false);
+    let hung_bin = compile("sodam-hung-player", true);
+    intentosd::app_adapter::clear_desktop_discovery_cache();
+    let request = |app: &str, session: &str| IntentRequest {
+        protocol_version: 1,
+        text: format!("关闭 {app}"),
+        session_id: Some(session.into()),
+        force_agent: false,
+        selected_candidate_id: None,
+        cwd: None,
+        incognito: false,
+        privacy_policy: None,
+    };
+    // Real process but incorrect identity: no ordinary/fallback quit and no
+    // approval option. Correct-looking alias still is not native identity.
+    let mut child = Command::new(&native).spawn().unwrap();
+    let pid = child.id();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let wrong = core
+        .submit_intent(request("SODAM音乐", "ses_alias"), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(wrong.status, TaskStatus::RecoveryRequired);
+    assert!(wrong.pending_approval.is_none());
+    assert!(child.try_wait().unwrap().is_none());
+    let exact_force = core
+        .handle_trusted_ui_rpc("rpc_force_exact".into(), force_rpc("sodam-test-player"))
+        .await;
+    assert!(exact_force.ok);
+    let exact_force = exact_force.result.unwrap();
+    assert_eq!(
+        exact_force["verification"]["method"],
+        "bound_process_approval_required"
+    );
+    assert!(child.try_wait().unwrap().is_none());
+    let wrong_force = core
+        .handle_trusted_ui_rpc("rpc_force_wrong".into(), force_rpc("sodam-hung-player"))
+        .await;
+    assert!(wrong_force.ok);
+    assert_eq!(wrong_force.result.unwrap()["ok"], false);
+    // Actual broker/intent lifecycle via a unique registered native identity.
+    let close_task = core
+        .submit_intent(request("sodam-test-player", "ses_exact"), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        close_task.status,
+        TaskStatus::Completed,
+        "{:?}",
+        close_task.assistant_message
+    );
     assert_eq!(close_task.steps[0].capability_id, "app.quit");
     assert_eq!(close_task.steps[0].status, ExecutionStatus::Exited);
     assert_eq!(
         close_task.steps[0].verification.state,
         VerificationState::Passed
     );
-    let close_msg = close_task.assistant_message.as_deref().unwrap_or("");
     assert!(
-        close_msg.contains("已确认关闭") && close_msg.contains(&pid.to_string()),
-        "expected verified PID close message mentioning PID {}, got: {}",
-        pid,
-        close_msg
+        close_task.steps[0].data["closed_pids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(pid))
     );
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    assert!(
-        exit_holder.lock().unwrap().is_some(),
-        "child process PID {} must have exited after SIGTERM",
-        pid
-    );
-
-    // 4. Honest Not-Running Check: calling `"关闭 sodam-test-player"` when already exited reports `already_closed: true`
-    let already_closed_task = core
-        .submit_intent(
-            IntentRequest {
-                protocol_version: 1,
-                text: "关闭 sodam-test-player".into(),
-                session_id: Some("ses_sodam".into()),
-                force_agent: false,
-                selected_candidate_id: None,
-                cwd: None,
-                incognito: false,
-                privacy_policy: None,
-            },
-            Vec::new(),
-        )
+    assert!(child.wait().is_ok());
+    // Cannot prove a running native instance: never claim it is already closed.
+    let absent = core
+        .submit_intent(request("sodam-test-player", "ses_absent"), Vec::new())
         .await
         .unwrap();
-    assert_eq!(already_closed_task.status, TaskStatus::Completed);
-    assert_eq!(
-        already_closed_task.steps[0]
-            .data
-            .get("already_closed")
-            .and_then(|v| v.as_bool()),
-        Some(true)
-    );
-    assert_eq!(
-        already_closed_task.steps[0].verification.state,
-        VerificationState::Passed
-    );
+    assert_eq!(absent.status, TaskStatus::RecoveryRequired);
+    assert!(absent.pending_approval.is_none());
+    assert_ne!(absent.steps[0].data["already_closed"], true);
 
-    // 5. Hung Process Escalation: process ignoring `SIGTERM` surfaces `PendingApproval`, and `approve_pending` terminates it!
-    let hung_script = bin_dir.join("sodam-hung-player");
-    write_executable_script(&hung_script, "#!/bin/sh\ntrap '' TERM\nsleep 30\n");
-    let _ = core
-        .handle_trusted_ui_rpc(
-            "rpc_save_hung".into(),
-            UiRpcRequest::ModuleRpc {
-                domain: "app_adapter".into(),
-                action: "save_custom_adapter".into(),
-                payload: json!({
-                    "id": "sodam-hung-player",
-                    "name": "Hung Test Player",
-                    "binary_name": "sodam-hung-player",
-                    "aliases": ["sodam-hung-player"],
-                    "category": "media"
-                }),
-            },
-        )
-        .await;
-
-    let (hung_pid, hung_exit) = spawn_reaped_child(&hung_script);
-    tokio::time::sleep(Duration::from_millis(120)).await;
-
+    // Exact native but unresponsive: normal TERM leaves the fixture alive,
+    // no PendingApproval can be used for the old force-kill escalation.
+    let mut hung = Command::new(&hung_bin).spawn().unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
     let hung_task = core
-        .submit_intent(
-            IntentRequest {
-                protocol_version: 1,
-                text: "关闭 sodam-hung-player".into(),
-                session_id: Some("ses_sodam_hung".into()),
-                force_agent: false,
-                selected_candidate_id: None,
-                cwd: None,
-                incognito: false,
-                privacy_policy: None,
-            },
-            Vec::new(),
-        )
+        .submit_intent(request("sodam-hung-player", "ses_hung"), Vec::new())
         .await
         .unwrap();
-
-    assert_eq!(
-        hung_task.status,
-        TaskStatus::AwaitingApproval,
-        "SIGTERM-ignoring process must escalate to AwaitingApproval, got: {:?}",
-        hung_task.assistant_message
-    );
-    let pa_kill = hung_task
-        .pending_approval
-        .expect("PendingApproval for hung force-kill");
-    let force_closed = core
-        .approve_pending(&pa_kill.approval_id, &pa_kill.nonce, &pa_kill.digest)
-        .await
-        .expect("approve force-kill");
-    assert_eq!(force_closed.status, TaskStatus::Completed);
-    assert_eq!(
-        force_closed.steps[0].verification.state,
-        VerificationState::Passed
-    );
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(hung_task.status, TaskStatus::RecoveryRequired);
+    assert!(hung_task.pending_approval.is_none());
+    assert!(hung.try_wait().unwrap().is_none());
+    let force_hung = core
+        .handle_trusted_ui_rpc("rpc_force_hung".into(), force_rpc("sodam-hung-player"))
+        .await;
+    assert_eq!(force_hung.result.unwrap()["ok"], false);
+    assert!(hung.try_wait().unwrap().is_none());
     assert!(
-        hung_exit.lock().unwrap().is_some(),
-        "hung process PID {} must be terminated after user approves force-kill",
-        hung_pid
+        core.approve_pending("missing-hung-approval", "unbound-nonce", "unbound-digest")
+            .await
+            .is_err()
     );
+    let _ = hung.kill();
+    let _ = hung.wait(); // Test-owned child in private namespace only.
 }
