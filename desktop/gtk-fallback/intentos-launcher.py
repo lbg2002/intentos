@@ -943,6 +943,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
     import quick_chat_activation as activation
     from quick_chat_surface import QuickSurface
+    from quick_chat_prompts import defaults as prompt_defaults, validate as validate_prompts, matches as match_prompts
 
     class FloatingQuickChatApp(Gtk.Application):
         def __init__(self) -> None:
@@ -2013,13 +2014,16 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     self.shield_btn.set_active(False)
             self.memory_revealer.set_reveal_child(active)
             if active:
+                self.memory_cache={};self.mention_candidates=[]
                 self._render_memory_panel()
                 self._refresh_memory_hints_async(re_render=True)
 
         def _refresh_memory_hints_async(self, re_render: bool = False) -> None:
-            if self.incognito:
+            if self.incognito or not (re_render or self.memory_revealer.get_reveal_child() or re.search(r"(?:^|\s)@([^\s@]*)$",self._get_input_text())):
                 return
             sid_now = self.session_id
+            if getattr(self,"_memory_hint_pending",None)==sid_now:return
+            self._memory_hint_pending=sid_now
 
             def _worker() -> None:
                 dash: dict[str, Any] = {}
@@ -2071,15 +2075,14 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                         live_trays = normalize_live_tray_apps_py(t_res.get("result"))
                 except Exception:
                     pass
-                GLib.idle_add(
-                    self._apply_memory_cache,
-                    dash,
-                    adapters,
-                    live_trays,
-                    deep_scan,
-                    comp_prev,
-                    re_render,
-                )
+                def deliver():
+                    if getattr(self,"_memory_hint_pending",None)==sid_now:self._memory_hint_pending=None
+                    if self.session_id!=sid_now or self.incognito:return False
+                    self._memory_hint_time=time.monotonic()
+                    self._apply_memory_cache(dash,adapters,live_trays,deep_scan,comp_prev,re_render)
+                    if re.search(r"(?:^|\s)@([^\s@]*)$", self._get_input_text()):self._update_at_mention_bar(self._get_input_text())
+                    return False
+                GLib.idle_add(deliver)
 
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -2094,8 +2097,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         ) -> bool:
             if self.incognito:
                 return False
-            if dash:
-                self.memory_cache = dash
+            self.memory_cache = dash
             if adapters:
                 self.adapters_cache = adapters
             self.live_tray_apps = live_trays
@@ -2132,8 +2134,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     if label and not any(h["value"] == label for h in hints):
                         hints.append({"kind": "🔌 转译", "label": label, "value": label})
 
-            if hints:
-                self.mention_candidates = hints
+            self.mention_candidates = hints
             if re_render and self.memory_revealer.get_reveal_child():
                 self._render_memory_panel()
             return False
@@ -2553,6 +2554,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     btn.set_active(self.incognito)
                 return
             self.incognito = btn.get_active()
+            self._qc_template_cache=None
+            self._qc_template_pending=None
+            self.memory_cache={}
+            self._memory_hint_time=0.0
             self._set_input_text("")
             self.mention_bar.set_visible(False)
             self.input_history.clear()
@@ -2591,22 +2596,74 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 self.clip_strip.set_visible(False)
             self.input_view.grab_focus()
 
+        def _qc_load_templates(self, done, force=False):
+            # Read only on user invocation. Private mode never reads custom
+            # templates, even if a preceding normal session cached them.
+            if self.incognito:
+                done(prompt_defaults(), "无痕：仅使用内置模板")
+                return
+            identity=(self.session_id,self.incognito)
+            cache=getattr(self,"_qc_template_cache",None)
+            if not force and cache and cache[0]==identity and time.monotonic()-cache[1]<15:
+                done(cache[2],"");return
+            pending=getattr(self,"_qc_template_pending",None)
+            if pending and pending[0]==identity:
+                pending[1].append(done);return
+            record=(identity,[done]);self._qc_template_pending=record
+            def worker():
+                try:
+                    res=call_module_rpc("config_center","get_domain",{"domain_key":"memory_config"},timeout=3)
+                    cfg=res.get("result",{}).get("data",{})
+                    if not res.get("ok") or "quick_prompts" not in cfg:
+                        raise ValueError("old core")
+                    items=validate_prompts(cfg["quick_prompts"]);status=""
+                except Exception:
+                    items=prompt_defaults();status="个人模板暂不可用 · 仅展示内置模板"
+                def deliver():
+                    if getattr(self,"_qc_template_pending",None) is record:
+                        self._qc_template_pending=None
+                    if identity!=(self.session_id,self.incognito):return False
+                    self._qc_template_cache=(identity,time.monotonic(),items)
+                    for callback in record[1]:callback(items,status)
+                    return False
+                GLib.idle_add(deliver)
+            threading.Thread(target=worker,daemon=True).start()
+
         def _qc_insert_template(self):
-            """Template selection is a draft edit, never dispatch."""
-            chooser = Gtk.Dialog(title="快捷提示", transient_for=self.win, modal=True)
-            chooser.add_button("取消", Gtk.ResponseType.CANCEL)
-            old = self.session_id
-            for n, (label, prompt) in enumerate(STARTER_PROMPTS, 1):
-                button = Gtk.Button(label=label)
-                chooser.get_content_area().append(button)
-                button.connect("clicked", lambda _b, n=n: chooser.response(n))
-            def picked(d, response):
-                d.close()
-                if old == self.session_id and 1 <= response <= len(STARTER_PROMPTS):
-                    base = self._get_input_text()
-                    self._set_input_text(base + ("\n" if base else "") + STARTER_PROMPTS[response-1][1])
-            chooser.connect("response", picked)
-            chooser.present()
+            """Explicit template picker: inserts editable text, never dispatches."""
+            if self.turn_busy or self.composing:return
+            chooser=Gtk.Dialog(title="快捷提示",transient_for=self.win,modal=True)
+            chooser.add_css_class("intentos-floating")
+            chooser.set_default_size(440,420)
+            chooser.add_button("取消",Gtk.ResponseType.CANCEL)
+            old=(self.session_id,self.incognito)
+            body=chooser.get_content_area()
+            status=Gtk.Label(label="正在读取…",xalign=0,wrap=True);body.append(status)
+            listing=Gtk.ScrolledWindow(vexpand=True,max_content_height=330,propagate_natural_height=True)
+            rows=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=6)
+            listing.set_child(rows);body.append(listing)
+            manage=Gtk.Button(label="管理个人提示与模板")
+            manage.set_sensitive(not self.incognito)
+            body.append(manage)
+            manage.connect("clicked",lambda *_:(chooser.close(),launch_settings_window("prompts")))
+            options=[];active=[True]
+            def close(*_):active[0]=False;return False
+            chooser.connect("close-request",close)
+            def render(items,note):
+                if not active[0] or old!=(self.session_id,self.incognito):return
+                options[:]=items
+                self._clear_box(rows)
+                status.set_text(note or ("选择模板插入草稿，不自动发送" if items else "尚无自定义模板，可在设置中添加"))
+                for n,item in enumerate(items,1):
+                    btn=Gtk.Button(label=item["label"]+(" · "+item["slash"] if item["slash"] else ""))
+                    btn.connect("clicked",lambda _,r=n:chooser.response(r));rows.append(btn)
+            def picked(d,response):
+                active[0]=False;d.close()
+                if old==(self.session_id,self.incognito) and not self.turn_busy and not self.composing and 1<=response<=len(options):
+                    base=self._get_input_text();self._set_input_text(base+("\n" if base else "")+options[response-1]["prompt"])
+                    self.input_view.grab_focus()
+            chooser.connect("response",picked)
+            chooser.present();self._qc_load_templates(render,force=True)
 
         def _qc_choose_hint_file(self):
             """Reference only: never read the file or submit on completion."""
@@ -3634,9 +3691,14 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _update_at_mention_bar(self, txt: str) -> None:
             m = re.search(r"(?:^|\s)@([^\s@]*)$", txt)
-            if not m:
+            if not m or self.incognito:
                 self.mention_bar.set_visible(False)
+                self._mention_active=False
                 return
+            if not getattr(self,"_mention_active",False):
+                self._mention_active=True
+                self.mention_candidates=[]
+                self._refresh_memory_hints_async()
             query = m.group(1).lower()
             matches = [
                 c
@@ -3737,6 +3799,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
             if self.composing:
                 return False
+            if ctrl and bool(state & Gdk.ModifierType.SHIFT_MASK) and keyval in (Gdk.KEY_p,Gdk.KEY_P):
+                self._qc_insert_template()
+                return True
             if ctrl and keyval == Gdk.KEY_period:
                 if self.turn_busy:
                     self._abort_active_turn()

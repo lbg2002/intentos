@@ -843,6 +843,7 @@ def normalize_settings_page_name(raw_page: str) -> str:
         "maintenance": "maintenance",
         "quick-chat": "interaction",
         "interaction": "interaction",
+        "prompts": "interaction",
         "about": "about",
         "update": "about",
         "updates": "about",
@@ -1194,12 +1195,6 @@ def fetch_combined_settings() -> dict[str, Any]:
     except Exception:
         pass
     try:
-        mem_dash = call_module_rpc("memory_hub", "get_memory_dashboard", {}, timeout=4.0)
-        if mem_dash.get("ok") and isinstance(mem_dash.get("result"), dict):
-            overview["memory_hub"] = mem_dash["result"]
-    except Exception:
-        pass
-    try:
         ad_res = call_module_rpc("app_adapter", "list_adapters", {}, timeout=4.0)
         if ad_res.get("ok"):
             overview["app_adapter"] = ad_res.get("result")
@@ -1382,6 +1377,7 @@ def run_settings_ui(
             super().__init__(application_id="org.intentos.Settings", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
             self.smoke_mode: bool = is_smoke
             self.initial_page: str = normalize_settings_page_name(initial_page)
+            self._show_prompt_subpanel = initial_page == "prompts"
             self.initial_inspect_app: str = initial_inspect_app
             self.light_theme: bool = detect_system_light_theme()
             self.ov: dict[str, Any] = {}
@@ -1675,7 +1671,9 @@ def run_settings_ui(
             args = list(command.get_arguments())[1:]
             self.initial_page, self.initial_inspect_app = "", ""
             for flag, value in zip(args, args[1:]):
-                if flag == "--page": self.initial_page = normalize_settings_page_name(value)
+                if flag == "--page":
+                    self.initial_page = normalize_settings_page_name(value)
+                    self._show_prompt_subpanel = value == "prompts"
                 elif flag == "--inspect-app": self.initial_inspect_app = value
             self.activate()
             return 0
@@ -1728,6 +1726,9 @@ def run_settings_ui(
                 if stack.get_child_by_name("capabilities") is not None:
                     stack.set_visible_child_name("capabilities")
                 self._page05_inspect_fn(self.initial_inspect_app)
+            if target_page == "interaction" and self._show_prompt_subpanel:
+                self._assistant_prompts_expander.set_expanded(True)
+                self._show_prompt_subpanel=False
             win.present()
 
         # ------------------------------------------------------------------
@@ -2970,9 +2971,16 @@ def run_settings_ui(
         # ------------------------------------------------------------------
         def _build_page_03_memories(self, stack: Gtk.Stack) -> None:
             scroll, page = self._make_scrolled_page(
-                "3. 记忆与上下文非线性时间衰减管理 (Memory Hub & Non-Linear Context Decay)",
-                "配置会话上下文非线性时间衰减压缩策略（自动剥离工具轨迹噪音、保留核心问答语义），并检视个人记忆中枢与文档章节大纲。",
+                "记忆与上下文",
+                "管理身份、偏好、项目和事实，按需授权它们参与正常对话。",
+
             )
+
+            from private_assistant_views import add_memory_panel,add_share_memory_control
+            self._assistant_memory_card=add_memory_panel(self,Gtk,GLib,page,call_ui_rpc)
+            share_card=self._make_card("记忆使用策略")
+            self._assistant_memory_share=add_share_memory_control(self,Gtk,GLib,share_card,call_module_rpc)
+            page.append(share_card)
 
             # --------------------------------------------------------------
             # Issue #3 Card: 📉 会话上下文非线性时间衰减压缩 (Non-Linear Context Decay)
@@ -3049,7 +3057,9 @@ def run_settings_ui(
             decay_btn_row.append(btn_reload_decay)
             decay_btn_row.append(decay_status_lbl)
             card_decay.append(decay_btn_row)
-            page.append(card_decay)
+            advanced=Gtk.Expander(label="高级：上下文压缩与旧记忆诊断")
+            advanced_box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8)
+            advanced_box.append(card_decay);advanced.set_child(advanced_box);page.append(advanced)
 
             def _apply_decay_cfg_ui(cfg: dict[str, Any]) -> None:
                 c = cfg.get("config") if isinstance(cfg.get("config"), dict) else cfg
@@ -3157,7 +3167,7 @@ def run_settings_ui(
             hub_row.append(btn_sync_xbel)
             card_hub.append(hub_row)
             card_hub.append(hub_status)
-            page.append(card_hub)
+            advanced_box.append(card_hub)
 
             def load_memory_hub_dashboard() -> None:
                 if self.smoke_mode:
@@ -3210,34 +3220,22 @@ def run_settings_ui(
                     res = call_module_rpc("memory_hub", "sync_system_usage", {})
                     load_memory_hub_dashboard()
                     if res.get("ok"):
-                        hub_status.set_text("✓ 已同步 recently-used.xbel、中文桌面文档大纲与系统软件库")
+                        hub_status.set_text("核心已返回同步结果；仅按当前授权，历史可能不完整。")
                 except Exception as err:
                     hub_status.set_text(f"同步失败: {err}")
 
             btn_refresh_hub.connect("clicked", lambda _b: load_memory_hub_dashboard())
             btn_query_hub.connect("clicked", on_query_hub)
             btn_sync_xbel.connect("clicked", on_sync_hub)
-            load_memory_hub_dashboard()
 
-            card_m = self._make_card("显式偏好与项目记忆管理 (M-03 / M-04)")
+            card_m = self._make_card("旧记忆与待确认候选")
             mem_buf = Gtk.TextBuffer()
             mem_sw, _ = self._make_scrolled_textview(mem_buf, editable=False, min_height=140)
             card_m.append(mem_sw)
 
-            add_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            subj_entry = Gtk.Entry(placeholder_text="主题 (如 editor.preferred)")
-            val_entry = Gtk.Entry(placeholder_text="偏好值 (如 VS Code)")
-            del_id_entry = Gtk.Entry(placeholder_text="要删除的记忆 ID (如 mem_...)")
-            btn_add_mem = Gtk.Button(label="+ 新增/更新偏好")
-            btn_del_mem = Gtk.Button(label="🗑 删除记忆 (写墓碑)")
-            add_row.append(subj_entry)
-            add_row.append(val_entry)
-            add_row.append(btn_add_mem)
-            add_row.append(del_id_entry)
-            add_row.append(btn_del_mem)
-            card_m.append(add_row)
-
             cand_id_entry = Gtk.Entry(placeholder_text="待确认候选 ID")
+            btn_read_mem = Gtk.Button(label="读取旧条目与候选")
+            card_m.append(btn_read_mem)
             btn_confirm_cand = Gtk.Button(label="✓ 确认写入记忆候选 (M-05)")
             mem_status = Gtk.Label(label="", xalign=0.0)
             cand_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -3245,7 +3243,7 @@ def run_settings_ui(
             cand_row.append(btn_confirm_cand)
             cand_row.append(mem_status)
             card_m.append(cand_row)
-            page.append(card_m)
+            advanced_box.append(card_m)
 
             def refresh_memories() -> None:
                 if self.smoke_mode:
@@ -3262,32 +3260,18 @@ def run_settings_ui(
                 except Exception as err:
                     mem_buf.set_text(f"读取偏好记忆失败: {err}")
 
-            def on_add_mem(_b: Any) -> None:
-                s = subj_entry.get_text().strip()
-                v = val_entry.get_text().strip()
-                if s and v:
-                    call_ui_rpc("upsert_memory", {"subject": s, "value": v})
-                    refresh_memories()
-                    mem_status.set_text(f"✓ 已保存记忆: {s} = {v}")
-
-            def on_del_mem(_b: Any) -> None:
-                mid = del_id_entry.get_text().strip()
-                if mid:
-                    call_ui_rpc("delete_memory", {"id": mid})
-                    refresh_memories()
-                    mem_status.set_text(f"✓ 已删除记忆 {mid} 并记录防复活墓碑")
-
             def on_confirm_cand(_b: Any) -> None:
                 cid = cand_id_entry.get_text().strip()
                 if cid:
-                    call_module_rpc("execution_hub", "confirm_memory_candidate", {"candidate_id": cid})
-                    refresh_memories()
-                    mem_status.set_text(f"✓ 已确认记忆候选 {cid}")
+                    try:
+                        response=call_module_rpc("execution_hub","confirm_memory_candidate",{"candidate_id":cid})
+                        refresh_memories()
+                        mem_status.set_text("核心已确认候选；请在上方重新读取长期记忆核对。" if response.get("ok") else "候选未确认。")
+                    except Exception:
+                        mem_status.set_text("无法确认候选结果，请重新读取。")
 
-            btn_add_mem.connect("clicked", on_add_mem)
-            btn_del_mem.connect("clicked", on_del_mem)
             btn_confirm_cand.connect("clicked", on_confirm_cand)
-            refresh_memories()
+            btn_read_mem.connect("clicked",lambda *_:refresh_memories())
             stack.add_titled(scroll, "memories", "3. 记忆与候选")
 
         # ------------------------------------------------------------------
@@ -4843,9 +4827,11 @@ def run_settings_ui(
         # ------------------------------------------------------------------
         def _build_page_06_resources(self, stack: Gtk.Stack) -> None:
             scroll, page = self._make_scrolled_page(
-                "6. 资源与项目 (Resources & Git Projects)",
+                "资源与项目",
                 "管理授权文件目录的有限索引及授权范围内的本地 Git 代码仓库（R-05）。",
             )
+            from private_assistant_views import add_recent_panel
+            self._assistant_recent_card=add_recent_panel(self,Gtk,GLib,page,call_module_rpc)
             rcfg = self.ov.get("resources", {})
             card_dirs = self._make_card(
                 f"授权文件目录（已索引 {rcfg.get('indexed_apps', 0)} 应用 · {rcfg.get('indexed_files', 0)} 文件 · {rcfg.get('indexed_fonts', 0)} 字体）"
@@ -5184,6 +5170,12 @@ def run_settings_ui(
                 img = Gtk.Image.new_from_file(str(icon_path))
                 img.set_pixel_size(28)
                 page.remove(title); header.append(img); header.append(title); page.prepend(header)
+            from private_assistant_views import add_prompt_panel
+            personal=Gtk.Expander(label="个人提示与快捷模板")
+            personal_box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8)
+            self._assistant_prompts_card=add_prompt_panel(self,Gtk,GLib,personal_box,call_module_rpc)
+            personal.set_child(personal_box);page.append(personal)
+            self._assistant_prompts_expander=personal
             card = self._make_card("显示方式")
             view = {"snapshot": dict(self.domains.get("interaction_config", {})), "busy": False, "previous": None, "can_restore": False}
             display = Gdk.Display.get_default()

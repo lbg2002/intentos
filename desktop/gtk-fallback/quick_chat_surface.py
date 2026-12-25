@@ -7,6 +7,7 @@ import threading
 import gi
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 from quick_chat_search import Catalog, arithmetic, norm, strip_open
+from quick_chat_prompts import defaults as prompt_defaults, matches as match_prompts
 
 try:
     gi.require_version("GioUnix", "2.0")
@@ -85,6 +86,9 @@ class QuickSurface:
         self.selection_tick = 0
         self.user_gesture = 0
         self.collapsed_reply = False
+        self.prompt_rows=[]
+        self.prompt_identity=None
+        self.prompt_loading=False
         self._icon_cache = {}
         self._icon_cache_epoch = None
         self._layout_checks = {}
@@ -253,7 +257,7 @@ class QuickSurface:
         if getattr(app, "_qc_choose_hint_file", None):
             self._add_menu_item("选择文件引用", "document-open-symbolic", app._qc_choose_hint_file)
         if getattr(app, "_qc_insert_template", None):
-            self._add_menu_item("快捷提示", "starred-symbolic", app._qc_insert_template)
+            self._add_menu_item("快捷提示", "starred-symbolic", app._qc_insert_template, "Ctrl+Shift+P")
         self._add_menu_item("语音输入", "audio-input-microphone-symbolic", lambda: app.on_mic_clicked(None))
 
         self._add_menu_sep()
@@ -779,6 +783,9 @@ class QuickSurface:
 
     def draft_changed(self):
         self.hide_choices()
+        q=self.a._get_input_text().strip()
+        if not re.fullmatch(r"/[\w-]{0,23}",q):
+            self.prompt_rows=[];self.prompt_identity=None;self.prompt_loading=False
         if not self.compact or self.a.composing:
             return
         self.sync_shape()
@@ -822,6 +829,26 @@ class QuickSurface:
         self.candidates.append(btn)
         return btn
 
+    def slash_options(self,q):
+        if not re.fullmatch(r"/[\w-]{0,23}",q):return None
+        identity=(self.a.session_id,self.a.incognito)
+        if self.prompt_identity!=identity:
+            self.prompt_identity=identity;self.prompt_rows=[];self.prompt_loading=True
+            def ready(items,_status):
+                if self.prompt_identity!=identity:return
+                self.prompt_rows=items;self.prompt_loading=False
+                if self.a.win.get_visible():self.draft_changed()
+            self.a._qc_load_templates(ready)
+        return match_prompts(self.prompt_rows,q)
+
+    def use_template(self,gen,q,item):
+        if gen!=self.generation or self.a.composing or self.a.turn_busy or self.a._get_input_text().strip()!=q:
+            return
+        if self.prompt_identity!=(self.a.session_id,self.a.incognito):return
+        self.hide_choices()
+        self.a._set_input_text(item["prompt"])
+        self.a.input_view.grab_focus()
+
     def render(self):
         self.render_source = 0
         self.a._clear_box(self.candidates)
@@ -833,6 +860,16 @@ class QuickSurface:
         gen = self.generation
         if not q:
             self.candidates.set_visible(False)
+            self._sync_expanded_class()
+            return False
+        slash=self.slash_options(q)
+        if slash is not None:
+            if self.prompt_loading:
+                self.put("正在读取快捷模板…",lambda:None,icon="dialog-information-symbolic",pixel_size=18)
+            else:
+                for item in slash[:6]:
+                    self.put(item["label"],lambda i=item:self.use_template(gen,q,i),item["slash"]+" · 填入草稿",icon="starred-symbolic",pixel_size=20)
+            self.candidates.set_visible(self.candidates.get_first_child() is not None)
             self._sync_expanded_class()
             return False
         calc, val = arithmetic(q)
@@ -934,9 +971,23 @@ class QuickSurface:
         return q.startswith(("打开", "启动")) or bool(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,45}", q))
 
     def submit(self, explicit_send=False):
-        if not self.compact or self.a.turn_busy or self.a.composing:
+        if self.a.turn_busy or self.a.composing:
             return False
         q = self.a._get_input_text().strip()
+        slash=self.slash_options(q)
+        if slash is not None:
+            if self.prompt_loading:
+                self.short_notice("正在读取模板，请稍后选择")
+                return True
+            exact=[x for x in slash if x["slash"]==q.lower()]
+            if not exact and len(slash)==1 and q!="/":
+                exact=slash
+            if len(exact)==1:
+                self.use_template(self.generation,q,exact[0]);return True
+            if slash and not explicit_send:
+                self.a._qc_insert_template();return True
+        if not self.compact:
+            return False
         if self.render_source:
             GLib.source_remove(self.render_source)
             self.render_source = 0
