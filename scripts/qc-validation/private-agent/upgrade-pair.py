@@ -11,7 +11,7 @@ def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 @contextmanager
 def serving(src):
-    assert (root/'SOURCE_COMMIT').read_text()==Path(f'/{src}/SOURCE_COMMIT').read_text()
+    assert json.loads((root/'intentos-release.json').read_text())['source_commit']==Path(f'/{src}/SOURCE_COMMIT').read_text().strip()
     exe=root/'bin/intentosd'
     assert digest(exe)==digest(Path(f'/{src}/bin/intentosd'))
     p=subprocess.Popen([str(exe),'--base-dir',str(base),'--repo-root',str(root),'--no-web'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
