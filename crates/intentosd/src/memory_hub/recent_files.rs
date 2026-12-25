@@ -167,12 +167,13 @@ pub fn validate_recent_roots(core: &IntentOsCore, roots: &[String]) -> anyhow::R
         "最近打开元数据最多允许32个指定目录"
     );
     let home = std::env::var_os("HOME").map(PathBuf::from);
+    let access = HistoryAccess::load(core);
     for raw in roots {
         let p = checked_absolute(raw)
             .ok_or_else(|| anyhow::anyhow!("最近打开元数据目录必须是绝对路径且无路径跳转"))?;
         anyhow::ensure!(
-            p != Path::new("/") && Some(&p) != home.as_ref() && ordinary_path(core, &p),
-            "请选择非敏感的具体目录，而不是系统根或整个主目录"
+            p != Path::new("/") && Some(&p) != home.as_ref() && access.path_safe(&p),
+            "请选择已知本地、非敏感的具体目录；不能是系统根、整个主目录或未知/远程挂载"
         );
     }
     Ok(())
