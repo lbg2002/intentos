@@ -16,6 +16,7 @@ USER="QC_IDENTITY_USER_771"
 ASSISTANT="QC_IDENTITY_ASSISTANT_772"
 PROJECT="QC_PROJECT_DETAIL_773"
 PREF="QC_PREFERENCE_774"
+STYLE="QC_PRIVATE_STYLE_775"
 
 def scenario(binary,repo,backend):
     captures=[]
@@ -29,7 +30,7 @@ def scenario(binary,repo,backend):
         def do_POST(self):
             body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             joined=json.dumps(body,ensure_ascii=False)
-            marks=[marker in joined for marker in (USER,ASSISTANT,PROJECT,PREF)]
+            marks=[marker in joined for marker in (USER,ASSISTANT,PROJECT,PREF,STYLE)]
             captures.append(marks)
             self.send_json({"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"fixture:"+json.dumps(marks)},"finish_reason":"stop"}]})
 
@@ -41,7 +42,7 @@ import sys,json
 if "--help" in sys.argv:print("--disallowed-tools --workflow-mode --attach -p");raise SystemExit(0)
 if "--version" in sys.argv:print("zcode-mock 0.17.1");raise SystemExit(0)
 data=sys.stdin.read()
-print("fixture:"+json.dumps([m in data for m in {(USER,ASSISTANT,PROJECT,PREF)!r}]))
+print("fixture:"+json.dumps([m in data for m in {(USER,ASSISTANT,PROJECT,PREF,STYLE)!r}]))
 ''');mock.chmod(0o755)
         env={"HOME":str(home),"XDG_CONFIG_HOME":str(home/".config"),"XDG_DATA_HOME":str(home/".local/share"),"XDG_STATE_HOME":str(home/".local/state"),"XDG_CACHE_HOME":str(home/".cache"),"XDG_RUNTIME_DIR":str(run),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","NO_PROXY":"localhost,127.0.0.1"}
         server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
@@ -77,16 +78,25 @@ print("fixture:"+json.dumps([m in data for m in {(USER,ASSISTANT,PROJECT,PREF)!r
                 assert r["memory_operation"]["verified"],r
                 assert before==len(captures),"explicit memory unexpectedly sent to HTTP"
                 return r
-            def recall(text,expected,**kw):
+            def recall(text,expected,style=False,**kw):
                 r=ask(text,**kw);value=r["reply_markdown"]
                 assert value.startswith("fixture:"),(backend,value)
-                assert json.loads(value.split(":",1)[1])==expected,(backend,value,expected)
+                assert json.loads(value.split(":",1)[1])==[*expected,style],(backend,value,expected,style)
                 return r
             conf={"backend":backend,"provider":"fixture-local","model":"fixture-model"}
             if backend=="openai":conf.update(base_url=f"http://127.0.0.1:{server.server_port}/v1",api_key="fixture-only")
             module("backend_bridge","set_active_backend",conf)
             assert not rpc("list_memories")
             recall("普通问候",[False,False,False,False])
+            def patch(changes,expected):
+                module("config_center","update_domain",{"domain_key":"memory_config","data":changes,"expected_memory_config":expected})
+            patch({"assistant_prompt":STYLE},{"assistant_prompt":""})
+            shared_sid="ses_style_permissions"
+            recall("在同一会话写一句短评",[False]*4,sid=shared_sid)
+            patch({"share_assistant_prompt":True},{"share_assistant_prompt":False})
+            recall("再写一句短评",[False]*4,style=True,sid=shared_sid)
+            patch({"share_assistant_prompt":False},{"share_assistant_prompt":True})
+            recall("请继续",[False]*4,sid=shared_sid)
             before=len(captures)
             sid,tid="ses_memory_owner","turn_memory_origin"
             remember("请记住，我叫"+USER,sid=sid,turn=tid)
