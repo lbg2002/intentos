@@ -758,6 +758,24 @@ mod tests {
                 conn.execute("INSERT INTO qc_archive_messages(id,session_id,role,content,created_at,created_epoch) VALUES(?1,?2,'user','archive sentinel','2026',1)", rusqlite::params![n.to_string(),sid]).unwrap();
             }
         }
+        // General history and dashboard must not expose archived project metadata,
+        // including the temporary read-only policy. Archive browsing is explicit.
+        let normal = create_session(&db, Some("normal"), Some("live fixture")).unwrap();
+        assert_eq!(normal.session_id, "normal");
+        for policy in ["standard", "ephemeral_read_only"] {
+            let payload = json!({"privacy_policy":policy,"auto_sync":false});
+            let sessions = handle_module_rpc(&core, "list_sessions", payload.clone())
+                .await
+                .unwrap();
+            let dashboard = handle_module_rpc(&core, "get_memory_dashboard", payload)
+                .await
+                .unwrap();
+            for response in [sessions, dashboard] {
+                let rows = response["sessions"].as_array().unwrap();
+                assert!(rows.iter().any(|row| row["session_id"] == "normal"));
+                assert!(rows.iter().all(|row| row["session_id"] != sid));
+            }
+        }
         let list = handle_module_rpc(&core, "list_quick_chat_archives", json!({}))
             .await
             .unwrap();

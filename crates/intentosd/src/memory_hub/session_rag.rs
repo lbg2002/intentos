@@ -163,7 +163,7 @@ pub fn list_sessions(
         let mut stmt = conn.prepare(
             "SELECT session_id, title, summary, message_count, last_message_preview,
                     pinned, created_at, updated_at, updated_epoch
-             FROM qc_history_sessions
+             FROM chat_sessions
              WHERE LOWER(title) LIKE ?1 OR LOWER(last_message_preview) LIKE ?1
              ORDER BY pinned DESC, updated_epoch DESC LIMIT ?2",
         )?;
@@ -174,7 +174,7 @@ pub fn list_sessions(
         let mut stmt = conn.prepare(
             "SELECT session_id, title, summary, message_count, last_message_preview,
                     pinned, created_at, updated_at, updated_epoch
-             FROM qc_history_sessions
+             FROM chat_sessions
              ORDER BY pinned DESC, updated_epoch DESC LIMIT ?1",
         )?;
         for row in stmt.query_map(params![cap], row_to_session)? {
