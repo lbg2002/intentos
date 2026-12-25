@@ -70,26 +70,25 @@ pub(super) fn respond(
         let (ok, message) = if privacy != PrivacySessionPolicy::Standard {
             (false, "当前隐私会话不读取已保存的身份。".to_owned())
         } else {
-            match core.state_db.list_active_memories() {
-                Ok(rows) => {
-                    let facts: Vec<_> = rows
-                        .into_iter()
-                        .filter(|(_, s, _)| fields.contains(&s.as_str()))
-                        .take(4)
-                        .map(|(_, s, v)| {
-                            format!(
-                                "{}：{}",
-                                match s.as_str() {
-                                    "user.name" | "identity.name" => "你的称呼",
-                                    "user.identity" => "你的身份",
-                                    "user.occupation" => "你的职业",
-                                    "assistant.name" => "我的称呼",
-                                    _ => "我的角色",
-                                },
-                                v
-                            )
-                        })
-                        .collect();
+            // Read only fields actually requested, never load the arbitrary most
+            // recent 100 preference bodies to answer a single identity question.
+            let read = (|| -> anyhow::Result<Vec<String>> {
+                let mut facts=Vec::new();
+                for &key in fields {
+                    let rows=core.state_db.local_memory_page(&crate::memory_identity::ScopedLookup::Field(key.into()))?;
+                    if let Some((_,_,value))=rows.first() {
+                        let preview:String=value.chars().take(200).collect();
+                        let suffix=if value.chars().count()>200 {"…"} else {""};
+                        let label=match key { "user.name"=>"你的称呼","user.identity"=>"你的身份","user.occupation"=>"你的职业","assistant.name"=>"我的称呼",_=>"我的角色" };
+                        facts.push(format!("{label}：{preview}{suffix}"));
+                    } else if key=="user.name" && core.state_db.has_legacy_name_note()? {
+                        facts.push("尚未确认当前称呼。可说「查看旧版称呼备注」在本机审阅，再用「记住我叫……」采用。".into());
+                    }
+                }
+                Ok(facts)
+            })();
+            match read {
+                Ok(facts) => {
                     (
                         true,
                         if facts.is_empty() {

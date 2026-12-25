@@ -219,6 +219,9 @@ fn project_slot(raw: &str) -> Option<String> {
 
 pub(crate) fn local_scope_query(raw: &str) -> Option<ScopedLookup> {
     let q = raw.trim().trim_end_matches(['。', '？', '?']).trim();
+    if q == "查看旧版称呼备注" {
+        return Some(ScopedLookup::Field("identity.name".into()));
+    }
     if matches!(
         q,
         "查看我的偏好" | "我保存了哪些偏好" | "我的偏好有哪些" | "我有哪些偏好"
@@ -252,6 +255,9 @@ pub(crate) fn local_scope_query(raw: &str) -> Option<ScopedLookup> {
 /// Preserve every original for local inspection/deletion. Do not infer a winner
 /// or replay a contradictory legacy value as a current fact to a provider.
 pub(crate) fn legacy_slot_note(subject: &str, value: &str) -> bool {
+    if subject == "identity.name" {
+        return true;
+    }
     if subject.starts_with("preference.fact.") {
         return PREF_SLOTS.iter().any(|(label, _)| {
             value.starts_with(&format!("我的{label}是")) || value.starts_with(&format!("{label}："))
@@ -316,7 +322,12 @@ pub(crate) fn forget_command(text: &str) -> Option<anyhow::Result<MemoryCommand>
 pub(crate) fn is_identity(subject: &str) -> bool {
     matches!(
         subject,
-        "user.name" | "user.identity" | "user.occupation" | "assistant.name" | "assistant.identity"
+        "user.name"
+            | "identity.name"
+            | "user.identity"
+            | "user.occupation"
+            | "assistant.name"
+            | "assistant.identity"
     )
 }
 
@@ -330,10 +341,10 @@ pub(crate) fn local_identity_query(q: &str) -> Option<&'static [&'static str]> {
     let q = q.strip_prefix("请告诉我").unwrap_or(q).trim();
     match q {
         "我是谁" | "你知道我是谁吗" | "你还记得我是谁吗" => {
-            Some(&["user.name", "identity.name", "user.identity"])
+            Some(&["user.name", "user.identity"])
         }
         "我叫什么" | "我叫什么名字" | "我的名字是什么" | "你还记得我的名字吗" => {
-            Some(&["user.name", "identity.name"])
+            Some(&["user.name"])
         }
         "我的身份是什么" => Some(&["user.identity"]),
         "我的职业是什么" | "我是做什么的" => Some(&["user.occupation"]),
@@ -392,7 +403,7 @@ pub(crate) fn selected_memories(
             continue;
         }
         let id_topic = match subject {
-            "user.name" | "identity.name" => Some(
+            "user.name" => Some(
                 user_intro
                     || contains(&[
                         "我的名字",

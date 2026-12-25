@@ -1,5 +1,6 @@
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
+STAGES=("QA_LEGACY_PHASE","QA_CURRENT","QA_LEGACY_LANG")
 import sys,os,json,uuid,time,socket,subprocess,threading,signal
 home=Path('/lab/home');base=Path('/lab/base');captures=[]
 assert Path.home()==home and Path('/proc/1/comm').read_text().strip()=='bwrap'
@@ -12,13 +13,13 @@ class Receiver(BaseHTTPRequestHandler):
  def do_POST(self):
   o=json.loads(self.rfile.read(int(self.headers['Content-Length'])));txt=json.dumps(o,ensure_ascii=False)
   captures.append([m in txt for m in (a,b)])
-  self.ans({'choices':[{'index':0,'message':{'role':'assistant','content':'fixture answer'},'finish_reason':'stop'}]})
+  self.ans({'choices':[{'index':0,'message':{'role':'assistant','content':'fixture:'+json.dumps([v in txt for v in STAGES])},'finish_reason':'stop'}]})
 srv=ThreadingHTTPServer(('127.0.0.1',0),Receiver);threading.Thread(target=srv.serve_forever,daemon=True).start()
 f=home/'.local/bin/zcode';f.parent.mkdir(parents=True);f.write_text('''#!/usr/bin/python3
-import sys
+import sys,json
 if "--help" in sys.argv: print("--disallowed-tools --workflow-mode --attach -p");raise SystemExit(0)
 if "--version" in sys.argv: print("zcode-mock 0.17.1");raise SystemExit(0)
-p=sys.stdin.read();print("fixture answer")
+p=sys.stdin.read();print("fixture:"+json.dumps([m in p for m in ("QA_LEGACY_PHASE","QA_CURRENT","QA_LEGACY_LANG")]))
 ''');f.chmod(0o700)
 def start(program="/candidate/intentosd"):
  global proc,ctrl

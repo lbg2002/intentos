@@ -145,6 +145,24 @@ print("fixture:"+json.dumps([m in data for m in {(USER,ASSISTANT,PROJECT,PREF,ST
             assert denied["task_status"]=="failed"
             recall("请用我的名字写一个问候",[False,False,False,False],sid=sid)
             assert len(rpc("list_memories"))==3
+            # Previously recommended legacy settings key must not revive a
+            # forgotten current name, even when sharing is enabled and a real
+            # provider request explicitly asks for it.
+            old=rpc("upsert_memory",{"subject":"identity.name","value":USER})["id"]
+            patch({"share_explicit_memories":True},{"share_explicit_memories":False})
+            r=ask("我叫什么名字")
+            assert USER not in r["reply_markdown"] and "查看旧版称呼备注" in r["reply_markdown"]
+            r=ask("查看旧版称呼备注")
+            assert USER in r["reply_markdown"] and old in r["reply_markdown"]
+            recall("请用我的名字写一行落款",[False]*4)
+            patch({"auto_save_explicit_preferences":True},{"auto_save_explicit_preferences":False})
+            remember("记住我叫QA_CURRENT_LOCAL_ONLY")
+            rr=ask("我叫什么名字")
+            assert "QA_CURRENT_LOCAL_ONLY" in rr["reply_markdown"] and USER not in rr["reply_markdown"]
+            remember("忘记我的名字")
+            recall("请用我的名字写一行落款",[False]*4)
+            remember("忘记"+old)
+            assert USER not in ask("查看旧版称呼备注")["reply_markdown"]
             print(backend,"PASS: native local receipts, stable identity, scoped project, curated preferences, restart, replay/conflict, private/read-only/secret refusal, tombstone, config switch.")
         finally:
             if p.poll() is None:p.terminate();p.wait(timeout=8)

@@ -65,18 +65,41 @@ else:
   set_backend('openai')
   local('记住项目 Alpha：当前阶段是QA_LEGACY_PHASE')
   local('记住我的回复语言是QA_LEGACY_LANG')
+  legacy_name=rpc('upsert_memory',{'subject':'identity.name','value':'QA_OLD_NAME_NOTE'})['id']
   before=memory()
-  assert len(before)==2
+  assert len(before)==3
   old_id=next(r['id'] for r in rpc('list_memories') if 'QA_LEGACY_PHASE' in r['value'])
   restart('/candidate/intentosd')
   assert memory()==before
+  local('我叫什么名字',yes=('查看旧版称呼备注',),no=('QA_OLD_NAME_NOTE',))
+  local('查看旧版称呼备注',yes=('旧备注，非当前字段','QA_OLD_NAME_NOTE',legacy_name))
+  local('记住我叫QA_NEW_CONFIRMED_NAME')
+  local('我叫什么名字',yes=('QA_NEW_CONFIRMED_NAME',),no=('QA_OLD_NAME_NOTE',))
+  local('忘记我的名字')
+  local('我是谁',no=('QA_OLD_NAME_NOTE','QA_NEW_CONFIRMED_NAME'))
   local('项目 Alpha 的当前阶段是什么',yes=('没有保存',),no=('QA_LEGACY_PHASE',))
   local('更新记忆：项目 Alpha：当前阶段是QA_CURRENT')
   local('查看项目 Alpha 的记忆',yes=('旧备注，非当前字段','QA_LEGACY_PHASE','〔当前〕','QA_CURRENT'))
+  n=len(captures)
+  mod('config_center','update_domain',{'domain_key':'memory_config','data':{'share_explicit_memories':True},'expected_memory_config':{'share_explicit_memories':False}})
+  def outbound(backend,expected):
+   set_backend(backend)
+   r=mod('backend_bridge','send_quick_chat_turn',{'session_id':'qa_'+uuid.uuid4().hex,'turn_id':uuid.uuid4().hex,'text':'请依据项目 Alpha 的信息以及我的偏好整理摘要','allow_broker_tools':False,'force_cli':backend=='zcode'})
+   assert r.get('reply_markdown','').startswith('fixture:') and json.loads(r['reply_markdown'].split(':',1)[1])==expected,(backend,r.get('reply_markdown',''),r.get('status'))
+  outbound('openai',[False,True,False])
   local('忘记项目 Alpha 的当前阶段')
   local('项目 Alpha 的当前阶段是什么',yes=('没有保存',),no=('QA_LEGACY_PHASE','QA_CURRENT'))
+  outbound('openai',[False,False,False])
+  assert len(captures)==n+2
   assert memory()==before
   local('忘记'+old_id)
-  assert len(memory())==1 and list(memory().values())==['我的回复语言是QA_LEGACY_LANG']
-  print('UPGRADE PASS: v5→v6 DB, unchanged original IDs/values, separate current+legacy, no guessing after forget, exact ID removes only selected old note.')
+  assert len(memory())==2 and 'QA_OLD_NAME_NOTE' in memory().values()
+  for i in range(105): local('记住项目 Later：填充'+str(i))
+  local('我是谁',no=('QA_OLD_NAME_NOTE','QA_NEW_CONFIRMED_NAME'))
+  local('查看旧版称呼备注',yes=('QA_OLD_NAME_NOTE',legacy_name))
+  local('忘记'+legacy_name)
+  local('查看旧版称呼备注',yes=('没有保存',),no=('QA_OLD_NAME_NOTE',))
+  local('我叫什么名字',no=('查看旧版称呼备注','QA_OLD_NAME_NOTE'))
+
+  print('UPGRADE PASS: v5→v6 DB, unchanged original IDs/values, separate current+legacy, no guessing after forget, exact ID removes only selected old note; opted-in synthetic HTTP include current field but never stale fields before/after forgetting.')
  print('SCOPED PASS: stable field correction, unknown/compound rejection, distinct projects, 110-row pressure, filtered cap, restart+backend switch, strict privacy, exact forgetting, zero HTTP requests.')

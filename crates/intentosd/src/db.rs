@@ -878,6 +878,11 @@ impl StateDb {
         Ok(id)
     }
 
+    pub(crate) fn has_legacy_name_note(&self) -> anyhow::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE status='active' AND subject='identity.name')", [], |row| row.get(0))?)
+    }
+
     /// Local review: filter before LIMIT. Never use this to enlarge model context.
     pub(crate) fn local_memory_page(&self, query: &crate::memory_identity::ScopedLookup) -> anyhow::Result<Vec<(String,String,String)>> {
         use crate::memory_identity::ScopedLookup::*;
