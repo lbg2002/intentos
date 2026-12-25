@@ -162,7 +162,7 @@ try:
                 out["steps"].append({"step":step,"reply_visible":step!=3,"error_visible":step==3,"same_session":app.session_id==sid,"elapsed_ms":(time.monotonic()-start)*1000})
                 save();step+=1;pending=False;deadline=time.monotonic()+30
                 if step==len(queries):
-                    assert len({x["kind"] for x in calls if x["kind"]>=0})==len(queries)
+                    assert all(len([x for x in calls if x["kind"]==i])==1 for i in range(len(queries))),"one upstream request per explicit send"
                     # Same server observed prior input in the continuation context.
                     out["continuation_context_seen"]=all(any(x["kind"]==i and x["prior_user_in_context"] for x in calls) for i in (1,2,4))
                     assert out["continuation_context_seen"] and len([x for x in calls if x["kind"]==3])==1,"error turn retried or context lost"
