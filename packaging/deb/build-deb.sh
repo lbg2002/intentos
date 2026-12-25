@@ -91,6 +91,7 @@ fi
 
 if [[ -f "${REPO_ROOT}/docs/tasks/private-assistant/GETTING-STARTED.md" ]]; then
   install -m 0644 "${REPO_ROOT}/docs/tasks/private-assistant/GETTING-STARTED.md" "${PKG_DIR}/usr/share/doc/intentos/private-assistant-guide.md"
+  install -m 0644 "${REPO_ROOT}/docs/tasks/private-assistant/EXPLICIT-FIELDS.md" "${PKG_DIR}/usr/share/doc/intentos/EXPLICIT-FIELDS.md"
 fi
 
 if [[ -d "${REPO_ROOT}/docs/validation/private-assistant" ]]; then
