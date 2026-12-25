@@ -123,7 +123,11 @@ impl<'a> HistoryAccess<'a> {
             .iter()
             .take(ROOT_LIMIT)
             .filter_map(|r| checked_absolute(r))
-            .filter(|r| r != Path::new("/") && Some(r) != home.as_ref() && ordinary_path(core, r))
+            .filter(|r| {
+                r != Path::new("/")
+                    && !home.as_ref().is_some_and(|h| h.starts_with(r))
+                    && ordinary_path(core, r)
+            })
             .collect();
         let sensitive = cfg
             .resources_config
@@ -172,7 +176,9 @@ pub fn validate_recent_roots(core: &IntentOsCore, roots: &[String]) -> anyhow::R
         let p = checked_absolute(raw)
             .ok_or_else(|| anyhow::anyhow!("最近打开元数据目录必须是绝对路径且无路径跳转"))?;
         anyhow::ensure!(
-            p != Path::new("/") && Some(&p) != home.as_ref() && access.path_safe(&p),
+            p != Path::new("/")
+                && !home.as_ref().is_some_and(|h| h.starts_with(&p))
+                && access.path_safe(&p),
             "请选择已知本地、非敏感的具体目录；不能是系统根、整个主目录或未知/远程挂载"
         );
     }
