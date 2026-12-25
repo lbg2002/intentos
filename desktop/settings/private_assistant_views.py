@@ -293,7 +293,7 @@ def add_memory_panel(app, Gtk, GLib, page, ui):
 
 def add_recent_panel(app,Gtk,GLib,page,rpc):
     card=app._make_card("最近打开记录 · 元数据")
-    card.append(text(Gtk,"独立授权 Ubuntu 最近使用记录和 IntentOS 已确认的打开记录。只检索文件名、路径、时间与类型；不读取内容，不授予整个 HOME 访问权限。记录可能遗漏或已经失效。",True))
+    card.append(text(Gtk,"读取应用登记在 Ubuntu 中的最近使用记录。只检索文件名、路径、时间与类型；不读取内容，不授予整个 HOME 访问权限。记录可能遗漏或已经失效。",True))
     enabled=Gtk.CheckButton(label="允许按需检索最近打开记录")
     all_local=Gtk.CheckButton(label="明确同意检索全部非敏感本地记录")
     auth=Gtk.Expander(label="查看或修改授权范围",expanded=True)

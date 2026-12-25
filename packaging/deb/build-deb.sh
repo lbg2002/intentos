@@ -89,6 +89,10 @@ if [[ -d "${REPO_ROOT}/docs/validation/quick-chat" ]]; then
   cp -a "${REPO_ROOT}/docs/validation/quick-chat/." "${PKG_DIR}/usr/share/doc/intentos/quick-chat/"
 fi
 
+if [[ -f "${REPO_ROOT}/docs/tasks/private-assistant/GETTING-STARTED.md" ]]; then
+  install -m 0644 "${REPO_ROOT}/docs/tasks/private-assistant/GETTING-STARTED.md" "${PKG_DIR}/usr/share/doc/intentos/private-assistant-guide.md"
+fi
+
 cat > "${PKG_DIR}/DEBIAN/control" <<EOF
 Package: intentos
 Version: ${VERSION}

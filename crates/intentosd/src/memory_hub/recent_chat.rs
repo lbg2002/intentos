@@ -73,7 +73,7 @@ pub(crate) fn render(data: &Value) -> String {
     let status = data["status"].as_str();
     if status != Some("ok") || rows.is_none() {
         return match status{
-            Some("disabled"|"no_scope")=>"尚未获得最近文件记录权限。请在 IntentOS 设置 → 记忆与上下文中选择最近使用记录的授权范围。无需添加文件内容读取权限。",
+            Some("disabled"|"no_scope")=>"尚未获得最近文件记录权限。请在 IntentOS 设置 → 资源与项目 → 最近打开记录中选择授权范围。无需添加文件内容读取权限。",
             Some("privacy_blocked")=>"当前隐私会话不读取系统最近文件记录。",
             Some("empty")=>"在已授权的 Ubuntu 最近使用记录中没有找到符合条件的文件。部分应用不会登记打开记录。",
             _=>"暂时无法安全读取 Ubuntu 最近使用记录，不表示记录已清空。"
