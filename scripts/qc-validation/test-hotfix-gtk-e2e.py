@@ -42,7 +42,21 @@ os.environ["OPENAI_BASE_URL"]=url;os.environ["INTENTOS_MODEL"]="fixture-model"
 os.environ["OPENAI_API_KEY"]="synthetic-local-only"
 desktop=root/"home/.local/share/applications/org.intentos.QaFixture.desktop"
 desktop.write_text("[Desktop Entry]\nType=Application\nName=QA Fixture Utility\nExec=/usr/bin/python3 /fixture/mark-launch.py\n")
-(root/"mark-launch.py").write_text('with open("/fixture/launched-marker","a") as f: f.write("once\\n")\n')
+(root/"mark-launch.py").write_text('''import gi, os
+gi.require_version("Gtk","4.0")
+from gi.repository import Gtk, GLib
+# A real private GTK fixture, not a process-only surrogate: marker is emitted
+# only after the compositor maps a native Wayland window.
+assert os.environ.get("WAYLAND_DISPLAY")=="qc-wl"
+app=Gtk.Application(application_id="org.intentos.QaFixture")
+def activated(a):
+    w=Gtk.ApplicationWindow(application=a,title="QC Map Fixture")
+    def mapped(_):
+        with open("/fixture/launched-marker","a") as f:f.write("once\\n")
+        GLib.timeout_add(250,lambda:(a.quit(),False)[1])
+    w.connect("map",mapped);w.set_child(Gtk.Label(label="Isolated QA fixture"));w.present()
+app.connect("activate",activated);app.run([])
+''')
 log=(root/"daemon.log").open("wb")
 daemon_env=dict(os.environ)
 for key in ("WAYLAND_DISPLAY","DISPLAY","XDG_ACTIVATION_TOKEN","DESKTOP_STARTUP_ID"):
@@ -122,12 +136,12 @@ try:
                     notice=surface.notice.get_tooltip_text() or surface.notice.get_label() or ""
                     marker=root/"launched-marker"
                     count=marker.read_text().count("once") if marker.is_file() else 0
-                    # No fake success: the fixture intentionally has no window and may only
+                    # No fake success: the native isolated Wayland has no independently provable window identity to the daemon and may only
                     # receive a bounded request-not-verifiable outcome.
                     if not surface.flight and not surface.verification and any(x in notice for x in ("无法","未能","不能","未知","失败","未获准","不可用","未确认")):
                         out["launch"]={"notice":notice,"marker_count":count,"elapsed_ms":(time.monotonic()-launch_started)*1000,
                                        "flight":False,"verification":False}
-                        assert count==1, "one confirmed synthetic dispatch expected"
+                        assert count==1, "one actually mapped synthetic Wayland application expected"
                         assert "已核验" not in notice and "已确认" not in notice
                         time.sleep(.12)
                         return finish(None)
