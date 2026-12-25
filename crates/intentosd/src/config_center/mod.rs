@@ -120,6 +120,24 @@ pub async fn handle_module_rpc(
                     );
                 }
             }
+            if normalize_domain_key(raw_key) == Some("memory_config") {
+                // New local authorizations and personal preference edits require
+                // the reviewed fields, not an unconditioned whole-domain overwrite.
+                let protected = [
+                    "assistant_prompt",
+                    "quick_prompts",
+                    "share_explicit_memories",
+                    "recent_file_history_enabled",
+                    "recent_file_history_all_local",
+                    "recent_file_history_roots",
+                ];
+                if protected.iter().any(|key| data.get(*key).is_some()) {
+                    anyhow::ensure!(
+                        payload.get("expected_memory_config").is_some(),
+                        "请先读取本机记忆配置再修改"
+                    );
+                }
+            }
             if let Some(expected) = payload.get("expected_memory_config") {
                 anyhow::ensure!(
                     normalize_domain_key(raw_key) == Some("memory_config"),

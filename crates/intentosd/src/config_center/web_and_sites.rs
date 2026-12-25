@@ -352,6 +352,9 @@ pub fn export_config_bundle(
     sanitized.memory_config.assistant_prompt.clear();
     sanitized.memory_config.quick_prompts = None;
     sanitized.memory_config.share_explicit_memories = false;
+    sanitized.memory_config.recent_file_history_enabled = false;
+    sanitized.memory_config.recent_file_history_all_local = false;
+    sanitized.memory_config.recent_file_history_roots.clear();
     sanitized.permissions_config.recent_audit.clear();
 
     let (app_cfg, brain_cfg) = sanitized.to_core_configs(allow_sim_fallback);
@@ -402,6 +405,12 @@ pub fn import_config_bundle(cfg: &mut FullDomainsConfig, payload: &Value) -> any
     imported.memory_config.assistant_prompt = cfg.memory_config.assistant_prompt.clone();
     imported.memory_config.quick_prompts = cfg.memory_config.quick_prompts.clone();
     imported.memory_config.share_explicit_memories = cfg.memory_config.share_explicit_memories;
+    imported.memory_config.recent_file_history_enabled =
+        cfg.memory_config.recent_file_history_enabled;
+    imported.memory_config.recent_file_history_all_local =
+        cfg.memory_config.recent_file_history_all_local;
+    imported.memory_config.recent_file_history_roots =
+        cfg.memory_config.recent_file_history_roots.clone();
     super::personalization::validate_personalization(&imported.memory_config)?;
 
     // Enforce security invariants (`forbidden` -> `deny`, scale bounds, 5 model roles)

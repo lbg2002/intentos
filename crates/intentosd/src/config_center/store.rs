@@ -454,6 +454,14 @@ pub fn update_domain_in_store(
             merge_json_value(&mut cur_val, data);
             let next: MemoryDomainConfig = serde_json::from_value(cur_val)?;
             super::personalization::validate_personalization(&next)?;
+            // Validate only newly supplied roots; legacy configuration may name
+            // a now-unavailable drive, but must never prevent revocation.
+            if data.get("recent_file_history_roots").is_some() {
+                crate::memory_hub::recent_files::validate_recent_roots(
+                    core,
+                    &next.recent_file_history_roots,
+                )?;
+            }
             cfg.memory_config = next;
         }
         "capabilities_config" => {
