@@ -11,6 +11,26 @@ OUT_DIR="${2:-${REPO_ROOT}/target/deb}"
 mkdir -p "${OUT_DIR}"
 PKG_DIR="$(mktemp -d "${OUT_DIR}/stage.XXXXXXXX")"
 trap 'rm -rf -- "$PKG_DIR"' EXIT
+# Identify the source checkout (not a claim that arbitrary prebuilt executables match).
+source_id="unverified-source"
+if command -v git >/dev/null 2>&1 &&
+   [[ "$(git -C "${REPO_ROOT}" rev-parse --show-toplevel 2>/dev/null || true)" == "${REPO_ROOT}" ]] &&
+   git -C "${REPO_ROOT}" ls-files --error-unmatch -- Cargo.toml desktop/gtk-fallback/intentos-launcher.py >/dev/null 2>&1; then
+  if git -C "${REPO_ROOT}" diff --quiet HEAD --; then
+    source_id="$(git -C "${REPO_ROOT}" rev-parse --verify HEAD)"
+  else
+    source_id="unverified-dirty-source"
+  fi
+fi
+# A clean checkout is assembled only from tracked assets. An unrelated/ignored
+# local file in a copied directory can never be stamped as coming from this SHA.
+if [[ "$source_id" =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]]; then
+  tracked="${PKG_DIR}.tracked"
+  mkdir -m 0700 "$tracked"
+  trap 'rm -rf -- "$PKG_DIR" "$tracked"' EXIT
+  git -C "${REPO_ROOT}" archive "$source_id" -- LICENSE README.md agent desktop docs modules packaging scripts skills | tar -x -C "$tracked"
+  REPO_ROOT="$tracked"
+fi
 mkdir -p \
   "${PKG_DIR}/DEBIAN" \
   "${PKG_DIR}/usr/bin" \
@@ -59,17 +79,6 @@ sed 's|%h/.local/bin/intentosd|/usr/bin/intentosd --repo-root /usr/share/intento
 sed -i 's/^Icon=system-search$/Icon=org.intentos.Launcher/' "${PKG_DIR}/usr/share/applications/org.intentos.Launcher.desktop"
 cp "${REPO_ROOT}/packaging/apparmor/intentos-sandbox" "${PKG_DIR}/etc/apparmor.d/intentos-sandbox"
 
-# Identify the source checkout (not a claim that arbitrary prebuilt executables match).
-source_id="unverified-source"
-if command -v git >/dev/null 2>&1 &&
-   [[ "$(git -C "${REPO_ROOT}" rev-parse --show-toplevel 2>/dev/null || true)" == "${REPO_ROOT}" ]] &&
-   git -C "${REPO_ROOT}" ls-files --error-unmatch -- Cargo.toml desktop/gtk-fallback/intentos-launcher.py >/dev/null 2>&1; then
-  if git -C "${REPO_ROOT}" diff --quiet HEAD --; then
-    source_id="$(git -C "${REPO_ROOT}" rev-parse --verify HEAD)"
-  else
-    source_id="unverified-dirty-source"
-  fi
-fi
 printf '%s\n' "$source_id" > "${PKG_DIR}/usr/share/doc/intentos/SOURCE_COMMIT"
 install -m 0644 "${REPO_ROOT}/LICENSE" "${PKG_DIR}/usr/share/doc/intentos/copyright"
 install -m 0644 "${REPO_ROOT}/README.md" "${PKG_DIR}/usr/share/doc/intentos/README.md"
