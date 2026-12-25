@@ -21,8 +21,8 @@ assert os.environ.get("QC_RECENT_ISOLATED") == "1" and Path.home() == Path("/fix
 home = Path.home()
 root=Path("/fixture")
 source=Path("/source")
-cfg=home/".config/intentos"; cfg.mkdir(parents=True)
-data=home/".local/share"; data.mkdir(parents=True)
+cfg=home/".config/intentos"; cfg.mkdir(parents=True,exist_ok=True)
+data=home/".local/share"; data.mkdir(parents=True,exist_ok=True)
 allowed=home/"allowed"
 outside=home/"outside";outside.mkdir()
 sensitive=allowed/"secrets";sensitive.mkdir()
@@ -72,7 +72,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                       "result_flags":{k:p.name in json.dumps(tm,ensure_ascii=False)for k,p in files.items()},
                       "any_unauthorized_prompt":any(files[k].name in wire for k in ("outside","private","secret","cross","comment")),
                       "has_body":"SYNTHETIC_DO_NOT_INJECT_BODY" in wire})
-        chosen="memory_get_recently_opened_files" if mode=="recent" else "memory_get_frequent_files"
+        chosen=("memory_get_recently_opened_files" if "memory_get_recently_opened_files" in tools else "file_recent_opened") if mode=="recent" else "memory_get_frequent_files"
         if not tm and chosen in tools:
             self.answer({"choices":[{"index":0,"message":{"role":"assistant","content":None,"tool_calls":[{"id":"qa"+uuid.uuid4().hex,"type":"function","function":{"name":chosen,"arguments":json.dumps({"category":"pdf","limit":8})}}]},"finish_reason":"tool_calls"}]})
         else:self.answer({"choices":[{"index":0,"message":{"role":"assistant","content":"QA FIXTURE RECENT RESPONSE VISIBLE"},"finish_reason":"stop"}]})
@@ -141,6 +141,8 @@ try:
     assert "file.recent_opened" in json.dumps(route) and files["new"].name in json.dumps(route),(route,)
     result["deterministic_route"]="file.recent_opened"
     # Model-selected tool through the actual GTK prompt sender (not direct tool calls).
+    import gi
+    gi.require_version("Gtk","4.0")
     from gi.repository import Gtk,GLib
     queries=["请检索我最近打开的PDF文件，列出最新文件名称。"]
     state={"sent":False,"complete":False,"start":time.monotonic()}
@@ -172,12 +174,23 @@ try:
             return False
     GLib.timeout_add(100,tick)
     sys.argv=[str(source/"desktop/gtk-fallback/intentos-launcher.py"),"--show","--layout=launcher"]
+    sys.path.insert(0,str(source/"desktop/gtk-fallback"))
     try:runpy.run_path(sys.argv[0],run_name="__main__")
     except SystemExit:pass
     result["native_gtk"]=state;result["mock_requests"]=cases;save()
     assert state["complete"],state
     assert any(x["result_flags"]["new"] and x["result_flags"]["ghost"] and x["result_flags"]["old"] and not x["result_flags"]["word"] for x in cases),cases
     assert not any(x["any_unauthorized_prompt"] or x["has_body"] for x in cases),cases
+    # High-frequency tool must be scoped as well, and the old frequent ranking
+    # is deliberately different from chronological history (old=100 reports).
+    begin=len(cases);mode="frequent"
+    high=module("memory_hub","execute_tool",{"name":"memory_get_frequent_files","arguments":{"category":"pdf","limit":8}})
+    assert keylist(high)==["old","new","ghost"],high
+    result["frequent_rank"]={"order":keylist(high),"reported_counts":[x.get("recorded_count") for x in high["files"]]}
+    answer=module("backend_bridge","send_quick_chat_turn",{"text":"请告诉我长期高频使用的PDF文件有哪些","session_id":"qa-frequent-new","turn_id":uuid.uuid4().hex,"incognito":False})
+    result["frequent_model_roundtrip"]=cases[begin:]
+    assert any(x["result_flags"]["old"] and x["result_flags"]["new"] and x["result_flags"]["ghost"] and not x["result_flags"]["word"] for x in cases[begin:]),cases[begin:]
+    assert not any(x["any_unauthorized_prompt"] or x["has_body"] for x in cases[begin:]),cases[begin:]
     # Real RPC, separate session and restarted daemon; old data is not reset.
     stop();start()
     expect("restart_new_session",history(session_id="new-fixture-session",category="pdf"),["new","ghost","old"])
