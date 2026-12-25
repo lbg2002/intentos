@@ -4,7 +4,7 @@
 //! 1. Offline & Unreachable-API Personal Memory Hub (`memory_hub`) + Software Translation Layer (`app_adapter`) + Multi-turn Conversational Entity Resolution + Incognito Zero-Persistence.
 //! 2. Live Mock OpenAI LLM Server proving BOTH `core.submit_intent` (`native-rust` L2) AND `backend_bridge::send_quick_chat_turn`:
 //!    - Automatically inject `[Personal OS Memory]` (mentioned files, XBEL frequent files, Ubuntu desktop software) before LLM inference.
-//!    - Expose all 7 AIOS tools (`memory_recall_mentioned_files`, `memory_get_frequent_files`, `memory_get_software_catalog`, `memory_search_past_chats`, `app_adapter_invoke`, `app_adapter_list`, `app_adapter_now_playing`).
+//!    - Expose scoped metadata / app-adapter tools; conversation archive search stays local.
 //!    - Execute `memory_*` and `app_adapter_*` tool calls end-to-end with ordered `trace_dots` (`thinking` gray -> `memory` purple -> `adapter` cyan) and single-pass `memory_hub` turn persistence.
 
 use axum::{Json, Router, extract::State, routing::post};
@@ -31,7 +31,10 @@ fn repo_root() -> PathBuf {
 fn setup_wave2_core(
     runtime_mode: &str,
 ) -> (tempfile::TempDir, Arc<IntentOsCore>, PathBuf, PathBuf) {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = tempfile::Builder::new()
+        .prefix("intentos-wave2-")
+        .tempdir()
+        .expect("tempdir");
     let base = temp.path();
     let downloads = base.join("Downloads");
     let documents = base.join("Documents");
@@ -95,6 +98,8 @@ fn seed_xbel_and_desktop_assets(base: &Path, frequent_file: &Path) -> (PathBuf, 
         uri = encoded_uri
     );
     std::fs::write(&xbel_path, xbel_xml).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&xbel_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     let apps_dir = base.join("mock_applications");
     std::fs::create_dir_all(&apps_dir).unwrap();
@@ -142,7 +147,69 @@ async fn wave2_e2e_offline_personal_memory_habit_sync_and_multi_turn_resolution(
         sync_resp.error
     );
 
-    // 2. Offline query: "我长期使用的文件有哪些" -> returns percent-decoded `架构白皮书_2026.pdf`!
+    // A directory scope and a legacy sync are not history consent.
+    // 2a. Default: must not expose XBEL.
+    let freq_task = core
+        .submit_intent(
+            IntentRequest {
+                protocol_version: 1,
+                text: "我长期使用的文件有哪些".into(),
+                session_id: Some("ses_mem_1".into()),
+                force_agent: false,
+                selected_candidate_id: None,
+                cwd: None,
+                incognito: false,
+                privacy_policy: None,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(freq_task.status, TaskStatus::Completed);
+    let freq_msg = freq_task.assistant_message.unwrap_or_default();
+    assert!(
+        !freq_msg.contains("架构白皮书_2026.pdf"),
+        "default history must not expose the XBEL fixture: {}",
+        freq_msg
+    );
+
+    let read = core
+        .handle_trusted_ui_rpc(
+            "read_review".into(),
+            UiRpcRequest::ModuleRpc {
+                domain: "config_center".into(),
+                action: "get_domain".into(),
+                payload: json!({"domain_key":"memory_config"}),
+            },
+        )
+        .await;
+    assert!(read.ok);
+    let grant=core.handle_trusted_ui_rpc("review_history_scope".into(),UiRpcRequest::ModuleRpc {domain:"config_center".into(),action:"update_domain".into(),payload:json!({"domain_key":"memory_config",
+         "data":{"recent_file_history_enabled":true,"recent_file_history_roots":[documents]},
+         "expected_memory_config":{"recent_file_history_enabled":false,"recent_file_history_roots":[]}})}).await;
+    assert!(grant.ok, "{:?}", grant.error);
+    let recent = core
+        .handle_trusted_ui_rpc(
+            "reviewed_recent_query".into(),
+            UiRpcRequest::ModuleRpc {
+                domain: "memory_hub".into(),
+                action: "query_recently_opened_files".into(),
+                payload: json!({"category":"pdf"}),
+            },
+        )
+        .await;
+    assert!(recent.ok);
+    assert_eq!(
+        recent.result.as_ref().unwrap()["status"],
+        "ok",
+        "{:?}",
+        recent.result
+    );
+    assert_eq!(
+        recent.result.as_ref().unwrap()["files"][0]["title"],
+        "架构白皮书_2026.pdf"
+    );
+    // 2b. After reviewed scope, offline query: "我长期使用的文件有哪些" -> returns percent-decoded `架构白皮书_2026.pdf`!
     let freq_task = core
         .submit_intent(
             IntentRequest {
@@ -447,10 +514,14 @@ async fn wave2_mock_chat_completions(
 }
 
 #[tokio::test]
-async fn wave2_e2e_core_l2_and_quick_chat_bridge_llm_memory_injection_and_7_aios_tools() {
+async fn wave2_e2e_core_l2_and_quick_chat_bridge_llm_memory_injection_and_scoped_aios_tools() {
     let (temp, core, _downloads, documents) = setup_wave2_core("native");
     let budget_xlsx = documents.join("年度预算_2026.xlsx");
-    std::fs::write(&budget_xlsx, b"xlsx-budget-2026").unwrap();
+    std::fs::write(
+        &budget_xlsx,
+        b"PRIVATE_SYNTHETIC_XLSX_CONTENT_NEVER_SEND_9881",
+    )
+    .unwrap();
     let (xbel_path, desktop_dirs) = seed_xbel_and_desktop_assets(temp.path(), &budget_xlsx);
     let _ = core
         .handle_trusted_ui_rpc(
@@ -499,18 +570,17 @@ async fn wave2_e2e_core_l2_and_quick_chat_bridge_llm_memory_injection_and_7_aios
         axum::serve(listener, app).await.unwrap();
     });
 
-    let required_7_tools = [
+    let required_tools = [
         "memory_recall_mentioned_files",
         "memory_get_frequent_files",
         "memory_get_software_catalog",
-        "memory_search_past_chats",
         "app_adapter_invoke",
         "app_adapter_list",
         "app_adapter_now_playing",
     ];
 
     // =========================================================================
-    // Part A: Verify `core.submit_intent` (`native-rust` L2) injects Personal Memory + all 7 AIOS tools!
+    // Part A: Verify `core.submit_intent` (`native-rust` L2) injects Personal Memory + authorized AIOS tools!
     // =========================================================================
     core.gateway
         .set_mock_upstream_url(Some(format!("http://{}", addr)));
@@ -563,8 +633,10 @@ async fn wave2_e2e_core_l2_and_quick_chat_bridge_llm_memory_injection_and_7_aios
             "L2 system prompt must include mentioned file 年度预算_2026.xlsx"
         );
         assert!(
-            sys_content.contains("Spotify"),
-            "L2 system prompt must include desktop software profile"
+            !first_req
+                .to_string()
+                .contains("PRIVATE_SYNTHETIC_XLSX_CONTENT_NEVER_SEND_9881"),
+            "Metadata recall is not permission to read content"
         );
 
         let tool_names: Vec<&str> = first_req["tools"]
@@ -573,7 +645,11 @@ async fn wave2_e2e_core_l2_and_quick_chat_bridge_llm_memory_injection_and_7_aios
             .iter()
             .filter_map(|t| t["function"]["name"].as_str())
             .collect();
-        for expected in required_7_tools {
+        assert!(
+            !tool_names.contains(&"memory_search_past_chats"),
+            "local conversation archives must not be exposed as model tools"
+        );
+        for expected in required_tools {
             assert!(
                 tool_names.contains(&expected),
                 "L2 tools missing '{}'; got {:?}",
@@ -585,7 +661,7 @@ async fn wave2_e2e_core_l2_and_quick_chat_bridge_llm_memory_injection_and_7_aios
 
     // =========================================================================
     // Part B: Verify `backend_bridge::send_quick_chat_turn` auto-discovers ZCode OpenAI provider,
-    //         injects Personal Memory + all 7 AIOS tools, executes tool calls, and builds Trace Dots!
+    //         injects Personal Memory + authorized AIOS tools, executes tool calls, and builds Trace Dots!
     // =========================================================================
     mock_state.captured_requests.lock().unwrap().clear();
     let mock_home = temp.path().join("mock_qc_home");
@@ -658,7 +734,7 @@ async fn wave2_e2e_core_l2_and_quick_chat_bridge_llm_memory_injection_and_7_aios
     assert!(dot_kinds.contains(&"memory"));
     assert!(dot_kinds.contains(&"adapter"));
 
-    // Verify Quick-Chat LLM request received `[Personal OS Memory]` AND all 7 AIOS tools
+    // Verify Quick-Chat LLM request received `[Personal OS Memory]` AND authorized AIOS tools
     {
         let reqs = mock_state.captured_requests.lock().unwrap();
         assert!(reqs.len() >= 2);
@@ -666,6 +742,11 @@ async fn wave2_e2e_core_l2_and_quick_chat_bridge_llm_memory_injection_and_7_aios
         let sys_content = first_req["messages"][0]["content"].as_str().unwrap_or("");
         assert!(sys_content.contains("[Personal OS Memory"));
         assert!(sys_content.contains("年度预算_2026.xlsx"));
+        assert!(
+            !first_req
+                .to_string()
+                .contains("PRIVATE_SYNTHETIC_XLSX_CONTENT_NEVER_SEND_9881")
+        );
 
         let tool_names: Vec<&str> = first_req["tools"]
             .as_array()
@@ -673,7 +754,11 @@ async fn wave2_e2e_core_l2_and_quick_chat_bridge_llm_memory_injection_and_7_aios
             .iter()
             .filter_map(|t| t["function"]["name"].as_str())
             .collect();
-        for expected in required_7_tools {
+        assert!(
+            !tool_names.contains(&"memory_search_past_chats"),
+            "local conversation archives must not be exposed as model tools"
+        );
+        for expected in required_tools {
             assert!(
                 tool_names.contains(&expected),
                 "Quick-Chat tools missing '{}'; got {:?}",
