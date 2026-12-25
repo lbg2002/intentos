@@ -209,38 +209,44 @@ pub(crate) fn selected_memories(
         return Vec::new();
     }
     let contains = |v: &[&str]| v.iter().any(|s| q.contains(s));
+    // "介绍我的项目" asks about the project, not the user's identity.
+    let intro = |pronoun: &str| {
+        let pattern = format!("介绍{pronoun}");
+        q.match_indices(&pattern).any(|(at, hit)| {
+            let rest = &q[at + hit.len()..];
+            rest.is_empty()
+                || rest.starts_with("自己")
+                || rest
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_whitespace() || "。，？、！,:!?；;".contains(c))
+        })
+    };
+    let joint = intro("我们");
+    let user_intro = intro("我") || joint;
+    let assistant_intro = intro("你") || joint || contains(&["自我介绍"]);
     let mut chosen = Vec::new();
     let mut remaining = Vec::new();
     for row in rows {
         let subject = row.1.as_str();
         let id_topic = match subject {
-            "user.name" | "identity.name" => Some(contains(&[
-                "我的名字",
-                "我的姓名",
-                "我的称呼",
-                "我叫什么",
-                "介绍我",
-                "我是谁",
-                "怎么称呼我",
-            ])),
-            "user.identity" => Some(contains(&["我的身份", "我是谁", "介绍我"])),
-            "user.occupation" => Some(contains(&["我的职业", "我的工作", "我从事", "我是做什么"])),
-            "assistant.name" => Some(contains(&[
-                "你的名字",
-                "你的姓名",
-                "你叫什么",
-                "自我介绍",
-                "介绍你",
-                "介绍我们",
-                "你是谁",
-            ])),
-            "assistant.identity" => Some(contains(&[
-                "你的身份",
-                "自我介绍",
-                "介绍你",
-                "介绍我们",
-                "你是谁",
-            ])),
+            "user.name" | "identity.name" => Some(
+                user_intro
+                    || contains(&[
+                        "我的名字",
+                        "我的姓名",
+                        "我的称呼",
+                        "我叫什么",
+                        "我是谁",
+                        "怎么称呼我",
+                    ]),
+            ),
+            "user.identity" => Some(user_intro || contains(&["我的身份", "我是谁"])),
+            "user.occupation" => Some(contains(&["我的职业", "我从事什么职业", "我是做什么"])),
+            "assistant.name" => {
+                Some(assistant_intro || contains(&["你的名字", "你的姓名", "你叫什么", "你是谁"]))
+            }
+            "assistant.identity" => Some(assistant_intro || contains(&["你的身份", "你是谁"])),
             _ => None,
         };
         if let Some(relevant) = id_topic {
@@ -351,6 +357,7 @@ mod tests {
             selected_memories(rows.clone(), Some("用我的名字落款"), 10)[0].0,
             "i"
         );
+        assert!(selected_memories(rows.clone(), Some("介绍我的项目"), 10).is_empty());
         let hit = selected_memories(rows, Some("ALPHA"), 10);
         assert_eq!(hit.len(), 1);
         assert_eq!(hit[0].0, "p");

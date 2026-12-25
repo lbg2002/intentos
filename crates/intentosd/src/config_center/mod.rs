@@ -586,6 +586,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pre_review_defaults_are_not_an_outbound_permission() {
+        let (_tmp, core) = setup_test_core();
+        let _ = store::load_domains_config(&core).unwrap();
+        let path = store::domains_json_path(&core.paths);
+        let mut raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let m = raw["memory_config"].as_object_mut().unwrap();
+        m.remove("memory_egress_reviewed_v1");
+        m.insert("share_explicit_memories".into(), json!(true));
+        m.insert("assistant_prompt".into(), json!("SYNTHETIC_LOCAL_ONLY"));
+        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let cfg = store::read_memory_config(&core).unwrap();
+        assert!(!cfg.share_explicit_memories && !cfg.share_assistant_prompt);
+        assert_eq!(cfg.assistant_prompt, "SYNTHETIC_LOCAL_ONLY");
+        let untrusted =
+            json!({"domain_key":"memory_config","data":{"memory_egress_reviewed_v1":true}});
+        assert!(
+            handle_module_rpc(&core, "update_domain", untrusted)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn private_personalization_persists_locally_and_never_overrides_policy() {
         use crate::security_guard::PrivacySessionPolicy;
         use std::os::unix::fs::MetadataExt;
