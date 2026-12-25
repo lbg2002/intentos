@@ -13,7 +13,7 @@ use crate::core::IntentOsCore;
 use crate::memory_hub::long_term_habits::unescape_xml_entities;
 use crate::memory_hub::schema_and_db::{
     DocSection, DocumentOutlineHit, DocumentOutlinePreview, DocumentOutlineRecord, MemoryHubDb,
-    is_hermetic_test_core, is_sensitive_credential_path, scrub_sensitive_text,
+    is_sensitive_credential_path, scrub_sensitive_text,
 };
 use crate::resource::to_pinyin_pair;
 use chrono::Utc;
@@ -56,6 +56,39 @@ const SKIP_DIR_NAMES: &[&str] = &[
     "trash",
 ];
 
+/// The historical outline index has no per-document content grant or secure
+/// parser-handoff contract. It must not run in the installed daemon, even when
+/// the daemon is launched with a non-default base directory. Retain parser
+/// regression fixtures in unit-test builds only.
+const LEGACY_CONTENT_FIXTURES: bool = cfg!(test);
+
+fn fixture_path_allowed(core: &IntentOsCore, path: &Path) -> bool {
+    if !LEGACY_CONTENT_FIXTURES || core.fs_engine.is_forbidden(path) {
+        return false;
+    }
+    let Some(base) = core.paths.custom_base.as_deref() else {
+        return false;
+    };
+    if !path.is_absolute()
+        || !path.starts_with(base)
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || !core
+            .fs_engine
+            .authorized_roots()
+            .iter()
+            .any(|root| path.starts_with(root))
+    {
+        return false;
+    }
+    // Unit fixtures must not follow links to ambient files. This is not an
+    // installed-runtime content authority; do not replace it with a runtime flag.
+    path.ancestors()
+        .take_while(|p| p.starts_with(base))
+        .all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink()))
+}
+
 /// Ensure user documents across XDG Desktop/Documents/Downloads, `authorized_roots`,
 /// `long_term_files`, and `entity_mentions` are lazily indexed into `document_outlines`.
 pub fn ensure_document_outlines_synced(core: &IntentOsCore, db: &MemoryHubDb) {
@@ -73,6 +106,10 @@ pub fn sync_document_outlines_with_extra_paths(
     db: &MemoryHubDb,
     extra_paths: &[PathBuf],
 ) -> anyhow::Result<usize> {
+    if !LEGACY_CONTENT_FIXTURES || core.paths.custom_base.is_none() {
+        return Ok(0);
+    }
+
     let existing_meta = load_indexed_mtime_size_map(db);
     let candidates = collect_candidate_documents(core, db, extra_paths);
 
@@ -118,6 +155,10 @@ pub fn index_document_file(
     db: &MemoryHubDb,
     path: &Path,
 ) -> anyhow::Result<Option<DocumentOutlineRecord>> {
+    if !fixture_path_allowed(core, path) {
+        return Ok(None);
+    }
+
     let path_str = path.to_string_lossy().to_string();
     if core.fs_engine.is_forbidden(path) || is_sensitive_credential_path(&path_str) {
         return Ok(None);
@@ -194,11 +235,15 @@ pub async fn index_documents_offloaded(
     db: &MemoryHubDb,
     paths: &[PathBuf],
 ) -> anyhow::Result<Vec<DocumentOutlineRecord>> {
+    if !LEGACY_CONTENT_FIXTURES || core.paths.custom_base.is_none() {
+        return Ok(Vec::new());
+    }
+
     let mut filtered_paths: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     for p in paths {
         let p_str = p.to_string_lossy();
-        if core.fs_engine.is_forbidden(p) || is_sensitive_credential_path(&p_str) {
+        if !fixture_path_allowed(core, p) || is_sensitive_credential_path(&p_str) {
             continue;
         }
         if !is_supported_document_path(p) {
@@ -292,6 +337,10 @@ pub async fn sync_document_outlines_offloaded(
     db: &MemoryHubDb,
     extra_paths: &[PathBuf],
 ) -> anyhow::Result<usize> {
+    if !LEGACY_CONTENT_FIXTURES || core.paths.custom_base.is_none() {
+        return Ok(0);
+    }
+
     let existing_meta = load_indexed_mtime_size_map(db);
     let candidates = collect_candidate_documents(core, db, extra_paths);
 
@@ -324,6 +373,10 @@ pub fn get_document_outline_by_path(
     db: &MemoryHubDb,
     path: &str,
 ) -> anyhow::Result<Option<DocumentOutlineRecord>> {
+    if !LEGACY_CONTENT_FIXTURES {
+        return Ok(None);
+    }
+
     let conn = db.conn.lock().unwrap();
     let rec = conn
         .query_row(
@@ -342,6 +395,10 @@ pub fn list_document_outlines_preview(
     db: &MemoryHubDb,
     limit: usize,
 ) -> anyhow::Result<Vec<DocumentOutlinePreview>> {
+    if !LEGACY_CONTENT_FIXTURES {
+        return Ok(Vec::new());
+    }
+
     let cap = limit.clamp(1, 50) as i64;
     let conn = db.conn.lock().unwrap();
     let mut stmt = conn.prepare(
@@ -470,41 +527,12 @@ fn collect_candidate_documents(
     let mut seen_roots: HashSet<PathBuf> = HashSet::new();
 
     let mut push_root = |p: PathBuf| {
-        if p.exists()
-            && p.is_dir()
-            && !core.fs_engine.is_forbidden(&p)
-            && seen_roots.insert(p.clone())
-        {
+        if fixture_path_allowed(core, &p) && p.is_dir() && seen_roots.insert(p.clone()) {
             roots.push(p);
         }
     };
-
     for auth in core.fs_engine.authorized_roots() {
         push_root(auth.clone());
-    }
-
-    if is_hermetic_test_core(core) {
-        if let Some(base) = core.paths.data_dir.parent() {
-            for sub in [
-                "桌面",
-                "文档",
-                "下载",
-                "Desktop",
-                "Documents",
-                "Downloads",
-                "docs",
-            ] {
-                push_root(base.join(sub));
-            }
-        }
-    } else if let Ok(home) = std::env::var("HOME") {
-        let home_path = PathBuf::from(&home);
-        for xdg_dir in discover_xdg_document_dirs(&home_path) {
-            push_root(xdg_dir);
-        }
-        for sub in ["桌面", "文档", "下载", "Desktop", "Documents", "Downloads"] {
-            push_root(home_path.join(sub));
-        }
     }
 
     let mut seen_files: HashSet<PathBuf> = HashSet::new();
@@ -515,7 +543,7 @@ fn collect_candidate_documents(
             return;
         }
         let p_str = p.to_string_lossy();
-        if core.fs_engine.is_forbidden(&p) || is_sensitive_credential_path(&p_str) {
+        if !fixture_path_allowed(core, &p) || is_sensitive_credential_path(&p_str) {
             return;
         }
         if !seen_files.insert(p.clone()) {
@@ -658,6 +686,10 @@ pub fn extract_document_outline(
     size_bytes: u64,
     indexed_epoch: i64,
 ) -> Option<DocumentOutlineRecord> {
+    if !LEGACY_CONTENT_FIXTURES {
+        return None;
+    }
+
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -1935,6 +1967,10 @@ pub fn search_document_outlines(
     section_hint: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<Vec<DocumentOutlineHit>> {
+    if !LEGACY_CONTENT_FIXTURES {
+        return Ok(Vec::new());
+    }
+
     let cap = limit.clamp(1, 25);
     let records = {
         let conn = db.conn.lock().unwrap();
