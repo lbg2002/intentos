@@ -91,15 +91,17 @@ fn permits(payload: &Value) -> bool {
         },
         _ => return false,
     };
-    PrivacySessionPolicy::resolve(
-        explicit,
-        payload
-            .get("incognito")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        payload.get("session_id").and_then(Value::as_str),
-    )
-    .allows_memory_write()
+    let incognito = match payload.get("incognito") {
+        None => false,
+        Some(Value::Bool(v)) => *v,
+        _ => return false,
+    };
+    let session = match payload.get("session_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) => Some(id.as_str()),
+        _ => return false,
+    };
+    PrivacySessionPolicy::resolve(explicit, incognito, session).allows_memory_write()
 }
 pub fn handle(core: &IntentOsCore, action: &str, payload: &Value) -> Result<Value> {
     ensure!(

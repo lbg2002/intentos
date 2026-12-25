@@ -68,7 +68,8 @@ def test(app,win,stack):
  assert page['total']==1000 and page['offset']==980 and len(page['reminders'])==20
  assert [r['title'] for r in page['reminders']]==[f'SYNTH_PAGED_{i:04}' for i in range(980,1000)]
  for bad in [{'limit':0},{'limit':101},{'offset':1001},{'offset':-1},{'limit':'20'},
-             {'limit':20,'incognito':True},{'limit':20,'privacy_policy':'ephemeral_read_only'}]:
+             {'limit':20,'incognito':True},{'limit':20,'incognito':'unknown'},{'limit':20,'session_id':7},
+             {'limit':20,'privacy_policy':'ephemeral_read_only'}]:
   assert not call(bad)['ok'],bad
  button(card,'刷新提醒').emit('clicked')
  labels=lambda:{w.get_label() for w in children(card) if isinstance(w,Gtk.Label)}
