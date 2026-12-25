@@ -96,7 +96,7 @@ def memory_save(ui, subject, value, previous=None, loaded_rows=()):
     if previous is not None and (current is None or current["id"] != previous["id"]
         or current["value"] != previous["value"] or current.get("updated_at") != previous.get("updated_at")):
         raise ViewError("记忆已更新，请重新读取后编辑。")
-    expected={k:previous.get(k) for k in ("id","updated_at","value")} if previous is not None else None
+    expected={"kind":"existing",**{k:previous.get(k) for k in ("id","updated_at","value")}} if previous is not None else {"kind":"absent"}
     ack = result(ui("upsert_memory_checked", {"subject": subject, "value": value,"expected_memory":expected}, timeout=6))
     rows = memory_rows(ui)
     if not isinstance(ack, dict) or not any(x["id"] == ack.get("id") and x["subject"] == subject
@@ -109,7 +109,7 @@ def memory_forget(ui, previous):
     current = next((x for x in memory_rows(ui) if x["id"] == previous["id"]), None)
     if current is None or current["value"] != previous["value"] or current.get("updated_at") != previous.get("updated_at"):
         raise ViewError("记忆已经变化，请重新读取。")
-    expected={k:previous.get(k) for k in ("id","updated_at","value")}
+    expected={"kind":"existing",**{k:previous.get(k) for k in ("id","updated_at","value")}}
     ack = result(ui("delete_memory_checked", {"id": previous["id"],"expected_memory":expected}, timeout=5))
     rows = memory_rows(ui)
     if not isinstance(ack, dict) or ack.get("deleted") is not True or any(x["id"] == previous["id"] for x in rows):

@@ -50,7 +50,7 @@ def ui(method,payload=None,**kw):
         marker[0]+=1
         current=next((x for x in mem if x["subject"]==payload["subject"]),None)
         expected=payload["expected_memory"]
-        assert expected==({k:current[k] for k in ("id","updated_at","value")} if current else None)
+        assert expected==({"kind":"existing",**{k:current[k] for k in ("id","updated_at","value")}} if current else {"kind":"absent"})
         if not current:
             current={"id":"fixture-"+str(marker[0]),"subject":payload["subject"],"source":"用户明确填写"};mem.append(current)
         current.update(value=payload["value"],updated_at=str(marker[0]))
@@ -58,7 +58,7 @@ def ui(method,payload=None,**kw):
     if method=="delete_memory_checked":
         hit=next((x for x in mem if x["id"]==payload["id"]),None)
         if hit:
-            assert payload["expected_memory"]=={k:hit[k] for k in ("id","updated_at","value")}
+            assert payload["expected_memory"]=={"kind":"existing",**{k:hit[k] for k in ("id","updated_at","value")}}
             mem.remove(hit)
         return ok({"id":payload["id"],"deleted":bool(hit)})
     return {"ok":False}
