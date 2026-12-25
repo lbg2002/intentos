@@ -22,9 +22,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
-mod scan_guard;
+pub(crate) mod scan_guard;
 use scan_guard::MountGuard;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppRecord {
@@ -298,6 +298,7 @@ pub struct ResourceEngine {
     app_config: AppConfig,
     // 0: cached/deferred, 1: scoped and bounded, 2: incomplete.
     file_index_state: AtomicU8,
+    app_catalog_ready: AtomicBool,
 }
 
 impl ResourceEngine {
@@ -311,7 +312,12 @@ impl ResourceEngine {
             fs_engine,
             app_config,
             file_index_state: AtomicU8::new(0),
+            app_catalog_ready: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn app_catalog_ready(&self) -> bool {
+        self.app_catalog_ready.load(Ordering::Acquire)
     }
 
     pub fn file_index_state(&self) -> &'static str {
@@ -745,6 +751,7 @@ impl ResourceEngine {
             )?;
         }
         tx.commit()?;
+        self.app_catalog_ready.store(true, Ordering::Release);
         Ok(discovered.len())
     }
 

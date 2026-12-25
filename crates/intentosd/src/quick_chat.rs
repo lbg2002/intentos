@@ -55,8 +55,9 @@ impl FileIdentity {
         {
             return None;
         }
-        let canonical = path.canonicalize().ok()?;
-        let m = std::fs::metadata(canonical).ok()?;
+        // Same guarded local metadata as the installed-app index: no FUSE,
+        // no symlink ancestors, no stale canonicalize on a moved desktop entry.
+        let m = crate::resource::scan_guard::MountGuard::current().metadata(path)?;
         (m.is_file() && m.len() <= 1024 * 1024).then(|| Self {
             path: path.into(),
             dev: m.dev(),
@@ -281,10 +282,15 @@ pub(crate) async fn private_request(core: &Arc<IntentOsCore>, raw: &str) -> Opti
     let result = match env.request {
         Request::Catalog(_) => {
             let core = core.clone();
-            tokio::task::spawn_blocking(move || core.quick_chat.snapshot(&core.index_db))
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|v| v)
+            tokio::task::spawn_blocking(move || {
+                if !core.resources.app_catalog_ready() {
+                    bail!("应用目录正在准备，请稍后重新选择");
+                }
+                core.quick_chat.snapshot(&core.index_db)
+            })
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|v| v)
         }
         Request::Status(p) => Ok(core.quick_chat.status(&p)),
         Request::Launch(p) => launch(core, p).await,

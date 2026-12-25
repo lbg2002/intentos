@@ -17,7 +17,7 @@ struct Mount {
     local: bool,
 }
 #[derive(Debug)]
-pub(super) struct MountGuard {
+pub(crate) struct MountGuard {
     mounts: Vec<Mount>,
 }
 
@@ -43,7 +43,7 @@ fn decode(s: &str) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(&out)))
 }
 impl MountGuard {
-    pub(super) fn current() -> Self {
+    pub(crate) fn current() -> Self {
         let Ok(text) = fs::read_to_string("/proc/self/mountinfo") else {
             return Self { mounts: vec![] };
         };
@@ -134,7 +134,7 @@ impl MountGuard {
         )
         .ok()
     }
-    pub(super) fn metadata(&self, p: &Path) -> Option<fs::Metadata> {
+    pub(crate) fn metadata(&self, p: &Path) -> Option<fs::Metadata> {
         let fd = self.open(p, OFlags::PATH)?;
         fs::File::from(fd).metadata().ok()
     }
