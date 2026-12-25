@@ -567,6 +567,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_personalization_persists_locally_and_never_overrides_policy() {
+        use crate::security_guard::PrivacySessionPolicy;
+        use std::os::unix::fs::MetadataExt;
+        let (_tmp, core) = setup_test_core();
+        let initial = handle_module_rpc(&core, "get_domain", json!({"domain_key":"memory_config"}))
+            .await
+            .unwrap();
+        assert_eq!(initial["data"]["assistant_prompt"], "");
+        assert!(initial["data"]["quick_prompts"].is_null());
+        let mut stale_domain = store::load_domains_config(&core).unwrap();
+        let marker = "SYNTHETIC_STYLE_QC_TEST";
+        let change = json!({
+            "domain_key":"memory_config",
+            "data":{"assistant_prompt":marker, "quick_prompts":[{"id":"draft1","label":"摘要","slash":"/summary","prompt":"SYNTHETIC_DRAFT_TEST"}]},
+            "expected_memory_config":{"assistant_prompt":"","quick_prompts":null}
+        });
+        let r = handle_module_rpc(&core, "update_domain", change.clone())
+            .await
+            .unwrap();
+        assert_eq!(r["data"]["assistant_prompt"], marker);
+        assert_eq!(
+            store::read_memory_config(&core).unwrap().assistant_prompt,
+            marker
+        );
+        assert_eq!(
+            std::fs::metadata(store::domains_json_path(&core.paths))
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(
+            handle_module_rpc(&core, "update_domain", change)
+                .await
+                .is_err()
+        );
+        // An independently loaded provider/settings snapshot cannot restore old memory policy.
+        stale_domain.interaction_config.theme = "dark".into();
+        store::save_domains_config(&core, &mut stale_domain).unwrap();
+        assert_eq!(
+            store::read_memory_config(&core).unwrap().assistant_prompt,
+            marker
+        );
+        for (privacy, expected) in [
+            (PrivacySessionPolicy::Standard, true),
+            (PrivacySessionPolicy::EphemeralReadOnly, false),
+            (PrivacySessionPolicy::StrictIsolated, false),
+        ] {
+            let (blocks, _, _) =
+                crate::backend_bridge::broker_bridge::prepare_turn_context_blocks_with_policy(
+                    &core,
+                    &[],
+                    privacy,
+                );
+            assert_eq!(blocks.iter().any(|b| b.content.contains(marker)), expected);
+            assert!(
+                !blocks
+                    .iter()
+                    .any(|b| b.content.contains("SYNTHETIC_DRAFT_TEST"))
+            );
+        }
+        let exported = handle_module_rpc(&core, "export_config_bundle", json!({}))
+            .await
+            .unwrap();
+        assert!(!exported.to_string().contains(marker));
+        assert!(!exported.to_string().contains("SYNTHETIC_DRAFT_TEST"));
+        handle_module_rpc(&core, "import_config_bundle", json!({"bundle":exported}))
+            .await
+            .unwrap();
+        assert_eq!(
+            store::read_memory_config(&core).unwrap().assistant_prompt,
+            marker
+        );
+        // Restore default guidance only, without destroying local remembered facts.
+        handle_module_rpc(&core,"update_domain",json!({
+            "domain_key":"memory_config","data":{"assistant_prompt":""},"expected_memory_config":{"assistant_prompt":marker}
+        })).await.unwrap();
+        assert_eq!(
+            store::read_memory_config(&core).unwrap().assistant_prompt,
+            ""
+        );
+    }
+
+    #[tokio::test]
     async fn test_provider_crud_five_model_roles_and_zero_secret_leakage() {
         let (_tmp, core) = setup_test_core();
         let secret_key = "sk-super-secret-never-write-to-toml-998877";
