@@ -140,8 +140,9 @@ try:
                     # receive a bounded request-not-verifiable outcome.
                     if not surface.flight and not surface.verification and any(x in notice for x in ("无法","未能","不能","未知","失败","未获准","不可用","未确认")):
                         out["launch"]={"notice":notice,"marker_count":count,"elapsed_ms":(time.monotonic()-launch_started)*1000,
-                                       "flight":False,"verification":False}
+                                       "flight":False,"verification":False,"inline_notice_visible":surface.notice.get_visible()}
                         assert count==1, "one actually mapped synthetic Wayland application expected"
+                        assert not surface.notice.get_visible(),"persistent inline verification strip remained despite terminal notification"
                         assert "已核验" not in notice and "已确认" not in notice
                         time.sleep(.12)
                         return finish(None)
