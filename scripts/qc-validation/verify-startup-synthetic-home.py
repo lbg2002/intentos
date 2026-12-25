@@ -2,7 +2,7 @@ import json, os, signal, socket, subprocess, sys,time
 from pathlib import Path
 if os.environ.get("HOME")!="/qa-home" or os.environ.get("XDG_RUNTIME_DIR")!="/qa-home/run" or not Path("/qa-fixture/mock.so").is_file():
     raise SystemExit("private fixture only")
-Path("/qa-home/slow-drive").mkdir()
+if os.environ.get("QC_SKIP_SLOW")!="1":Path("/qa-home/slow-drive").mkdir()
 app=Path("/qa-home/.local/share/applications")
 app.mkdir(parents=True)
 (app/"org.intentos.FixtureQa.desktop").write_text("[Desktop Entry]\nType=Application\nName=QC Fixture App\nExec=/usr/bin/true\n")
@@ -14,7 +14,10 @@ sock=Path("/qa-home/run/intentos/ui.sock")
 def call(method):
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(.15)
-        s.connect(str(sock));s.sendall((json.dumps({"id":"qa","method":method})+"\n").encode())
+        s.connect(str(sock))
+        req={"id":"qa","method":method}
+        if method=="quick_chat_catalog":req["params"]={}
+        s.sendall((json.dumps(req)+"\n").encode())
         return json.loads(s.makefile("rb").readline())
 out={"ready_ms":None,"mock_hit":False,"catalog_fixture_visible":False}
 try:
