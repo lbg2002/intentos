@@ -67,10 +67,10 @@ SECURITY_MODE_OPTIONS: list[tuple[str, str, str]] = [
 ]
 
 STARTER_PROMPTS: list[tuple[str, str]] = [
-    ("📂 最近与长期常用文件", "我之前说的文件和长期高频使用的文件有哪些？"),
-    ("🧩 本机已装与常用软件", "我电脑上装了哪些软件？最常用的软件是什么？"),
-    ("🎵 控制当前音乐播放", "用软件转译层查看或暂停当前正在播放的音乐"),
-    ("🌙 调暗屏幕并开启护眼", "屏幕太亮了，帮我把亮度调低一点并开启护眼模式"),
+    ("最近与常用文件", "我之前说的文件和长期高频使用的文件有哪些？"),
+    ("已装软件与常用项", "我电脑上装了哪些软件？最常用的软件是什么？"),
+    ("控制当前音乐播放", "用软件转译层查看或暂停当前正在播放的音乐"),
+    ("调暗屏幕与护眼", "屏幕太亮了，帮我把亮度调低一点并开启护眼模式"),
 ]
 
 TRACE_COLOR_MAP: dict[str, str] = {
@@ -624,13 +624,12 @@ def normalize_trace_dots(turn_res: dict[str, Any]) -> list[dict[str, Any]]:
 def inline_markdown_to_pango(text: str, light_theme: bool = False) -> str:
     """Convert inline Markdown (`code`, **bold**, *italic*) safely to Pango markup."""
     placeholders: list[str] = []
-    code_bg = "#f1f5f9" if light_theme else "#1e293b"
-    code_fg = "#c2410c" if light_theme else "#93c5fd"
+    code_fg = "#0058b3" if light_theme else "#8ec0ff"
 
     def _stash_code(match: re.Match[str]) -> str:
         code_txt = html.escape(match.group(1))
         idx = len(placeholders)
-        placeholders.append(f'<tt><span background="{code_bg}" foreground="{code_fg}"> {code_txt} </span></tt>')
+        placeholders.append(f'<tt><span foreground="{code_fg}" font_weight="semibold">{code_txt}</span></tt>')
         return f"\x00CODE{idx}\x00"
 
     step = re.sub(r"`([^`\n]+)`", _stash_code, text)
@@ -1020,6 +1019,12 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     self.win.add_css_class("intentos-light-theme")
                 else:
                     self.win.remove_css_class("intentos-light-theme")
+            for md_box, md_src in list(getattr(self, "_rendered_md_boxes", [])):
+                try:
+                    if md_box.get_parent() is not None:
+                        self._render_markdown_into_box(md_box, md_src)
+                except Exception:
+                    pass
 
         def build_ui_onto_window(self, win: Gtk.Window, start_workers: bool = True) -> None:
             win.set_title("✦ IntentOS · 随问")
@@ -1033,26 +1038,30 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             card.add_css_class("intentos-floating-card")
-            card.set_margin_top(6)
-            card.set_margin_bottom(6)
-            card.set_margin_start(6)
-            card.set_margin_end(6)
+            card.set_margin_top(10)
+            card.set_margin_bottom(16)
+            card.set_margin_start(14)
+            card.set_margin_end(14)
             win.set_child(card)
 
             # 1. Draggable Top Bar (`Gtk.WindowHandle`)
             drag_handle = Gtk.WindowHandle()
-            top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
             top_bar.add_css_class("intentos-top-bar")
             # Keep all legacy actions reachable on a 480px classic window.
             overflow_btn = Gtk.MenuButton(icon_name="view-more-symbolic")
+            overflow_btn.add_css_class("intentos-icon-btn")
             overflow_btn.set_tooltip_text("更多经典工具")
             overflow_pop = Gtk.Popover()
-            overflow = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            overflow_pop.add_css_class("qc-popover")
+            overflow_pop.set_has_arrow(False)
+            overflow = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            overflow.set_size_request(168, -1)
             overflow_pop.set_child(overflow)
             overflow_btn.set_popover(overflow_pop)
 
             brand_ring = Gtk.Image.new_from_file(str(Path(__file__).with_name("quick-chat-ring.svg")))
-            brand_ring.set_pixel_size(18)
+            brand_ring.set_pixel_size(20)
             top_bar.append(brand_ring)
             brand_lbl = Gtk.Label(label="随问", xalign=0.0)
             brand_lbl.add_css_class("intentos-brand-mark")
@@ -1073,60 +1082,67 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             spacer.set_hexpand(True)
             top_bar.append(spacer)
 
-            self.shield_btn = Gtk.ToggleButton(label="🛡 平衡")
+            self.shield_btn = Gtk.ToggleButton()
+            self._shield_lbl = Gtk.Label(label="平衡")
+            sh_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            sh_ico = Gtk.Image.new_from_icon_name("security-high-symbolic")
+            sh_ico.set_pixel_size(14)
+            sh_box.append(sh_ico)
+            sh_box.append(self._shield_lbl)
+            self.shield_btn.set_child(sh_box)
             self.shield_btn.add_css_class("intentos-shield-btn")
             self.shield_btn.set_tooltip_text("安全防护模式：平衡受控防护 (点击切换 严格 / 平衡 / 开发者 及查看会话授权)")
             self.shield_btn.connect("toggled", self.on_shield_toggled)
             top_bar.append(self.shield_btn)
 
-            clip_btn = Gtk.Button(label="📋")
-            clip_btn.add_css_class("intentos-icon-btn")
-            clip_btn.set_tooltip_text("剪贴板/选区随问 (附加当前复制或选中的文本)")
-            clip_btn.connect("clicked", lambda _b: self._capture_clipboard_context())
-            clip_btn.set_label("附加剪贴板")
-            overflow.append(clip_btn)
+            def _ov_btn(label: str, cb: Any) -> Gtk.Button:
+                b = Gtk.Button(label=label)
+                b.add_css_class("qc-menu-item")
+                b.set_halign(Gtk.Align.FILL)
+                b.connect("clicked", lambda _b: (overflow_pop.popdown(), cb(_b)))
+                overflow.append(b)
+                return b
 
-            self.mem_btn = Gtk.ToggleButton(label="🧠")
+            def _ov_toggle(label: str, cb: Any) -> Gtk.ToggleButton:
+                b = Gtk.ToggleButton(label=label)
+                b.add_css_class("qc-menu-item")
+                b.set_halign(Gtk.Align.FILL)
+                b.connect("toggled", cb)
+                overflow.append(b)
+                return b
+
+            _ov_btn("最近会话 (Ctrl+H)", lambda _b: self._open_recent_sessions_popover(overflow_btn))
+            clip_btn = _ov_btn("附加剪贴板", lambda _b: self._capture_clipboard_context())
+            clip_btn.set_tooltip_text("剪贴板/选区随问 (附加当前复制或选中的文本)")
+
+            self.mem_btn = Gtk.ToggleButton()
+            mem_ico = Gtk.Image.new_from_icon_name("folder-saved-search-symbolic")
+            mem_ico.set_pixel_size(15)
+            self.mem_btn.set_child(mem_ico)
             self.mem_btn.add_css_class("intentos-icon-btn")
-            self.mem_btn.set_tooltip_text("个人记忆与软件转译层快照 (之前提到的文件 / 长期高频文件 / 常用软件)")
+            self.mem_btn.set_tooltip_text("个人记忆与软件转译层快照")
             self.mem_btn.connect("toggled", self.on_memory_toggled)
             top_bar.append(self.mem_btn)
 
-            self.incog_btn = Gtk.ToggleButton(label="🔒")
-            self.incog_btn.add_css_class("intentos-icon-btn")
+            self.incog_btn = _ov_toggle("无痕会话", self.on_incog_toggled)
             self.incog_btn.set_tooltip_text("隐私会话开关 (开启后不记录会话与文件记忆)")
-            self.incog_btn.connect("toggled", self.on_incog_toggled)
-            self.incog_btn.set_label("无痕会话")
-            overflow.append(self.incog_btn)
 
-            new_btn = Gtk.Button(label="+")
+            new_btn = Gtk.Button(icon_name="list-add-symbolic")
             new_btn.add_css_class("intentos-icon-btn")
             new_btn.set_tooltip_text("新建对话 (Ctrl+N)")
             new_btn.connect("clicked", lambda _b: self.start_new_session())
             top_bar.append(new_btn)
 
-            self.pin_btn = Gtk.ToggleButton(label="📌")
-            self.pin_btn.add_css_class("intentos-icon-btn")
+            self.pin_btn = _ov_toggle("窗口置顶", self.on_pin_toggled)
             self.pin_btn.set_tooltip_text("置顶悬浮窗 (Always on Top)")
-            self.pin_btn.connect("toggled", self.on_pin_toggled)
-            self.pin_btn.set_label("窗口置顶")
-            overflow.append(self.pin_btn)
 
-            theme_btn = Gtk.Button(label="◑")
-            theme_btn.add_css_class("intentos-icon-btn")
-            theme_btn.set_tooltip_text("切换深色/浅色高对比主题 (同步 GTK 主题偏好)")
-            theme_btn.connect("clicked", self.on_theme_clicked)
-            theme_btn.set_label("切换主题")
-            overflow.append(theme_btn)
+            theme_btn = _ov_btn("切换主题", self.on_theme_clicked)
+            theme_btn.set_tooltip_text("切换深色/浅色主题")
 
-            cfg_btn = Gtk.Button(label="⚙")
-            cfg_btn.add_css_class("intentos-icon-btn")
-            cfg_btn.set_tooltip_text("打开 IntentOS 11 页设置中心")
-            cfg_btn.connect("clicked", lambda _b: launch_settings_window())
-            cfg_btn.set_label("设置")
-            overflow.append(cfg_btn)
+            cfg_btn = _ov_btn("打开设置", lambda _b: launch_settings_window())
+            cfg_btn.set_tooltip_text("打开 IntentOS 设置中心")
 
-            close_btn = Gtk.Button(label="✕")
+            close_btn = Gtk.Button(icon_name="window-close-symbolic")
             close_btn.add_css_class("intentos-icon-btn")
             close_btn.set_tooltip_text("收起悬浮窗 (Esc)")
             close_btn.connect("clicked", lambda _b: win.close())
@@ -1242,6 +1258,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.input_view.add_css_class("intentos-chat-textview")
             self.input_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             self.input_view.set_accepts_tab(False)
+            self.input_view.set_top_margin(5)
+            self.input_view.set_bottom_margin(5)
+            self.input_view.set_left_margin(2)
+            self.input_view.set_right_margin(2)
             def preedit(_view, text):
                 self.composing = bool(text)
                 panel = getattr(self, "quick_surface", None)
@@ -1254,8 +1274,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
             in_scroll = Gtk.ScrolledWindow()
             in_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            in_scroll.set_max_content_height(110)
+            in_scroll.set_max_content_height(112)
             in_scroll.set_propagate_natural_height(True)
+            in_scroll.set_valign(Gtk.Align.CENTER)
             in_scroll.set_child(self.input_view)
             input_overlay.set_child(in_scroll)
 
@@ -1264,22 +1285,25 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 xalign=0.0,
                 yalign=0.5,
             )
+            self.placeholder_lbl.set_margin_start(3)
             self.placeholder_lbl.add_css_class("intentos-placeholder-lbl")
             self.placeholder_lbl.set_can_target(False)
             input_overlay.add_overlay(self.placeholder_lbl)
             input_shell.append(input_overlay)
 
-            self.mic_btn = Gtk.Button(label="🎙")
+            self.mic_btn = Gtk.Button(icon_name="audio-input-microphone-symbolic")
             self.mic_btn.add_css_class("intentos-mic-btn")
-            self.mic_btn.set_valign(Gtk.Align.END)
+            self.mic_btn.set_valign(Gtk.Align.CENTER)
             self.mic_btn.set_tooltip_text("本地离线语音识别输入 (点击开始说话，再次点击完成识别)")
+            self.mic_btn.update_property([Gtk.AccessibleProperty.LABEL], ["语音输入"])
             self.mic_btn.connect("clicked", self.on_mic_clicked)
             input_shell.append(self.mic_btn)
 
-            self.send_btn = Gtk.Button(label="➤")
+            self.send_btn = Gtk.Button(icon_name="go-up-symbolic")
             self.send_btn.add_css_class("intentos-send-btn")
             self.send_btn.set_valign(Gtk.Align.END)
             self.send_btn.set_tooltip_text("发送 (Enter)")
+            self.send_btn.update_property([Gtk.AccessibleProperty.LABEL], ["发送"])
             self.send_btn.connect("clicked", self._submit_input)
             input_shell.append(self.send_btn)
 
@@ -1552,6 +1576,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             else:
                 pill_txt = f"{b_disp} · {ef_disp} ▾"
             self.model_pill_btn.set_label(pill_txt)
+            qs = getattr(self, "quick_surface", None)
+            if qs is not None and hasattr(qs, "set_compact_model_label"):
+                qs.set_compact_model_label(pill_txt)
 
         def _on_select_backend(self, _btn: Any, bid: str) -> None:
             if self.turn_busy or (bid == "dsh" and not self.catalog.get("backends", {}).get(bid, {}).get("available", False)):
@@ -1703,7 +1730,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             mode_short = {"strict": "严格", "balanced": "平衡", "developer": "开发者"}.get(
                 self.security_mode, "平衡"
             )
-            self.shield_btn.set_label(f"🛡 {mode_short}")
+            if hasattr(self, "_shield_lbl") and self._shield_lbl is not None:
+                self._shield_lbl.set_text(mode_short)
+            else:
+                self.shield_btn.set_label(mode_short)
             self.shield_btn.remove_css_class("intentos-shield-strict")
             self.shield_btn.remove_css_class("intentos-shield-dev")
             if self.security_mode == "strict":
@@ -2499,9 +2529,12 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 return
             self.active_turn_token += 1
             self._set_busy_state(False)
+            self._set_status_dot("idle")
             self.session_id = f"ses_{int(time.time() * 1000)}"
             self.message_count = 0
             self.history_cursor = -1
+            if hasattr(self, "_rendered_md_boxes"):
+                self._rendered_md_boxes.clear()
             if not self.incognito:
                 threading.Thread(
                     target=self._create_remote_session, args=(self.session_id,),
@@ -2510,6 +2543,158 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self._clear_box(self.chat_stream)
             self._render_welcome_state()
             self.input_view.grab_focus()
+
+        def _open_recent_sessions_popover(self, anchor: Gtk.Widget) -> None:
+            """On-demand recent sessions switcher; never polls and skips qcimport-* archives."""
+            old_pop = getattr(self, "_recent_sessions_pop", None)
+            if old_pop is not None:
+                try:
+                    old_pop.popdown()
+                    old_pop.unparent()
+                except Exception:
+                    pass
+            pop = Gtk.Popover()
+            pop.add_css_class("qc-popover")
+            pop.set_has_arrow(False)
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            body.set_size_request(264, -1)
+            heading = Gtk.Label(label="最近会话", xalign=0)
+            heading.add_css_class("qc-menu-heading")
+            body.append(heading)
+            status_lbl = Gtk.Label(
+                label="无痕会话下不读取历史" if self.incognito else "正在读取…",
+                xalign=0,
+            )
+            status_lbl.add_css_class("intentos-bubble-meta")
+            status_lbl.set_margin_start(10)
+            status_lbl.set_margin_bottom(6)
+            body.append(status_lbl)
+            pop.set_child(body)
+            pop.set_parent(anchor)
+            self._recent_sessions_pop = pop
+            pop.connect("closed", lambda _p: _p.unparent() if _p.get_parent() is not None else None)
+            pop.popup()
+            if self.incognito:
+                return
+            if self.turn_busy:
+                status_lbl.set_text("当前回合进行中，请稍候切换")
+                return
+
+            def _load() -> None:
+                items: list[dict[str, Any]] = []
+                err = ""
+                try:
+                    res = call_module_rpc("memory_hub", "list_sessions", {"limit": 12}, timeout=3.0)
+                    if res.get("ok"):
+                        raw = (res.get("result") or {}).get("sessions") or []
+                        if isinstance(raw, list):
+                            items = [
+                                s for s in raw
+                                if isinstance(s, dict) and not str(s.get("session_id", "")).startswith("qcimport-")
+                            ][:10]
+                    else:
+                        err = "暂无法读取会话列表"
+                except Exception:
+                    err = "守护进程未连接"
+
+                def _render() -> bool:
+                    if not pop.get_visible():
+                        return False
+                    if err:
+                        status_lbl.set_text(err)
+                        return False
+                    if not items:
+                        status_lbl.set_text("暂无历史会话")
+                        return False
+                    body.remove(status_lbl)
+                    for sess in items:
+                        sid = str(sess.get("session_id") or "")
+                        if not sid:
+                            continue
+                        title = str(sess.get("title") or sid).strip() or "未命名会话"
+                        if len(title) > 22:
+                            title = title[:20] + "…"
+                        cnt = sess.get("message_count")
+                        btn = Gtk.Button()
+                        btn.add_css_class("qc-menu-item")
+                        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                        ico = Gtk.Image.new_from_icon_name(
+                            "object-select-symbolic" if sid == self.session_id else "user-bookmarks-symbolic"
+                        )
+                        ico.set_pixel_size(14)
+                        row.append(ico)
+                        t_lbl = Gtk.Label(label=title, xalign=0, hexpand=True)
+                        t_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                        row.append(t_lbl)
+                        if cnt is not None:
+                            c_lbl = Gtk.Label(label=str(cnt), xalign=1)
+                            c_lbl.add_css_class("qc-menu-shortcut")
+                            row.append(c_lbl)
+                        btn.set_child(row)
+                        btn.connect("clicked", lambda _b, s=sid: (pop.popdown(), self._restore_session_async(s)))
+                        body.append(btn)
+                    return False
+
+                GLib.idle_add(_render)
+
+            threading.Thread(target=_load, daemon=True).start()
+
+        def _restore_session_async(self, sid: str) -> None:
+            if self.turn_busy or self.incognito or not sid:
+                return
+            token = self.active_turn_token
+
+            def _worker() -> None:
+                msgs: list[dict[str, Any]] = []
+                ok = False
+                try:
+                    res = call_module_rpc(
+                        "memory_hub",
+                        "get_session",
+                        {"session_id": sid, "offset": 0, "limit": 24},
+                        timeout=4.0,
+                    )
+                    if res.get("ok") and isinstance(res.get("result"), dict):
+                        raw = res["result"].get("messages") or []
+                        if isinstance(raw, list):
+                            msgs = raw
+                            ok = True
+                except Exception:
+                    pass
+
+                def _apply() -> bool:
+                    if not ok or self.turn_busy or token != self.active_turn_token:
+                        return False
+                    self.session_id = sid
+                    self.message_count = 0
+                    self._clear_box(self.chat_stream)
+                    if not msgs:
+                        self._render_welcome_state()
+                    else:
+                        for m in msgs:
+                            if not isinstance(m, dict):
+                                continue
+                            role = str(m.get("role") or "")
+                            content = str(m.get("content") or "").strip()
+                            if not content:
+                                continue
+                            if role == "user":
+                                self._append_user_bubble(content, False)
+                            else:
+                                self._append_assistant_turn(
+                                    {"reply_markdown": content, "session_id": sid},
+                                    "",
+                                )
+                    qs = getattr(self, "quick_surface", None)
+                    if qs is not None:
+                        qs.collapsed_reply = False
+                        qs.sync_shape()
+                    self.input_view.grab_focus()
+                    return False
+
+                GLib.idle_add(_apply)
+
+            threading.Thread(target=_worker, daemon=True).start()
 
         def _create_remote_session(self, sid: str) -> None:
             try:
@@ -2540,7 +2725,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             def changed(a):
                 self._follow_chat = a.get_upper() - a.get_page_size() - a.get_value() <= 36
                 jump.set_visible(not self._follow_chat)
-            jump = Gtk.Button(label="回到最新")
+            jump = Gtk.Button(label="↓ 回到最新")
+            jump.add_css_class("qc-jump-latest")
             jump.set_halign(Gtk.Align.END)
             jump.set_visible(False)
             def resume(_):
@@ -2562,30 +2748,33 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             return False
 
         def _render_welcome_state(self) -> None:
-            self.welcome_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            self.welcome_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             self.welcome_box.set_valign(Gtk.Align.CENTER)
+            self.welcome_box.set_halign(Gtk.Align.CENTER)
             self.welcome_box.set_vexpand(True)
-            self.welcome_box.set_margin_top(36)
+            self.welcome_box.set_margin_top(28)
             self.welcome_box.set_margin_bottom(24)
 
-            t_lbl = Gtk.Label(label="想做什么？", xalign=0.5)
-            t_lbl.add_css_class("intentos-welcome-title")
+            ring = Gtk.Image.new_from_file(str(Path(__file__).with_name("quick-chat-ring.svg")))
+            ring.set_pixel_size(36)
+            ring.set_halign(Gtk.Align.CENTER)
+            self.welcome_box.append(ring)
+
             s_lbl = Gtk.Label(
-                label="直接提问，或从下方开始。",
+                label="随时提问，或输入 @ 引用文件与上下文",
                 xalign=0.5,
                 justify=Gtk.Justification.CENTER,
             )
             s_lbl.add_css_class("intentos-welcome-sub")
-            self.welcome_box.append(t_lbl)
             self.welcome_box.append(s_lbl)
 
-            starters = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            starters.set_margin_top(10)
-            for short_lbl, full_q in STARTER_PROMPTS:
+            starters = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True)
+            starters.set_margin_top(6)
+            for idx, (short_lbl, full_q) in enumerate(STARTER_PROMPTS):
                 b = Gtk.Button(label=short_lbl)
                 b.add_css_class("intentos-starter-pill")
                 b.connect("clicked", lambda _btn, q=full_q: self._send_prompt(q))
-                starters.append(b)
+                starters.attach(b, idx % 2, idx // 2, 1, 1)
             self.welcome_box.append(starters)
             self.chat_stream.append(self.welcome_box)
 
@@ -2629,31 +2818,46 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             dot.set_sensitive(False)
             bub.append(dot)
 
-            lbl = Gtk.Label(label="正在处理…  ·  Ctrl+. 停止", xalign=0.0)
+            lbl = Gtk.Label(label="正在思考…", xalign=0.0)
             lbl.set_wrap(True)
             lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
             lbl.set_hexpand(True)
-            lbl.add_css_class("intentos-trace-summary")
+            lbl.add_css_class("intentos-md-body")
             bub.append(lbl)
+            hint = Gtk.Label(label="Ctrl+. 停止", xalign=1.0)
+            hint.add_css_class("intentos-bubble-meta")
+            hint.set_valign(Gtk.Align.START)
+            bub.append(hint)
             row.append(bub)
             row._thinking_lbl = lbl  # type: ignore[attr-defined]
             self.chat_stream.append(row)
             GLib.idle_add(self._scroll_to_bottom)
             return row
 
+        def _flash_copy_feedback(self, btn: Gtk.Button, original_label: str) -> None:
+            btn.set_label("已复制")
+            def _restore() -> bool:
+                try:
+                    btn.set_label(original_label)
+                except Exception:
+                    pass
+                return False
+            GLib.timeout_add(1400, _restore)
+
         def _render_markdown_into_box(self, md_box: Gtk.Box, reply_md: str) -> None:
             self._clear_box(md_box)
             for seg_kind, arg1, arg2 in parse_markdown_segments(reply_md, light_theme=self.light_theme):
                 if seg_kind == "code":
-                    code_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                    code_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
                     code_card.add_css_class("intentos-code-card")
                     chdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    chdr.add_css_class("qc-code-header")
                     lang_lbl = Gtk.Label(label=arg1, xalign=0.0)
                     lang_lbl.add_css_class("intentos-bubble-meta")
                     lang_lbl.set_hexpand(True)
                     cp_btn = Gtk.Button(label="复制")
-                    cp_btn.add_css_class("intentos-seg-btn")
-                    cp_btn.connect("clicked", lambda _b, c=arg2: self._copy_text(c))
+                    cp_btn.add_css_class("intentos-footer-btn")
+                    cp_btn.connect("clicked", lambda b, c=arg2: (self._copy_text(c), self._flash_copy_feedback(b, "复制")))
                     chdr.append(lang_lbl)
                     chdr.append(cp_btn)
                     code_card.append(chdr)
@@ -2675,13 +2879,28 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                         lbl.set_markup(arg1)
                     except Exception:
                         lbl.set_text(arg2)
+                    line_height_fn = getattr(Pango, "attr_line_height_new", None)
+                    if callable(line_height_fn):
+                        try:
+                            attrs = lbl.get_attributes() or Pango.AttrList()
+                            attrs.insert(line_height_fn(1.52))
+                            lbl.set_attributes(attrs)
+                        except Exception:
+                            pass
                     md_box.append(lbl)
 
         def _append_assistant_turn(self, turn_data: dict[str, Any], orig_prompt: str) -> None:
             if self.layout == "capsule" and (turn_data.get("pending_approval") or len(str(turn_data.get("reply_markdown") or "")) > 160):
                 self.quick_surface.apply(self.quick_surface.full_mode, transient=True)
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-            role = "detail" if turn_data.get("pending_approval") or turn_data.get("trace_dots") else "answer"
+            if turn_data.get("pending_approval"):
+                role = "detail"
+            elif turn_data.get("ok") is False:
+                role = "error"
+            elif turn_data.get("trace_dots"):
+                role = "detail"
+            else:
+                role = "answer"
             row._qc_reading_size = (role, str(turn_data.get("reply_markdown") or "")[:1024])
             bub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             bub.add_css_class("intentos-bubble-assistant")
@@ -2833,7 +3052,26 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             reply_text_holder: dict[str, str] = {"text": reply_md}
             md_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             self._render_markdown_into_box(md_box, reply_md)
+            if not hasattr(self, "_rendered_md_boxes"):
+                self._rendered_md_boxes = []
+            self._rendered_md_boxes.append((md_box, reply_md))
+            if len(self._rendered_md_boxes) > 32:
+                self._rendered_md_boxes = self._rendered_md_boxes[-32:]
             bub.append(md_box)
+
+            if turn_data.get("ok") is False:
+                bub.add_css_class("qc-error-card")
+                err_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                if orig_prompt:
+                    e_retry = Gtk.Button(label="重试")
+                    e_retry.add_css_class("intentos-seg-btn")
+                    e_retry.connect("clicked", lambda _b, q=orig_prompt: self._send_prompt(q))
+                    err_actions.append(e_retry)
+                e_cfg = Gtk.Button(label="打开设置")
+                e_cfg.add_css_class("intentos-seg-btn")
+                e_cfg.connect("clicked", lambda _b: launch_settings_window("brain"))
+                err_actions.append(e_cfg)
+                bub.append(err_actions)
 
             # 3. AUTO-EXPANDED Sensitive Permission & Safe Execution Approval Container
             approvals_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -2865,18 +3103,20 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
             cp_all = Gtk.Button(label="复制")
             cp_all.add_css_class("intentos-footer-btn")
-            cp_all.connect("clicked", lambda _b: self._copy_text(reply_text_holder["text"]))
-            retry_btn = Gtk.Button(label="↻")
+            cp_all.connect("clicked", lambda b: (self._copy_text(reply_text_holder["text"]), self._flash_copy_feedback(b, "复制")))
+            retry_btn = Gtk.Button(label="重试")
             retry_btn.add_css_class("intentos-footer-btn")
             retry_btn.set_tooltip_text("重新生成此回复")
             retry_btn.connect("clicked", lambda _b, q=orig_prompt: self._send_prompt(q))
             meta_row.append(cp_all)
             meta_row.append(retry_btn)
             edit = Gtk.Button(label="编辑")
+            edit.add_css_class("intentos-footer-btn")
             edit.set_tooltip_text("将原问题放回空白输入框，不会发送")
             edit.connect("clicked", lambda _: self._set_input_text(orig_prompt)
                          if not self._get_input_text().strip() else None)
             more = Gtk.Button(label="继续")
+            more.add_css_class("intentos-footer-btn")
             more.set_tooltip_text("继续当前会话")
             more.connect("clicked", lambda _: self._send_prompt("请继续上一条回答。")
                          if not self._get_input_text().strip() else None)
@@ -2891,7 +3131,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 app_card.set_visible(True)  # ALWAYS auto-expanded immediately!
 
                 hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                a_title = Gtk.Label(label="🛡️ 敏感权限与安全执行审批", xalign=0.0)
+                a_ico = Gtk.Image.new_from_icon_name("security-high-symbolic")
+                a_ico.set_pixel_size(16)
+                hdr_row.append(a_ico)
+                a_title = Gtk.Label(label="敏感权限与安全执行审批", xalign=0.0)
                 a_title.add_css_class("intentos-approval-header")
                 a_title.set_hexpand(True)
                 hdr_row.append(a_title)
@@ -2925,13 +3168,13 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     a_desc.set_selectable(True)
                     app_card.append(a_desc)
 
-                btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                b_once = Gtk.Button(label="✓ 批准本次")
+                btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                b_once = Gtk.Button(label="批准本次")
                 b_once.add_css_class("intentos-btn-approve")
-                b_scope = Gtk.Button(label="⏱ 本会话放行此范围")
+                b_scope = Gtk.Button(label="本会话放行此范围")
                 b_scope.add_css_class("intentos-btn-scope")
                 b_scope.set_tooltip_text(f"本会话 60 分钟内自动放行 {scope_kind}: {scope_val}")
-                b_deny = Gtk.Button(label="✕ 拒绝")
+                b_deny = Gtk.Button(label="拒绝")
                 b_deny.add_css_class("intentos-btn-deny")
 
                 res_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -3058,16 +3301,16 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 app_card.add_css_class("intentos-inline-approval-resolved")
 
             if is_denied:
-                a_title.set_text("🛡️ 已拒绝执行该敏感操作")
+                a_title.set_text("已拒绝执行该敏感操作")
                 badge.set_text("已拒绝")
             elif not approved_ok:
-                a_title.set_text("🛡️ 审批执行未完成")
+                a_title.set_text("审批执行未完成")
                 badge.set_text("失败")
             elif mode == "session":
-                a_title.set_text("🛡️ 已放行本会话范围 · 已继续会话")
+                a_title.set_text("已放行本会话范围 · 已继续会话")
                 badge.set_text("本会话已放行")
             else:
-                a_title.set_text("🛡️ 敏感权限已批准 · 已继续会话")
+                a_title.set_text("敏感权限已批准 · 已继续会话")
                 badge.set_text("已批准并继续")
 
             cs_id: str | None = fallback_cs_id
@@ -3338,6 +3581,11 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             if ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
                 return False  # Editing undo belongs to the text buffer.
 
+            if ctrl and keyval in (Gdk.KEY_h, Gdk.KEY_H):
+                qs = getattr(self, "quick_surface", None)
+                anchor = (qs.history_btn if (qs and qs.reading_bar.get_visible()) else (qs.more if (qs and qs.compact) else self.model_pill_btn))
+                self._open_recent_sessions_popover(anchor)
+                return True
             if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
                 self.start_new_session()
                 return True
@@ -3382,6 +3630,11 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 self._hide_window()
                 return True
 
+            if ctrl and keyval in (Gdk.KEY_h, Gdk.KEY_H):
+                qs = getattr(self, "quick_surface", None)
+                anchor = (qs.history_btn if (qs and qs.reading_bar.get_visible()) else (qs.more if (qs and qs.compact) else self.model_pill_btn))
+                self._open_recent_sessions_popover(anchor)
+                return True
             if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
                 self.start_new_session()
                 return True
@@ -3406,16 +3659,18 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self._stopping_id = None
             self.send_btn.set_sensitive(True)
             if busy:
-                self.send_btn.set_label("■")
+                self.send_btn.set_icon_name("media-playback-stop-symbolic")
                 self.send_btn.remove_css_class("intentos-send-btn")
                 self.send_btn.add_css_class("intentos-stop-btn")
                 self.send_btn.set_tooltip_text("停止此回合 (Ctrl+.)")
+                self.send_btn.update_property([Gtk.AccessibleProperty.LABEL], ["停止"])
                 self._set_status_dot("busy")
             else:
-                self.send_btn.set_label("➤")
+                self.send_btn.set_icon_name("go-up-symbolic")
                 self.send_btn.remove_css_class("intentos-stop-btn")
                 self.send_btn.add_css_class("intentos-send-btn")
                 self.send_btn.set_tooltip_text("发送 (Enter)")
+                self.send_btn.update_property([Gtk.AccessibleProperty.LABEL], ["发送"])
                 self._set_status_dot("idle")
 
         def _abort_active_turn(self) -> None:
@@ -3639,7 +3894,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.voice_recording = False
             self.voice_transcribing = False
             self.mic_btn.remove_css_class("intentos-mic-recording")
-            self.mic_btn.set_label("🎙")
+            self.mic_btn.set_icon_name("audio-input-microphone-symbolic")
             self.mic_btn.set_sensitive(True)
             self.placeholder_lbl.set_text(self.default_placeholder_text)
 

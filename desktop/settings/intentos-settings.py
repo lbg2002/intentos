@@ -31,38 +31,21 @@ from pathlib import Path
 from typing import Any
 
 SETTINGS_CSS = """
-.qc-settings .intentos-page-title { color: #b7aaff; }
-.intentos-light-theme .qc-settings .intentos-page-title { color: #5343a5; }
-window.intentos-settings-win .qc-settings button.qc-layout-card {
-  background-color: #202a3d; border: 1px solid #43516a; border-radius: 12px;
-  padding: 8px 10px; color: #f1f5f9; font-weight: 600;
-}
-window.intentos-settings-win .qc-settings button.qc-layout-card:checked {
-  background-color: #342b62; border-color: #b0a1ff; color: #ffffff;
-}
-window.intentos-settings-win .qc-settings button.qc-layout-card:focus-visible {
-  outline: 2px solid #c6baff; outline-offset: 2px;
-}
-window.intentos-settings-win.intentos-light-theme .qc-settings button.qc-layout-card {
-  background-color: #f0f1f9; border-color: #adb2c4; color: #17203b;
-}
-window.intentos-settings-win.intentos-light-theme .qc-settings button.qc-layout-card:checked {
-  background-color: #e5defd; border-color: #6150a6; color: #221b50;
-}
+/* IntentOS 设置中心 — Apple System Settings × Liquid Glass Studio Design System */
 
 window.intentos-settings-win {
-  background-color: #141824;
+  background-color: #141720;
   background-image: none;
-  color: #f1f5f9;
+  color: #f3f6fc;
 }
 
 window.intentos-settings-win.intentos-light-theme {
-  background-color: #f8fafc;
+  background-color: #f3f5f9;
   background-image: none;
-  color: #0f172a;
+  color: #141923;
 }
 
-/* Strip GTK4 Adwaita dark charcoal background-image gradients across custom settings controls */
+/* Strip GTK4 Adwaita default gradients across custom controls */
 window.intentos-settings-win button,
 window.intentos-settings-win button:hover,
 window.intentos-settings-win button:active,
@@ -79,143 +62,422 @@ window.intentos-settings-win dropdown > button {
   -gtk-icon-shadow: none;
 }
 
-window.intentos-settings-win button,
+/* Unified Buttons (exclude native window titlebar controls) */
+window.intentos-settings-win button:not(.titlebutton),
 window.intentos-settings-win dropdown > button {
   background-color: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(148, 163, 184, 0.26);
-  color: #f1f5f9;
-  border-radius: 8px;
-  padding: 5px 11px;
-  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  color: #f1f5fc;
+  border-radius: 9px;
+  padding: 5px 12px;
+  font-weight: 500;
+  transition: background-color 110ms ease, border-color 110ms ease;
 }
 
-window.intentos-settings-win button:hover,
+window.intentos-settings-win button:not(.titlebutton):hover,
 window.intentos-settings-win dropdown > button:hover {
-  background-color: rgba(249, 115, 22, 0.22);
-  border-color: rgba(249, 115, 22, 0.62);
+  background-color: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
   color: #ffffff;
 }
 
-window.intentos-settings-win.intentos-light-theme button,
+window.intentos-settings-win.intentos-light-theme button:not(.titlebutton),
 window.intentos-settings-win.intentos-light-theme dropdown > button {
-  background-color: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  color: #0f172a;
+  background-color: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  color: #1a2230;
 }
 
-window.intentos-settings-win.intentos-light-theme button:hover,
+window.intentos-settings-win.intentos-light-theme button:not(.titlebutton):hover,
 window.intentos-settings-win.intentos-light-theme dropdown > button:hover {
-  background-color: #fff7ed;
-  border-color: #ea580c;
-  color: #ea580c;
+  background-color: #f4f7fc;
+  border-color: rgba(0, 113, 227, 0.34);
+  color: #0058b3;
 }
 
 window.intentos-settings-win button.intentos-primary-btn {
-  background-color: #ea580c;
-  background-image: none;
-  border: 1px solid #f97316;
+  background-color: #0a84ff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   color: #ffffff;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 window.intentos-settings-win button.intentos-primary-btn:hover {
-  background-color: #f97316;
-  background-image: none;
+  background-color: #2994ff;
   color: #ffffff;
 }
 
+window.intentos-settings-win.intentos-light-theme button.intentos-primary-btn {
+  background-color: #0071e3;
+  border: 1px solid #0066cc;
+  color: #ffffff;
+}
+
+window.intentos-settings-win.intentos-light-theme button.intentos-primary-btn:hover {
+  background-color: #007cf5;
+}
+
+window.intentos-settings-win button.intentos-ghost-btn {
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: #9ba8bd;
+}
+
+window.intentos-settings-win button.intentos-ghost-btn:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #f3f6fc;
+}
+
+window.intentos-settings-win.intentos-light-theme button.intentos-ghost-btn {
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: #546074;
+}
+
+window.intentos-settings-win.intentos-light-theme button.intentos-ghost-btn:hover {
+  background-color: rgba(15, 23, 42, 0.06);
+  color: #141923;
+}
+
 window.intentos-settings-win button.intentos-mode-active {
-  background-color: rgba(234, 88, 12, 0.28);
-  background-image: none;
-  border: 1px solid #f97316;
-  color: #ffedd5;
+  background-color: rgba(10, 132, 255, 0.22);
+  border: 1px solid rgba(10, 132, 255, 0.52);
+  color: #cfe6ff;
+  font-weight: 600;
 }
 
 window.intentos-settings-win.intentos-light-theme button.intentos-mode-active {
-  background-color: #ffedd5;
-  background-image: none;
-  border: 1px solid #ea580c;
-  color: #c2410c;
+  background-color: rgba(0, 113, 227, 0.12);
+  border: 1px solid rgba(0, 113, 227, 0.36);
+  color: #0058b3;
 }
 
 window.intentos-settings-win button.intentos-danger-btn {
-  background-color: rgba(220, 38, 38, 0.85);
-  background-image: none;
-  border: 1px solid #ef4444;
+  background-color: rgba(255, 69, 58, 0.88);
+  border: 1px solid #ff6b63;
   color: #ffffff;
 }
 
 window.intentos-settings-win entry {
-  background-color: rgba(15, 23, 42, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  color: #f8fafc;
-  border-radius: 8px;
-  padding: 4px 8px;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f3f6fc;
+  border-radius: 9px;
+  padding: 5px 10px;
+}
+
+window.intentos-settings-win entry:focus {
+  border-color: #0a84ff;
 }
 
 window.intentos-settings-win.intentos-light-theme entry {
   background-color: #ffffff;
-  border: 1px solid #cbd5e1;
-  color: #0f172a;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  color: #141923;
 }
 
+window.intentos-settings-win.intentos-light-theme entry:focus {
+  border-color: #0071e3;
+}
+
+/* Sidebar (Apple System Settings style) */
 .intentos-sidebar-panel {
-  background-color: #10141f;
-  background-image: none;
-  border-right: 1px solid rgba(148, 163, 184, 0.18);
+  background-color: #10131a;
+  background-image: linear-gradient(180deg, rgba(255,255,255,0.02) 0%, rgba(0,0,0,0.06) 100%);
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .intentos-light-theme .intentos-sidebar-panel {
-  background-color: #f1f5f9;
-  background-image: none;
-  border-right: 1px solid #cbd5e1;
+  background-color: #eaedf4;
+  background-image: linear-gradient(180deg, #eef1f7 0%, #e7ebf2 100%);
+  border-right: 1px solid rgba(15, 23, 42, 0.09);
 }
 
 .intentos-sidebar {
   background-color: transparent;
 }
 
+.intentos-nav-brand {
+  font-size: 14.5pt;
+  font-weight: 700;
+  color: #f3f6fc;
+}
+
+.intentos-light-theme .intentos-nav-brand {
+  color: #141923;
+}
+
+.intentos-nav-list {
+  background: transparent;
+  padding: 2px 10px;
+}
+
+.intentos-nav-heading {
+  color: #7d89a0;
+  font-size: 7.8pt;
+  font-weight: 700;
+  padding: 7px 10px 2px;
+}
+
+.intentos-light-theme .intentos-nav-heading {
+  color: #6a7588;
+}
+
+.intentos-nav-row {
+  background-color: transparent;
+  border-radius: 9px;
+  margin: 1px 0;
+  padding: 4px 8px;
+  transition: background-color 110ms ease;
+}
+
+.intentos-nav-row:focus-visible {
+  outline: 2px solid #0a84ff;
+  outline-offset: -2px;
+}
+
+.intentos-nav-row:hover {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+.intentos-nav-row:selected {
+  background-color: rgba(10, 132, 255, 0.22);
+  color: #ffffff;
+}
+
+.intentos-light-theme .intentos-nav-row:hover {
+  background-color: rgba(15, 23, 42, 0.05);
+}
+
+.intentos-light-theme .intentos-nav-row:selected {
+  background-color: rgba(0, 113, 227, 0.14);
+  color: #004c99;
+}
+
+/* Colorful macOS-style Rounded Square Icon Badges */
+.intentos-nav-badge {
+  min-width: 22px;
+  min-height: 22px;
+  border-radius: 6px;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+.badge-blue   { background-color: #0a84ff; }
+.badge-indigo { background-color: #5e5ce6; }
+.badge-purple { background-color: #af52de; }
+.badge-teal   { background-color: #30b0c7; }
+.badge-green  { background-color: #30d158; }
+.badge-amber  { background-color: #ff9f0a; }
+.badge-orange { background-color: #ff7a30; }
+.badge-red    { background-color: #ff453a; }
+.badge-slate  { background-color: #6c788e; }
+
+/* Segmented Theme Toggle in Sidebar Footer */
+.intentos-theme-seg {
+  padding: 2px;
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.intentos-light-theme .intentos-theme-seg {
+  background-color: rgba(15, 23, 42, 0.06);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+window.intentos-settings-win .intentos-theme-seg button.intentos-theme-seg-btn {
+  border-radius: 8px;
+  padding: 4px 10px;
+  min-height: 26px;
+  border: none;
+  background-color: transparent;
+  color: #9ba8bd;
+  font-size: 8.6pt;
+  font-weight: 500;
+}
+
+window.intentos-settings-win .intentos-theme-seg button.intentos-theme-seg-btn:checked {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+window.intentos-settings-win.intentos-light-theme .intentos-theme-seg button.intentos-theme-seg-btn {
+  background-color: transparent;
+  border: none;
+  color: #556074;
+}
+
+window.intentos-settings-win.intentos-light-theme .intentos-theme-seg button.intentos-theme-seg-btn:checked {
+  background-color: #ffffff;
+  color: #141923;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+/* Content Page Titles & Grouped Cards */
 .intentos-page-title {
-  font-size: 15pt;
-  font-weight: 800;
-  color: #d9d9ff;
-  margin-bottom: 4px;
+  font-size: 15.5pt;
+  font-weight: 700;
+  color: #f3f6fc;
+  margin-bottom: 2px;
 }
 
 .intentos-light-theme .intentos-page-title {
-  color: #3f367b;
+  color: #141923;
+}
+
+.qc-settings .intentos-page-title {
+  color: #f3f6fc;
+}
+
+.intentos-light-theme .qc-settings .intentos-page-title {
+  color: #141923;
 }
 
 .intentos-section-card {
-  background-color: #1c2230;
-  background-image: none;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 12px;
-  padding: 12px 14px;
-  margin-bottom: 8px;
+  background-color: #1b1f2a;
+  background-image: linear-gradient(180deg, rgba(255,255,255,0.03) 0%, rgba(255,255,255,0) 40%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  padding: 12px 15px;
+  margin-bottom: 6px;
 }
 
 .intentos-light-theme .intentos-section-card {
   background-color: #ffffff;
   background-image: none;
-  border: 1px solid rgba(15, 23, 42, 0.12);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
 .intentos-section-header {
-  font-size: 11pt;
+  font-size: 9.8pt;
   font-weight: 700;
-  color: #93c5fd;
-  margin-bottom: 6px;
+  color: #b7c2d6;
+  margin-bottom: 4px;
 }
 
 .intentos-light-theme .intentos-section-header {
-  color: #1e40af;
+  color: #465164;
 }
 
+.intentos-pref-row {
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.intentos-light-theme .intentos-pref-row {
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.intentos-pref-row-last {
+  padding: 6px 0 2px 0;
+  border-bottom: none;
+}
+
+/* 4-Layout Selection Cards */
+window.intentos-settings-win .qc-settings button.qc-layout-card {
+  background-color: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 13px;
+  padding: 8px 10px;
+  color: #edf2fa;
+  font-weight: 600;
+}
+
+window.intentos-settings-win .qc-settings button.qc-layout-card:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  border-color: rgba(10, 132, 255, 0.45);
+}
+
+window.intentos-settings-win .qc-settings button.qc-layout-card:checked {
+  background-color: rgba(10, 132, 255, 0.18);
+  border: 2px solid #0a84ff;
+  color: #ffffff;
+}
+
+window.intentos-settings-win .qc-settings button.qc-layout-card:focus-visible {
+  outline: 2px solid #66b2ff;
+  outline-offset: 2px;
+}
+
+window.intentos-settings-win.intentos-light-theme .qc-settings button.qc-layout-card {
+  background-color: #f6f8fc;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: #1a2230;
+}
+
+window.intentos-settings-win.intentos-light-theme .qc-settings button.qc-layout-card:hover {
+  background-color: #eef3fb;
+  border-color: rgba(0, 113, 227, 0.36);
+}
+
+window.intentos-settings-win.intentos-light-theme .qc-settings button.qc-layout-card:checked {
+  background-color: rgba(0, 113, 227, 0.10);
+  border: 2px solid #0071e3;
+  color: #004c99;
+}
+
+.qc-layout-sub {
+  font-size: 8pt;
+  font-weight: 400;
+  color: #8f9bb0;
+}
+
+.intentos-light-theme .qc-layout-sub {
+  color: #626d80;
+}
+
+/* Compact Ring Deep-Link Footer Bar */
+.intentos-compact-footer {
+  padding: 10px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background-color: rgba(16, 19, 26, 0.85);
+}
+
+.intentos-light-theme .intentos-compact-footer {
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  background-color: rgba(248, 250, 254, 0.96);
+}
+
+/* About & Update Hero */
+.intentos-about-hero {
+  padding: 4px 2px;
+}
+
+.intentos-version-label {
+  font-size: 16pt;
+  font-weight: 700;
+  color: #d7e3f7;
+}
+
+.intentos-light-theme .intentos-version-label {
+  color: #1c2432;
+}
+
+.intentos-update-status {
+  font-weight: 600;
+  font-size: 10.5pt;
+}
+
+.intentos-update-confirm {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background-color: rgba(10, 132, 255, 0.12);
+  border: 1px solid rgba(10, 132, 255, 0.34);
+}
+
+.intentos-light-theme .intentos-update-confirm {
+  background-color: rgba(0, 113, 227, 0.08);
+  border: 1px solid rgba(0, 113, 227, 0.24);
+}
+
+/* Semantic Status Tiers */
 .intentos-tier-ok {
   background-color: rgba(16, 185, 129, 0.12);
-  border: 1px solid rgba(16, 185, 129, 0.40);
-  border-radius: 8px;
+  border: 1px solid rgba(16, 185, 129, 0.36);
+  border-radius: 10px;
   padding: 8px 10px;
 }
 
@@ -227,8 +489,8 @@ window.intentos-settings-win.intentos-light-theme entry {
 
 .intentos-tier-warn {
   background-color: rgba(245, 158, 11, 0.12);
-  border: 1px solid rgba(245, 158, 11, 0.42);
-  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  border-radius: 10px;
   padding: 8px 10px;
 }
 
@@ -239,9 +501,9 @@ window.intentos-settings-win.intentos-light-theme entry {
 }
 
 .intentos-tier-deny {
-  background-color: rgba(239, 68, 68, 0.12);
-  border: 1px solid rgba(239, 68, 68, 0.42);
-  border-radius: 8px;
+  background-color: rgba(255, 69, 58, 0.12);
+  border: 1px solid rgba(255, 69, 58, 0.38);
+  border-radius: 10px;
   padding: 8px 10px;
 }
 
@@ -251,87 +513,72 @@ window.intentos-settings-win.intentos-light-theme entry {
   color: #991b1b;
 }
 
-.intentos-status-ok {
-  color: #34d399;
-  font-weight: 700;
-}
-
-.intentos-light-theme .intentos-status-ok {
-  color: #047857;
-}
-
-.intentos-status-warn {
-  color: #fbbf24;
-  font-weight: 700;
-}
-
-.intentos-light-theme .intentos-status-warn {
-  color: #b45309;
-}
+.intentos-status-ok { color: #34d399; font-weight: 600; }
+.intentos-light-theme .intentos-status-ok { color: #047857; }
+.intentos-status-warn { color: #fbbf24; font-weight: 600; }
+.intentos-light-theme .intentos-status-warn { color: #b45309; }
 
 .intentos-mono-scroll {
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 8px;
-  background-color: #0f131d;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 10px;
+  background-color: #0f131c;
 }
 
 .intentos-light-theme .intentos-mono-scroll {
-  border: 1px solid #e2e8f0;
-  background-color: #f8fafc;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  background-color: #f6f8fc;
 }
 
 textview.intentos-mono-box,
 textview.intentos-mono-box text {
   font-family: monospace;
-  font-size: 9.5pt;
-  background-color: #0f131d;
+  font-size: 9.2pt;
+  background-color: #0f131c;
   background-image: none;
   color: #e2e8f0;
-  padding: 6px;
+  padding: 8px;
 }
 
 .intentos-light-theme textview.intentos-mono-box,
 .intentos-light-theme textview.intentos-mono-box text {
-  background-color: #f8fafc;
+  background-color: #f6f8fc;
   background-image: none;
   color: #1e293b;
 }
 
 .intentos-muted-lbl {
   font-size: 9pt;
-  color: #94a3b8;
+  color: #929eb4;
 }
 
 .intentos-light-theme .intentos-muted-lbl {
-  color: #475569;
+  color: #5b6678;
 }
 
 .intentos-tray-card {
   background-color: rgba(15, 23, 42, 0.55);
-  border: 1px solid rgba(56, 189, 248, 0.30);
-  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 10px;
   padding: 8px 10px;
 }
 
 .intentos-light-theme .intentos-tray-card {
   background-color: #f8fafc;
-  border: 1px solid rgba(2, 132, 199, 0.30);
+  border: 1px solid rgba(2, 132, 199, 0.28);
 }
 
 button.intentos-tray-btn {
-  padding: 2px 8px;
-  border-radius: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
   background-color: rgba(56, 189, 248, 0.14);
-  background-image: none;
-  border: 1px solid rgba(56, 189, 248, 0.42);
+  border: 1px solid rgba(56, 189, 248, 0.40);
   color: #7dd3fc;
-  font-size: 9pt;
-  font-weight: 700;
+  font-size: 8.8pt;
+  font-weight: 600;
 }
 
 button.intentos-tray-btn:hover {
-  background-color: rgba(56, 189, 248, 0.26);
-  color: #e0f2fe;
+  background-color: rgba(56, 189, 248, 0.24);
 }
 
 .intentos-light-theme button.intentos-tray-btn {
@@ -341,47 +588,47 @@ button.intentos-tray-btn:hover {
 }
 
 window.intentos-settings-win button:disabled {
-  opacity: 0.48;
+  opacity: 0.45;
 }
 
 .intentos-asr-card,
 .intentos-app-inv-card {
-  background-color: rgba(15, 23, 42, 0.58);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 11px;
   padding: 9px 12px;
 }
 
 .intentos-light-theme .intentos-asr-card,
 .intentos-light-theme .intentos-app-inv-card {
-  background-color: #f8fafc;
-  border: 1px solid #cbd5e1;
+  background-color: #f6f8fc;
+  border: 1px solid rgba(15, 23, 42, 0.09);
 }
 
 .intentos-badge-pill {
-  background-color: rgba(249, 115, 22, 0.18);
-  border: 1px solid rgba(249, 115, 22, 0.45);
-  color: #fdba74;
+  background-color: rgba(10, 132, 255, 0.16);
+  border: 1px solid rgba(10, 132, 255, 0.38);
+  color: #9bcaff;
   border-radius: 999px;
-  padding: 1px 8px;
-  font-size: 8.5pt;
-  font-weight: 700;
+  padding: 2px 8px;
+  font-size: 8.2pt;
+  font-weight: 600;
 }
 
 .intentos-light-theme .intentos-badge-pill {
-  background-color: #ffedd5;
-  border: 1px solid #fb923c;
-  color: #c2410c;
+  background-color: rgba(0, 113, 227, 0.10);
+  border: 1px solid rgba(0, 113, 227, 0.26);
+  color: #0058b3;
 }
 
 .intentos-badge-running {
-  background-color: rgba(16, 185, 129, 0.18);
-  border: 1px solid rgba(16, 185, 129, 0.48);
+  background-color: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.40);
   color: #6ee7b7;
   border-radius: 999px;
-  padding: 1px 8px;
-  font-size: 8.5pt;
-  font-weight: 700;
+  padding: 2px 8px;
+  font-size: 8.2pt;
+  font-weight: 600;
 }
 
 .intentos-light-theme .intentos-badge-running {
@@ -391,40 +638,20 @@ window.intentos-settings-win button:disabled {
 }
 
 .intentos-badge-source {
-  background-color: rgba(148, 163, 184, 0.16);
-  border: 1px solid rgba(148, 163, 184, 0.34);
+  background-color: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.26);
   color: #cbd5e1;
-  border-radius: 6px;
-  padding: 1px 7px;
-  font-size: 8.5pt;
-  font-weight: 600;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 8.2pt;
+  font-weight: 500;
 }
 
 .intentos-light-theme .intentos-badge-source {
-  background-color: #e2e8f0;
-  border: 1px solid #94a3b8;
-  color: #334155;
+  background-color: rgba(15, 23, 42, 0.06);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: #4b5565;
 }
-/* Quiet native sidebar and a single accent shared with the Quick Chat ring. */
-.intentos-nav-brand { font-size: 17pt; font-weight: 800; }
-.intentos-nav-list { background: transparent; padding: 4px 9px; }
-.intentos-nav-heading { color: #9eacc5; font-size: 9pt; font-weight: 700; padding: 8px 10px 2px; }
-.intentos-light-theme .intentos-nav-heading { color: #526079; }
-.intentos-nav-row { background-color: transparent; border-radius: 10px; margin: 1px 0; padding: 6px 10px; }
-.intentos-nav-row:focus-visible { outline: 2px solid #9c9de9; outline-offset: -2px; }
-.intentos-nav-row:hover { background-color: #232a3a; }
-.intentos-nav-row:selected { background-color: #343958; color: #eeeaff; }
-.intentos-light-theme .intentos-nav-row:hover { background-color: #e9eaf2; }
-.intentos-light-theme .intentos-nav-row:selected { background-color: #dedffa; color: #352d77; }
-.intentos-page-title { color: #d9d9ff; }
-.intentos-light-theme .intentos-page-title { color: #3f367b; }
-window.intentos-settings-win button.intentos-primary-btn { background-color: #b8b6f3; color: #232044; border-color: #d5d2fb; }
-window.intentos-settings-win button.intentos-primary-btn:hover { background-color: #d0cdfb; color: #232044; }
-window.intentos-settings-win.intentos-light-theme button.intentos-primary-btn { background-color: #5046a0; color: #ffffff; border-color: #5046a0; }
-window.intentos-settings-win.intentos-light-theme button.intentos-primary-btn:hover { background-color: #3e357f; }
-.intentos-version-label { font-size: 18pt; font-weight: 800; }
-.intentos-update-status { font-weight: 600; }
-
 """
 
 DEEP_SCAN_CATEGORIES: list[tuple[str, str]] = [
@@ -785,17 +1012,46 @@ def qc_supported_layouts(surface_path, display_name):
 
 
 def qc_preview_svg(layout):
-    """Tiny static illustration of the four real views; no screenshots, timers or GL."""
-    backdrop = '<rect x="1" y="1" width="108" height="57" rx="7" fill="#313b50"/><rect x="8" y="7" width="94" height="45" rx="3" fill="#46536c"/><path d="M14 15h23m-23 7h40m-40 7h31m-31 7h38" stroke="#9aa6bd" opacity=".55" stroke-linecap="round" stroke-width="2"/>'
+    """Tiny static Liquid Glass illustration of the four real views; no screenshots, timers or GL."""
+    backdrop = (
+        '<defs><linearGradient id="g-bg" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0" stop-color="#2c3548"/><stop offset="1" stop-color="#1b2232"/></linearGradient>'
+        '<linearGradient id="g-accent" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0" stop-color="#38d4f0"/><stop offset="1" stop-color="#5e9eff"/></linearGradient></defs>'
+        '<rect x="1" y="1" width="118" height="62" rx="8" fill="url(#g-bg)" stroke="#404c64" stroke-width="1"/>'
+        '<rect x="9" y="8" width="102" height="48" rx="4" fill="#374258" opacity=".55"/>'
+        '<path d="M16 16h26m-26 7h46m-46 7h34m-34 7h42" stroke="#98a6c0" opacity=".4" stroke-linecap="round" stroke-width="2"/>'
+    )
     if layout == "launcher":
-        panel = '<rect x="15" y="22" width="80" height="15" rx="7.5" fill="#f2efff"/><circle cx="23" cy="29.5" r="3.4" fill="none" stroke="#7658db" stroke-width="2"/><path d="M31 29h43" stroke="#63647d" stroke-width="2" stroke-linecap="round"/><circle cx="86" cy="29.5" r="3" fill="#7658db"/>'
+        panel = (
+            '<rect x="14" y="23" width="92" height="17" rx="8.5" fill="#1b2130" stroke="#7aaeff" stroke-width="1"/>'
+            '<circle cx="24" cy="31.5" r="3.8" fill="none" stroke="url(#g-accent)" stroke-width="1.8"/>'
+            '<path d="M33 31.5h48" stroke="#dce5f5" stroke-width="2" stroke-linecap="round" opacity=".82"/>'
+            '<circle cx="96" cy="31.5" r="4" fill="#5e9eff"/>'
+        )
     elif layout == "classic":
-        panel = '<rect x="37" y="4" width="57" height="51" rx="6" fill="#f2efff"/><path d="M42 11h47" stroke="#7658db" stroke-width="2"/><path d="M48 19h36m-36 5h28m-28 5h34" stroke="#7d859c" stroke-width="2" stroke-linecap="round"/><rect x="42" y="44" width="47" height="6" rx="3" fill="#beb4f1"/>'
+        panel = (
+            '<rect x="44" y="5" width="66" height="54" rx="7" fill="#1b2130" stroke="#62718e" stroke-width="1"/>'
+            '<path d="M51 12h52" stroke="#8fb9ff" stroke-width="2" stroke-linecap="round" opacity=".7"/>'
+            '<path d="M51 22h36m-36 6h44m-44 6h28" stroke="#b9c6db" stroke-width="2" stroke-linecap="round" opacity=".55"/>'
+            '<rect x="51" y="45" width="52" height="8" rx="4" fill="#2b354b"/>'
+            '<circle cx="98" cy="49" r="2.6" fill="#5e9eff"/>'
+        )
     elif layout == "immersive":
-        panel = '<rect x="1" y="1" width="108" height="57" rx="7" fill="#1d2540"/><rect x="30" y="10" width="50" height="10" rx="5" fill="#8170d0"/><path d="M23 28h65m-65 6h53m-53 6h58" stroke="#b8bbd1" stroke-width="2" stroke-linecap="round"/><rect x="23" y="47" width="65" height="7" rx="3.5" fill="#e5dcff"/>'
+        panel = (
+            '<rect x="1" y="1" width="118" height="62" rx="8" fill="#121723" stroke="#39445b" stroke-width="1"/>'
+            '<rect x="58" y="10" width="38" height="9" rx="4.5" fill="#2a4068"/>'
+            '<path d="M22 28h76m-76 6h58m-58 6h68" stroke="#c8d4e8" stroke-width="2" stroke-linecap="round" opacity=".72"/>'
+            '<rect x="22" y="48" width="76" height="8" rx="4" fill="#21293c" stroke="#5e9eff" stroke-width=".8"/>'
+        )
     else:
-        panel = '<rect x="33" y="25" width="44" height="10" rx="5" fill="#f2efff"/><circle cx="40" cy="30" r="2.5" fill="none" stroke="#7658db" stroke-width="1.4"/><path d="M46 30h21" stroke="#7d859c" stroke-width="2" stroke-linecap="round"/>'
-    return '<svg xmlns="http://www.w3.org/2000/svg" width="110" height="59" viewBox="0 0 110 59">' + backdrop + panel + '</svg>'
+        panel = (
+            '<rect x="33" y="26" width="54" height="12" rx="6" fill="#1b2130" stroke="#7aaeff" stroke-width="1"/>'
+            '<circle cx="40.5" cy="32" r="2.6" fill="none" stroke="url(#g-accent)" stroke-width="1.4"/>'
+            '<path d="M48 32h24" stroke="#dce5f5" stroke-width="1.8" stroke-linecap="round" opacity=".82"/>'
+            '<circle cx="80" cy="32" r="2.5" fill="#5e9eff"/>'
+        )
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="64" viewBox="0 0 120 64">' + backdrop + panel + '</svg>'
 
 
 def patch_display_preferences(previous, changes, rpc=None):
@@ -1077,6 +1333,13 @@ def run_settings_ui(
                     self.win.add_css_class("intentos-light-theme")
                 else:
                     self.win.remove_css_class("intentos-light-theme")
+            bd = getattr(self, "_theme_btn_dark", None)
+            bl = getattr(self, "_theme_btn_light", None)
+            if bd is not None and bl is not None:
+                if light and not bl.get_active():
+                    bl.set_active(True)
+                elif not light and not bd.get_active():
+                    bd.set_active(True)
 
         def _refresh_state(self) -> None:
             if self.smoke_mode:
@@ -1170,13 +1433,26 @@ def run_settings_ui(
             left_panel.add_css_class("intentos-sidebar-panel")
             left_panel.set_size_request(230, -1)
 
-            identity = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            identity.set_margin_start(16); identity.set_margin_top(16); identity.set_margin_bottom(6)
+            identity = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+            identity.set_margin_start(15)
+            identity.set_margin_end(12)
+            identity.set_margin_top(14)
+            identity.set_margin_bottom(6)
+            ring_svg = Path(__file__).resolve().parents[1] / "gtk-fallback" / "quick-chat-ring.svg"
+            if ring_svg.is_file():
+                r_img = Gtk.Image.new_from_file(str(ring_svg))
+                r_img.set_pixel_size(26)
+                r_img.set_valign(Gtk.Align.CENTER)
+                identity.append(r_img)
+            id_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            id_col.set_valign(Gtk.Align.CENTER)
             name = Gtk.Label(label="IntentOS", xalign=0)
             name.add_css_class("intentos-nav-brand")
             subtitle = Gtk.Label(label="设置中心", xalign=0)
             subtitle.add_css_class("intentos-muted-lbl")
-            identity.append(name); identity.append(subtitle)
+            id_col.append(name)
+            id_col.append(subtitle)
+            identity.append(id_col)
             left_panel.append(identity)
             navigation = Gtk.ScrolledWindow(vexpand=True)
             navigation.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -1184,14 +1460,24 @@ def run_settings_ui(
             sidebar.add_css_class("intentos-nav-list")
             navigation.set_child(sidebar)
 
-            theme_toggle_btn = Gtk.Button(label="◑ 切换深色/浅色主题")
-            theme_toggle_btn.set_margin_start(10)
-            theme_toggle_btn.set_margin_end(10)
-            theme_toggle_btn.set_margin_bottom(10)
-            theme_toggle_btn.connect("clicked", lambda _b: self._apply_theme(not self.light_theme))
+            theme_seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2, homogeneous=True)
+            theme_seg.add_css_class("intentos-theme-seg")
+            theme_seg.set_margin_start(12)
+            theme_seg.set_margin_end(12)
+            theme_seg.set_margin_bottom(12)
+            btn_dark = Gtk.ToggleButton(label="深色", active=not self.light_theme)
+            btn_light = Gtk.ToggleButton(label="浅色", group=btn_dark, active=self.light_theme)
+            btn_dark.add_css_class("intentos-theme-seg-btn")
+            btn_light.add_css_class("intentos-theme-seg-btn")
+            btn_dark.connect("toggled", lambda b: self._apply_theme(False) if b.get_active() else None)
+            btn_light.connect("toggled", lambda b: self._apply_theme(True) if b.get_active() else None)
+            self._theme_btn_dark = btn_dark
+            self._theme_btn_light = btn_light
+            theme_seg.append(btn_dark)
+            theme_seg.append(btn_light)
 
             left_panel.append(navigation)
-            left_panel.append(theme_toggle_btn)
+            left_panel.append(theme_seg)
 
             stack = Gtk.Stack()
             stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -1217,33 +1503,50 @@ def run_settings_ui(
             self._build_interaction(stack)
             self._build_about(stack)
             groups = (
-                ("通用", (("overview","概览与语音","audio-input-microphone-symbolic"),
-                          ("interaction","随问与外观","system-search-symbolic"),
-                          ("brain","模型与后端","network-server-symbolic"))),
-                ("上下文与能力", (("memories","记忆与上下文","document-open-recent-symbolic"),
-                          ("skills","技能与路径","folder-symbolic"),
-                          ("capabilities","应用联动","view-app-grid-symbolic"),
-                          ("resources","资源与项目","folder-documents-symbolic"),
-                          ("web","网站与搜索","web-browser-symbolic"),
-                          ("automation","自动化","system-run-symbolic"))),
-                ("安全与维护", (("permissions","权限与安全","security-high-symbolic"),
-                          ("undo","撤销与备份","edit-undo-symbolic"),
-                          ("maintenance","快捷键与诊断","preferences-system-symbolic"),
-                          ("about","关于与更新","help-about-symbolic"))),
+                ("通用", (("overview", "概览与语音", "audio-input-microphone-symbolic", "badge-red"),
+                          ("interaction", "随问与外观", "system-search-symbolic", "badge-blue"),
+                          ("brain", "模型与后端", "network-server-symbolic", "badge-indigo"))),
+                ("上下文与能力", (("memories", "记忆与上下文", "document-open-recent-symbolic", "badge-purple"),
+                          ("skills", "技能与路径", "folder-symbolic", "badge-amber"),
+                          ("capabilities", "应用联动", "view-app-grid-symbolic", "badge-teal"),
+                          ("resources", "资源与项目", "folder-documents-symbolic", "badge-blue"),
+                          ("web", "网站与搜索", "web-browser-symbolic", "badge-teal"),
+                          ("automation", "自动化", "system-run-symbolic", "badge-orange"))),
+                ("安全与维护", (("permissions", "权限与安全", "security-high-symbolic", "badge-green"),
+                          ("undo", "撤销与备份", "edit-undo-symbolic", "badge-slate"),
+                          ("maintenance", "快捷键与诊断", "preferences-system-symbolic", "badge-slate"),
+                          ("about", "关于与更新", "help-about-symbolic", "badge-blue"))),
             )
             rows = {}
             for group, items in groups:
                 heading = Gtk.ListBoxRow(selectable=False, activatable=False)
                 label = Gtk.Label(label=group, xalign=0)
                 label.add_css_class("intentos-nav-heading")
-                heading.set_child(label); sidebar.append(heading)
-                for page, title, icon in items:
+                heading.set_child(label)
+                sidebar.append(heading)
+                for page, title, icon, badge_cls in items:
                     row = Gtk.ListBoxRow()
+                    row.set_halign(Gtk.Align.FILL)
                     content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
-                    content.append(Gtk.Image.new_from_icon_name(icon))
+                    content.set_halign(Gtk.Align.START)
+                    content.set_hexpand(True)
+                    badge = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+                    badge.set_size_request(22, 22)
+                    badge.add_css_class("intentos-nav-badge")
+                    badge.add_css_class(badge_cls)
+                    ico = Gtk.Image.new_from_icon_name(icon)
+                    ico.set_pixel_size(13)
+                    ico.set_halign(Gtk.Align.CENTER)
+                    ico.set_valign(Gtk.Align.CENTER)
+                    ico.set_hexpand(True)
+                    ico.set_vexpand(True)
+                    badge.append(ico)
+                    content.append(badge)
                     content.append(Gtk.Label(label=title, xalign=0))
-                    row.set_child(content); row.page_id = page
-                    row.add_css_class("intentos-nav-row"); sidebar.append(row)
+                    row.set_child(content)
+                    row.page_id = page
+                    row.add_css_class("intentos-nav-row")
+                    sidebar.append(row)
                     rows[page] = row
             def on_selected(_list, row):
                 page = getattr(row, "page_id", None)
@@ -1304,12 +1607,17 @@ def run_settings_ui(
                     if target_page == "interaction": self._build_interaction(self._stack)
                     else: self._build_about(self._stack)
                     outer.append(self._stack)
+                    footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    footer.add_css_class("intentos-compact-footer")
+                    footer.append(Gtk.Label(label="IntentOS 设置中心", xalign=0, hexpand=True, css_classes=["intentos-muted-lbl"]))
                     more = Gtk.Button(label="所有设置")
                     def all_settings(_button):
                         self.initial_page = "overview"
                         self.activate()
                     more.connect("clicked", all_settings)
-                    outer.append(more); win.set_child(outer)
+                    footer.append(more)
+                    outer.append(footer)
+                    win.set_child(outer)
                 else:
                     self._compact = False
                     self._compact_page = ""
@@ -4804,23 +5112,30 @@ def run_settings_ui(
                 else:
                     status.set_text("当前默认：" + layout_names[QC_FIELDS["quick_chat_layout"].index(info["quick_chat_layout"])])
                 sync_cards()
-            for key, label, names in [
-                ("quick_chat_layout", "布局", layout_names),
+            for r_idx, (key, label, names) in enumerate([
+                ("quick_chat_layout", "默认布局", layout_names),
                 ("quick_chat_blur", "背景材质", ["自动（按能力降级）", "关闭模糊"]),
                 ("quick_chat_motion", "动效", ["跟随系统", "减少动态效果"]),
                 ("quick_chat_notifications", "任务通知", ["关闭", "仅状态（不含正文）"]),
-            ]:
+            ]):
                 row = Gtk.Box(spacing=12)
+                row.add_css_class("intentos-pref-row-last" if r_idx == 3 else "intentos-pref-row")
                 text = Gtk.Label(label=label, xalign=0, hexpand=True)
                 choice = Gtk.DropDown.new_from_strings(names)
                 choice.update_property([Gtk.AccessibleProperty.LABEL], [label])
                 fields[key] = choice
                 row.append(text); row.append(choice); card.append(row)
+            layout_subs = {
+                "launcher": "随叫随到 · 桌面悬浮",
+                "classic": "完整工具 · 自由停靠",
+                "immersive": "长文阅读 · 专注无扰",
+                "capsule": "极简小巧 · 随时追问",
+            }
             for index, layout in enumerate(QC_FIELDS["quick_chat_layout"][1:], 1):
                 btn = Gtk.ToggleButton(hexpand=True, focusable=True)
                 btn.add_css_class("qc-layout-card")
                 btn.update_property([Gtk.AccessibleProperty.LABEL], [layout_names[index]])
-                content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+                content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 try:
                     gi.require_version("GdkPixbuf", "2.0")
                     from gi.repository import GdkPixbuf
@@ -4828,13 +5143,16 @@ def run_settings_ui(
                     pixbuf = GdkPixbuf.Pixbuf.new_from_stream(source, None)
                     image = Gtk.Picture.new_for_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
                     image.set_can_shrink(True)
-                    image.set_size_request(100,46)
+                    image.set_size_request(112, 48)
                     content.append(image)
                 except (GLib.Error, ImportError, ValueError):
                     pass  # Accessible native text selection still works.
                 content.append(Gtk.Label(label=layout_names[index]))
+                sub_lbl = Gtk.Label(label=layout_subs.get(layout, ""))
+                sub_lbl.add_css_class("qc-layout-sub")
+                content.append(sub_lbl)
                 btn.set_child(content)
-                btn.set_size_request(125,75)
+                btn.set_size_request(140, 84)
                 if previews:
                     btn.set_group(next(iter(previews.values())))
                 previews[layout] = btn
@@ -4900,16 +5218,21 @@ def run_settings_ui(
                     status.set_text("已保存并读回。当前默认：" + layout_names[QC_FIELDS["quick_chat_layout"].index(info["quick_chat_layout"])] if info["quick_chat_layout"] in QC_FIELDS["quick_chat_layout"] else "已保存并读回。")
                 work(lambda: patch_display_preferences(previous, changes), saved)
             control(controls, "试用", lambda: preview(current("quick_chat_layout")))
-            control(controls, "结束试用", lambda: preview(None))
             save_btn = control(controls, "设为默认", apply)
+            save_btn.add_css_class("intentos-primary-btn")
+            control(controls, "保存其他偏好", lambda: apply("other"))
             card.append(controls)
             rollback = Gtk.Box(spacing=6)
+            end_prev = control(rollback, "结束试用", lambda: preview(None))
+            end_prev.add_css_class("intentos-ghost-btn")
             restore_btn = control(rollback,"恢复上一方式",lambda:apply("restore"))
+            restore_btn.add_css_class("intentos-ghost-btn")
             restore_btn.set_tooltip_text("撤回本次设置窗口最近一次已保存的布局切换")
-            control(rollback, "恢复原有方式", lambda: apply("reset"))
-            control(rollback, "保存其他偏好", lambda: apply("other"))
+            reset_btn = control(rollback, "恢复原有方式", lambda: apply("reset"))
+            reset_btn.add_css_class("intentos-ghost-btn")
+            refresh_btn = control(rollback, "刷新当前设置", lambda: work(lambda: patch_display_preferences({}, {}), update_widgets))
+            refresh_btn.add_css_class("intentos-ghost-btn")
             card.append(rollback)
-            control(card, "刷新当前设置", lambda: work(lambda: patch_display_preferences({}, {}), update_widgets))
             card.append(status); page.append(card)
             def sync_cards(*_args):
                 nonlocal updating
