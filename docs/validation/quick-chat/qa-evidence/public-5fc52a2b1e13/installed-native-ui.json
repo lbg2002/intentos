@@ -1,0 +1,22 @@
+[
+  {
+    "ok": true,
+    "app": "org.intentos.Settings",
+    "pages_verified": 13,
+    "page01_speech_hub_verified": true,
+    "page03_context_decay_verified": true,
+    "page05_deep_scan_9categories_verified": true,
+    "css_errors": 0,
+    "pygi_warnings": 0
+  },
+  {
+    "ok": true,
+    "app": "org.intentos.Launcher",
+    "live_models_verified": 36,
+    "css_errors": 0,
+    "light_dark_theme_verified": true,
+    "approval_resume_turn_verified": true,
+    "context_compression_footer_verified": true,
+    "voice_mic_verified": true
+  }
+]
