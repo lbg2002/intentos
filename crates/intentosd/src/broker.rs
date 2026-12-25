@@ -1134,14 +1134,11 @@ impl CapabilityBroker {
                         .core()
                         .and_then(|c| c.quick_chat.selection(request_id, id));
                     let (status, msg) = match target {
-                        Some(file)
-                            if file.current(id)
-                                && (std::env::var_os("WAYLAND_DISPLAY").is_some()
-                                    || std::env::var_os("DISPLAY").is_some()) =>
-                        {
+                        Some((file, display)) if file.current(id) && display.present() => {
                             let mut cmd = std::process::Command::new("/usr/bin/gio");
                             cmd.arg("launch").arg(&file.path);
                             configure_clean_desktop_command(&mut cmd);
+                            display.apply(&mut cmd);
                             let mut cmd = tokio::process::Command::from(cmd);
                             cmd.kill_on_drop(true);
                             match tokio::time::timeout(

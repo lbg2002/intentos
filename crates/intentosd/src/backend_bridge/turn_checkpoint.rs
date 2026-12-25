@@ -2057,14 +2057,30 @@ pub fn poll_turn_events(payload: &Value) -> Value {
         .unwrap_or(0);
 
     let now = Instant::now();
-    let (bus_opt, lifecycle_opt) = {
+    let (bus_opt, lifecycle_opt, result) = {
         let mut reg = turn_registry().lock().unwrap();
         let bus = reg.find_event_bus(turn_id, session_id, now);
         let lc = bus
             .as_ref()
             .and_then(|b| reg.lifecycle_state(&b.turn_id, now))
             .or_else(|| turn_id.and_then(|t| reg.lifecycle_state(t, now)));
-        (bus, lc)
+        // A receipt is read-only recovery of an already completed standard
+        // turn, never a resubmission. Require BOTH exact identifiers. Private/
+        // ephemeral turns never gain durable or replayable answer storage.
+        let result = match (turn_id, session_id) {
+            (Some(t), Some(s)) => reg
+                .completed
+                .iter()
+                .rev()
+                .find(|entry| {
+                    entry.identity.turn_id == t
+                        && entry.identity.session_id == s
+                        && entry.identity.privacy.allows_replay_cache()
+                })
+                .map(|entry| entry.result.clone()),
+            _ => None,
+        };
+        (bus, lc, result)
     };
 
     if let Some(bus) = bus_opt {
@@ -2080,6 +2096,7 @@ pub fn poll_turn_events(payload: &Value) -> Value {
             "done": snap.done,
             "lifecycle_state": lifecycle_opt,
             "task_status": snap.task_status,
+            "result": result,
             "events": snap.events,
         });
     }
@@ -2102,6 +2119,7 @@ pub fn poll_turn_events(payload: &Value) -> Value {
         "done": is_known_terminal,
         "lifecycle_state": lifecycle_opt,
         "task_status": Value::Null,
+        "result": result,
         "events": [],
     })
 }
@@ -4064,6 +4082,43 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::Barrier;
+
+    #[test]
+    fn qc_receipt_requires_exact_turn_and_owner_without_resubmission() {
+        for privacy in [
+            PrivacySessionPolicy::Standard,
+            PrivacySessionPolicy::StrictIsolated,
+            PrivacySessionPolicy::EphemeralReadOnly,
+        ] {
+            let id = format!("qc_receipt_{}", uuid::Uuid::new_v4().simple());
+            let identity = TurnIdentity::from_request(
+                &id,
+                Some("synthetic_owner"),
+                "synthetic",
+                None,
+                true,
+                "fixture",
+                "managed_broker_tools",
+                privacy,
+            );
+            let TurnRegistrationOutcome::Started(handle) = register_or_join_turn(identity) else {
+                panic!("unexpected prior turn");
+            };
+            let reply = json!({"status":"completed","reply_markdown":"synthetic answer","session_id":"synthetic_owner"});
+            assert!(complete_turn_atomic(&handle, reply.clone(), true));
+            let good = poll_turn_events(&json!({"turn_id":id,"session_id":"synthetic_owner"}));
+            if privacy == PrivacySessionPolicy::Standard {
+                assert_eq!(good["result"], reply);
+            } else {
+                assert!(good["result"].is_null());
+            }
+            assert!(
+                poll_turn_events(&json!({"turn_id":id,"session_id":"other"}))["result"].is_null()
+            );
+            assert!(poll_turn_events(&json!({"turn_id":id}))["result"].is_null());
+            assert!(poll_turn_events(&json!({"session_id":"synthetic_owner"}))["result"].is_null());
+        }
+    }
 
     #[tokio::test]
     async fn h01_ten_concurrent_identical_turn_requests_execute_side_effect_once() {

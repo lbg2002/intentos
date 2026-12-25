@@ -18,7 +18,7 @@ def main():
     home=Path.home()
     keyboard='--keyboard' in sys.argv[3:]
     nested = os.getenv("WAYLAND_DISPLAY","").startswith("qc-test-")
-    xvfb = keyboard and os.getenv("QC_ISOLATED_DESKTOP")=="1" and os.getenv("GDK_BACKEND")=="x11" and home.name.startswith("intentos-qc-ui-qa-")
+    xvfb = os.getenv("QC_ISOLATED_DESKTOP")=="1" and os.getenv("GDK_BACKEND")=="x11" and home.name.startswith("intentos-qc-ui-qa-")
     if not (home/'.qc-isolated-display').is_file() or not (nested or xvfb):
         raise SystemExit("Refusing non-isolated desktop")
     apps=home/'.local/share/applications';apps.mkdir(parents=True,exist_ok=True)
@@ -40,7 +40,12 @@ app.connect("activate",activate);app.run([])
 """)
     desktop=apps/'org.intentos.QcFixture.desktop'
     desktop.write_text('[Desktop Entry]\nType=Application\nName=QC fixture\nExec=/usr/bin/python3 '+str(prog)+'\nTerminal=false\n')
-    daemon=subprocess.Popen([sys.argv[1],"--no-web","--base-dir",str(home/'isolated-base'),"--repo-root",sys.argv[2]],stdout=subprocess.DEVNULL)
+    failure=apps/'org.intentos.QcFailure.desktop'
+    failure.write_text('[Desktop Entry]\nType=Application\nName=QC failing fixture\nExec=/usr/bin/false\nTerminal=false\n')
+    display_context={"wayland":os.getenv("WAYLAND_DISPLAY"),"x11":os.getenv("DISPLAY")}
+    daemon_env=dict(os.environ)
+    daemon_env.pop("WAYLAND_DISPLAY",None);daemon_env.pop("DISPLAY",None)
+    daemon=subprocess.Popen([sys.argv[1],"--no-web","--base-dir",str(home/'isolated-base'),"--repo-root",sys.argv[2]],env=daemon_env,stdout=subprocess.DEVNULL)
     try:
         await_(lambda: len(list((home/'isolated-base').glob('**/ui.sock'))) == 1)
         path=next((home/'isolated-base').glob('**/ui.sock'))
@@ -74,11 +79,24 @@ app.connect("activate",activate);app.run([])
                 return
             finally:
                 ui.terminate();ui.wait(timeout=4)
-        p=dict(epoch=view['epoch'],desktop_id=desktop.name,request_id=str(uuid.uuid4()))
+        p=dict(epoch=view['epoch'],desktop_id=desktop.name,request_id=str(uuid.uuid4()),display_context=display_context)
         r=rpc('quick_chat_launch',p);assert r['status']=='requested_unverified', r
         # Sending the same logical request returns its old receipt, not a second launch.
-        assert rpc('quick_chat_launch',p)==r
-        status=rpc('quick_chat_launch_status',{k:p[k] for k in ['epoch','request_id']}); assert status==r
+        assert rpc('quick_chat_launch',p)['request_id']==p['request_id']
+        def terminal_receipt(params):
+            status=rpc('quick_chat_launch_status',{k:params[k] for k in ['epoch','request_id']})
+            if status['terminal']:return status
+            return None
+        await_(lambda:terminal_receipt(p),10)
+        status=terminal_receipt(p)
+        assert status['status']=='unverifiable', status  # no configured StartupWMClass
+        assert rpc('quick_chat_launch',p)==status
+        fail_request=dict(p,desktop_id=failure.name,request_id=str(uuid.uuid4()))
+        rpc('quick_chat_launch',fail_request)
+        await_(lambda:terminal_receipt(fail_request),10)
+        failure_status=terminal_receipt(fail_request)
+        assert failure_status['status'] in ('failed','unverifiable','unknown'), failure_status
+        assert rpc('quick_chat_launch',fail_request)==failure_status
         await_(lambda:(home/'mapped.log').exists());time.sleep(.25)
         assert (home/'mapped.log').read_text()=='frame\n'
         rpc('module_rpc',{'domain':'execution_hub','action':'set_security_mode','payload':{'mode':'strict'}})
@@ -86,7 +104,7 @@ app.connect("activate",activate);app.run([])
         rpc('module_rpc',{'domain':'execution_hub','action':'set_security_mode','payload':{'mode':'balanced'}})
         desktop.unlink()
         assert rpc('quick_chat_launch',dict(p,request_id=str(uuid.uuid4())))['status']=='denied'
-        print('Q08: exact indexed ID, policy → GIO accepted, independently observed GTK frame, repeated receipt no second launch, removed candidate refused. Isolated nested fixture, not L3.')
+        print('Q08: exact indexed ID, policy → GIO accepted, independently observed GTK frame, bounded terminal receipt even for silent failing executable, repeated receipt no second launch, removed candidate refused. Isolated nested fixture, not L3.')
     finally:
         daemon.terminate();daemon.wait(timeout=4)
 if __name__=="__main__":main()

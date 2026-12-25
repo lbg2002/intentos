@@ -9,7 +9,7 @@ use intentos_protocol::{CapabilityCall, ExecutionStatus, InvocationOrigin, UiRpc
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,6 +18,7 @@ use uuid::Uuid;
 const TTL: Duration = Duration::from_secs(120);
 const LIMIT: usize = 4096;
 const RECEIPTS: usize = 512;
+const VERIFY_TTL: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Serialize)]
 struct Entry {
@@ -169,6 +170,8 @@ struct Snapshot {
     by_id: HashMap<String, usize>,
     receipts: HashMap<Uuid, (String, Value)>,
     dispatched: HashSet<Uuid>,
+    opened: HashMap<Uuid, Instant>,
+    displays: HashMap<Uuid, DisplayContext>,
 }
 #[derive(Default)]
 pub(crate) struct Picker(Mutex<Option<Snapshot>>);
@@ -192,6 +195,8 @@ impl Picker {
                 by_id,
                 receipts: HashMap::new(),
                 dispatched: HashSet::new(),
+                opened: HashMap::new(),
+                displays: HashMap::new(),
             });
         }
         let s = guard.as_ref().unwrap();
@@ -205,9 +210,16 @@ impl Picker {
             .as_mut()
             .filter(|s| s.epoch == p.epoch && s.since.elapsed() < TTL)
             .ok_or_else(|| anyhow::anyhow!("候选已过期，请刷新后重新选择"))?;
-        if let Some((id, v)) = s.receipts.get(&p.request_id) {
+        if let Some((id, v)) = s.receipts.get_mut(&p.request_id) {
             if id != &p.desktop_id {
                 bail!("请求身份与原选择不符")
+            }
+            if v["terminal"] != true
+                && s.opened
+                    .get(&p.request_id)
+                    .is_none_or(|at| at.elapsed() >= VERIFY_TTL)
+            {
+                *v = state("unverifiable", "核验超时；不重发", p.request_id);
             }
             return Ok(Some(v.clone()));
         }
@@ -217,6 +229,9 @@ impl Picker {
         if !s.by_id.contains_key(&p.desktop_id) {
             bail!("未在本次目录中选择该应用")
         }
+        let display = DisplayContext::validated(p.display_context.as_ref());
+        s.displays.insert(p.request_id, display);
+        s.opened.insert(p.request_id, Instant::now());
         s.receipts.insert(
             p.request_id,
             (
@@ -226,7 +241,7 @@ impl Picker {
         );
         Ok(None)
     }
-    pub(crate) fn selection(&self, req: &str, id: &str) -> Option<FileIdentity> {
+    pub(crate) fn selection(&self, req: &str, id: &str) -> Option<(FileIdentity, DisplayContext)> {
         let req = Uuid::parse_str(req).ok()?;
         let mut g = self.0.lock().ok()?;
         let s = g.as_mut()?;
@@ -238,23 +253,195 @@ impl Picker {
         {
             return None;
         }
-        Some(s.rows[*s.by_id.get(id)?].file.clone())
+        Some((
+            s.rows[*s.by_id.get(id)?].file.clone(),
+            s.displays.get(&req)?.clone(),
+        ))
     }
     fn status(&self, p: &Status) -> Value {
-        self.0
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.as_ref()
-                    .filter(|s| s.epoch == p.epoch)
-                    .and_then(|s| s.receipts.get(&p.request_id))
-                    .map(|(_, v)| v.clone())
-            })
-            .unwrap_or_else(|| state("unknown", "无本次记录；不重发", p.request_id))
+        if let Ok(mut guard) = self.0.lock()
+            && let Some(s) = guard.as_mut().filter(|s| s.epoch == p.epoch)
+            && let Some((_, receipt)) = s.receipts.get_mut(&p.request_id)
+        {
+            if receipt["terminal"] != true
+                && s.opened
+                    .get(&p.request_id)
+                    .is_none_or(|at| at.elapsed() >= VERIFY_TTL)
+            {
+                *receipt = state(
+                    "unverifiable",
+                    "未能在限定时间核实启动；不会重发。请使用系统应用列表核对。",
+                    p.request_id,
+                );
+            }
+            return receipt.clone();
+        }
+        state("unknown", "无本次记录；不重发", p.request_id)
+    }
+
+    fn finish(&self, epoch: Uuid, id: Uuid, v: Value) {
+        if let Ok(mut guard) = self.0.lock()
+            && let Some(s) = guard.as_mut().filter(|s| s.epoch == epoch)
+            && let Some((_, receipt)) = s.receipts.get_mut(&id)
+            && receipt["terminal"] != true
+        {
+            *receipt = v;
+        }
+    }
+
+    fn selected_file(&self, p: &Launch) -> Option<(FileIdentity, DisplayContext)> {
+        let guard = self.0.lock().ok()?;
+        let s = guard.as_ref().filter(|s| s.epoch == p.epoch)?;
+        Some((
+            s.rows.get(*s.by_id.get(&p.desktop_id)?)?.file.clone(),
+            s.displays.get(&p.request_id)?.clone(),
+        ))
     }
 }
 fn state(k: &str, m: &str, id: Uuid) -> Value {
-    json!({"status":k,"message":m,"request_id":id})
+    json!({"status":k,"message":m,"request_id":id,"terminal":!matches!(k,"pending"|"requested_unverified")})
+}
+
+// Only an explicit StartupWMClass in the exact selected desktop entry can be compared
+// with stable X11 window ids. No title matching, process-argument reading, tray or AT-SPI
+// guesses: native Wayland without such evidence remains honestly unverified.
+fn startup_wm_class(text: &str) -> Option<String> {
+    let mut desktop = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            desktop = line == "[Desktop Entry]";
+        }
+        if desktop && let Some(v) = line.strip_prefix("StartupWMClass=") {
+            if !v.is_empty()
+                && v.len() <= 128
+                && v.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+            {
+                return Some(v.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+async fn window_ids(class: &str, display: &DisplayContext) -> Option<HashSet<String>> {
+    let mut cmd = std::process::Command::new("/usr/bin/wmctrl");
+    cmd.arg("-lx");
+    crate::broker::configure_clean_desktop_command(&mut cmd);
+    display.apply(&mut cmd);
+    let mut cmd = tokio::process::Command::from(cmd);
+    cmd.stdout(std::process::Stdio::piped()).kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_millis(500), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = std::str::from_utf8(&out.stdout).ok()?;
+    Some(class_window_ids(raw, class))
+}
+fn class_window_ids(raw: &str, class: &str) -> HashSet<String> {
+    raw.lines()
+        .filter_map(|line| {
+            let mut cols = line.split_whitespace();
+            let id = cols.next()?;
+            let _ = cols.next()?;
+            let wm = cols.next()?;
+            let cls = wm.rsplit('.').next()?;
+            (id.starts_with("0x")
+                && id[2..].chars().all(|c| c.is_ascii_hexdigit())
+                && (wm.eq_ignore_ascii_case(class) || cls.eq_ignore_ascii_case(class)))
+            .then(|| id.to_owned())
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DisplayContext {
+    wayland: Option<String>,
+    x11: Option<String>,
+}
+impl DisplayContext {
+    fn validated(proposed: Option<&Self>) -> Self {
+        let fallback = Self {
+            wayland: std::env::var("WAYLAND_DISPLAY").ok(),
+            x11: std::env::var("DISPLAY").ok(),
+        };
+        let proposed = proposed.unwrap_or(&fallback);
+        let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).ok();
+        let wayland = proposed
+            .wayland
+            .as_deref()
+            .filter(|name| {
+                if name.is_empty()
+                    || name.len() > 64
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    return false;
+                }
+                let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                else {
+                    return false;
+                };
+                let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+                    return false;
+                };
+                if !meta.is_dir() || Some(meta.uid()) != uid || meta.mode() & 0o077 != 0 {
+                    return false;
+                }
+                // Runtime directory must be the canonical path, not a symlink ancestor.
+                if std::fs::canonicalize(&dir).ok().as_ref() != Some(&dir) {
+                    return false;
+                }
+                std::fs::symlink_metadata(dir.join(name))
+                    .is_ok_and(|m| m.file_type().is_socket() && Some(m.uid()) == uid)
+            })
+            .map(str::to_owned);
+        let x11 = proposed
+            .x11
+            .as_deref()
+            .filter(|name| {
+                let Some(rest) = name.strip_prefix(':') else {
+                    return false;
+                };
+                let mut parts = rest.split('.');
+                let Some(n) = parts.next() else {
+                    return false;
+                };
+                let digits = |s: &str| {
+                    !s.is_empty() && s.len() <= 5 && s.bytes().all(|c| c.is_ascii_digit())
+                };
+                if !digits(n) || parts.next().is_some_and(|s| !digits(s)) || parts.next().is_some()
+                {
+                    return false;
+                }
+                std::fs::symlink_metadata(Path::new("/tmp/.X11-unix").join(format!("X{}", n)))
+                    .is_ok_and(|m| {
+                        m.file_type().is_socket() && (m.uid() == 0 || Some(m.uid()) == uid)
+                    })
+            })
+            .map(str::to_owned);
+        Self { wayland, x11 }
+    }
+    pub(crate) fn present(&self) -> bool {
+        self.wayland.is_some() || self.x11.is_some()
+    }
+    pub(crate) fn apply(&self, cmd: &mut std::process::Command) {
+        cmd.env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY");
+        if let Some(name) = &self.wayland {
+            cmd.env("WAYLAND_DISPLAY", name);
+        }
+        if let Some(name) = &self.x11 {
+            cmd.env("DISPLAY", name);
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -262,6 +449,8 @@ struct Launch {
     epoch: Uuid,
     desktop_id: String,
     request_id: Uuid,
+    #[serde(default)]
+    display_context: Option<DisplayContext>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -322,7 +511,7 @@ pub(crate) async fn private_request(core: &Arc<IntentOsCore>, raw: &str) -> Opti
         },
     })
 }
-async fn launch(core: &IntentOsCore, p: Launch) -> Result<Value> {
+async fn launch(core: &Arc<IntentOsCore>, p: Launch) -> Result<Value> {
     match core.quick_chat.reserve(&p) {
         Ok(Some(v)) => return Ok(v),
         Err(e) => return Ok(state("denied", &e.to_string(), p.request_id)),
@@ -347,6 +536,17 @@ async fn launch(core: &IntentOsCore, p: Launch) -> Result<Value> {
         }
         return Ok(denied);
     }
+    let evidence = if let Some((file, display)) = core.quick_chat.selected_file(&p)
+        && file.current(&p.desktop_id)
+        && let Ok(raw) = std::fs::read_to_string(&file.path)
+        && let Some(class) = startup_wm_class(&raw)
+    {
+        window_ids(&class, &display)
+            .await
+            .map(|before| (class, before, display))
+    } else {
+        None
+    };
     let id = p.request_id.to_string();
     let call = CapabilityCall {
         request_id: id.clone(),
@@ -378,11 +578,39 @@ async fn launch(core: &IntentOsCore, p: Launch) -> Result<Value> {
         Ok(BrokerDispatchOutcome::Denied { reason }) => state("denied", &reason, p.request_id),
         Err(_) => state("unknown", "无法核实派发状态；不重发", p.request_id),
     };
-    if let Ok(mut g) = core.quick_chat.0.lock()
-        && let Some(s) = g.as_mut().filter(|s| s.epoch == p.epoch)
-        && let Some(r) = s.receipts.get_mut(&p.request_id)
-    {
-        r.1 = v.clone()
+    core.quick_chat.finish(p.epoch, p.request_id, v.clone());
+    if v["status"] == "requested_unverified" {
+        let (epoch, request_id) = (p.epoch, p.request_id);
+        let core = core.clone();
+        tokio::spawn(async move {
+            let mut verified = false;
+            if let Some((class, before, display)) = evidence {
+                let deadline = Instant::now() + Duration::from_millis(3000);
+                while Instant::now() < deadline {
+                    if let Some(after) = window_ids(&class, &display).await
+                        && after.difference(&before).next().is_some()
+                    {
+                        verified = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            }
+            let v = if verified {
+                state(
+                    "verified",
+                    "已观察到匹配所选应用标识的新增窗口。",
+                    request_id,
+                )
+            } else {
+                state(
+                    "unverifiable",
+                    "桌面已受理，但未能核实窗口出现；不会重发。请使用系统应用列表查验。",
+                    request_id,
+                )
+            };
+            core.quick_chat.finish(epoch, request_id, v);
+        });
     }
     Ok(v)
 }
@@ -413,12 +641,94 @@ mod tests {
         (t, db, picker, f, epoch)
     }
     #[test]
+    fn display_context_rejects_paths_remote_names_and_unowned_absent_socket() {
+        let bad = DisplayContext {
+            wayland: Some("/tmp/untrusted".into()),
+            x11: Some("remote:0".into()),
+        };
+        assert!(!DisplayContext::validated(Some(&bad)).present());
+        let bad = DisplayContext {
+            wayland: Some("wayland-qc-absent-9174".into()),
+            x11: Some(":99999".into()),
+        };
+        assert!(!DisplayContext::validated(Some(&bad)).present());
+        assert!(
+            serde_json::from_value::<DisplayContext>(
+                json!({"wayland":"wayland-0","xauthority":"/some/path"})
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn launch_receipt_has_bounded_terminal_and_only_exact_window_identity() {
+        let (_t, _db, p, _file, epoch) = setup();
+        let req = Launch {
+            epoch,
+            desktop_id: "safe.desktop".into(),
+            display_context: None,
+            request_id: Uuid::new_v4(),
+        };
+        p.reserve(&req).unwrap();
+        assert!(
+            p.selection(&req.request_id.to_string(), "safe.desktop")
+                .is_some()
+        );
+        assert!(
+            p.selection(&req.request_id.to_string(), "safe.desktop")
+                .is_none()
+        );
+        p.finish(
+            epoch,
+            req.request_id,
+            state("requested_unverified", "accepted", req.request_id),
+        );
+        assert_eq!(
+            p.status(&Status {
+                epoch,
+                request_id: req.request_id
+            })["terminal"],
+            false
+        );
+        p.0.lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .opened
+            .insert(req.request_id, Instant::now() - VERIFY_TTL);
+        let done = p.status(&Status {
+            epoch,
+            request_id: req.request_id,
+        });
+        assert_eq!(done["terminal"], true);
+        assert_eq!(done["status"], "unverifiable");
+        p.finish(
+            epoch,
+            req.request_id,
+            state("verified", "late", req.request_id),
+        );
+        assert_eq!(p.reserve(&req).unwrap().unwrap(), done);
+        assert_eq!(
+            startup_wm_class(
+                "[Desktop Entry]\nStartupWMClass=Fixture\n[Desktop Action A]\nStartupWMClass=Other"
+            ),
+            Some("fixture".into())
+        );
+        assert!(startup_wm_class("[Desktop Action A]\nStartupWMClass=Other").is_none());
+        let ids = class_window_ids(
+            "0x123 0 fixture.Fixture host ignored title\n0x234 0 unrelated.NotFixture host Fixture title",
+            "fixture",
+        );
+        assert_eq!(ids, HashSet::from(["0x123".into()]));
+    }
+
+    #[test]
     fn explicit_identity_and_at_most_once() {
         let (_t, _db, p, _f, epoch) = setup();
         let req = Launch {
             epoch,
             request_id: Uuid::new_v4(),
             desktop_id: "safe.desktop".into(),
+            display_context: None,
         };
         assert!(p.reserve(&req).unwrap().is_none());
         assert_eq!(p.reserve(&req).unwrap().unwrap()["status"], "pending");
@@ -439,20 +749,21 @@ mod tests {
             epoch,
             request_id: Uuid::new_v4(),
             desktop_id: "safe.desktop".into(),
+            display_context: None,
         };
         p.reserve(&req).unwrap();
         let sel = p
             .selection(&req.request_id.to_string(), &req.desktop_id)
             .unwrap();
-        assert!(sel.current(&req.desktop_id));
+        assert!(sel.0.current(&req.desktop_id));
         assert!(
             p.selection(&req.request_id.to_string(), &req.desktop_id)
                 .is_none()
         );
         std::fs::write(&f, "changed").unwrap();
-        assert!(!sel.current(&req.desktop_id));
+        assert!(!sel.0.current(&req.desktop_id));
         std::fs::remove_file(f).unwrap();
-        assert!(!sel.current(&req.desktop_id));
+        assert!(!sel.0.current(&req.desktop_id));
         p.0.lock().unwrap().as_mut().unwrap().since = Instant::now() - TTL;
         assert!(p.reserve(&req).is_err());
         assert_ne!(p.snapshot(&db).unwrap()["epoch"], epoch.to_string());
@@ -478,6 +789,7 @@ mod tests {
             epoch,
             request_id,
             desktop_id: "safe".into(),
+            display_context: None,
         };
         assert!(p.reserve(&req).is_err());
     }

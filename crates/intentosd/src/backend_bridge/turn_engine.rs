@@ -1182,12 +1182,11 @@ async fn execute_selected_backend_or_fallback(
                         effect_ledger,
                     ));
                 }
-                tracing::warn!(
-                    "Direct HTTP turn on {}:{} failed before side-effects ({}), attempting CLI or submit_intent fallback",
-                    active.backend,
-                    active.provider,
-                    err
-                );
+                return Err(super::providers_cli::QuickCliUnavailable(format!(
+                    "所选 HTTP 模型无法完成该回合；未更换后端或执行其他本机动作。{}",
+                    SensitiveDataGuard::redact_text(&scrub_text_secrets(&err.to_string())).0
+                ))
+                .into());
             }
         }
     }
@@ -1253,7 +1252,7 @@ async fn execute_selected_backend_or_fallback(
     }
 
     if active.backend == "dsh"
-        || (active.pinned && matches!(active.backend.as_str(), "zcode" | "codex" | "pi"))
+        || (active.pinned && matches!(active.backend.as_str(), "zcode" | "codex" | "pi" | "openai"))
     {
         return Err(super::providers_cli::QuickCliUnavailable(format!(
             "{} 的可用通道不存在；未更换后端。",
