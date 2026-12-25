@@ -19,6 +19,7 @@ sleep 1
 /usr/bin/python3 /source/scripts/test-private-assistant-core-ui.py
 /usr/bin/python3 /lab/reminders-gtk.py
 /usr/bin/python3 /lab/memory-launcher.py
+/usr/bin/python3 /source/scripts/qc-validation/private-agent/launcher-daily-gtk.py
 INNER
 cp "$here/reminders-gtk.py" "$here/memory-launcher.py" "$out/"
 chmod 700 "$out/inside"
