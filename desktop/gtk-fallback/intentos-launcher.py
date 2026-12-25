@@ -696,6 +696,69 @@ def format_context_compression_tag(cc: Any) -> str:
     return f"📉 上下文 {comp_tok} tok ({inc_turns} 轮)"
 
 
+class TurnPreview:
+    """Single-turn, bounded presentation cursor. A gap is permanent until the final RPC."""
+    LIMIT = 16384
+
+    def __init__(self, turn_id):
+        self.turn_id, self.seq, self.text = turn_id, 0, ""
+        self.done = self.gap = self.truncated = False
+
+    def accept(self, snap):
+        if self.done or not isinstance(snap, dict) or not snap.get("found"):
+            return None
+        if snap.get("turn_id") != self.turn_id:
+            return None
+        floor = snap.get("dropped_before_seq", 0)
+        if type(floor) is not int or snap.get("gap") or self.seq < floor:
+            self.gap = True
+        out = None
+        for ev in snap.get("events") or ():
+            if self.gap:
+                break
+            seq = ev.get("seq") if isinstance(ev, dict) else None
+            if type(seq) is not int or ev.get("turn_id", self.turn_id) != self.turn_id:
+                self.gap = True
+                break
+            if seq <= self.seq:
+                continue
+            if seq != self.seq + 1:
+                self.gap = True
+                break
+            self.seq = seq
+            kind = ev.get("event")
+            if kind == "message_delta" and isinstance(ev.get("delta"), str):
+                extra = ev["delta"]
+                self.truncated |= len(self.text) + len(extra) > self.LIMIT
+                self.text = (self.text + extra[-self.LIMIT:])[-self.LIMIT:]
+                out = ("…（较早段落将在结束后展开）\n" if self.truncated else "") + self.text
+            elif not self.text and kind in ("progress", "tool_started"):
+                out = str(ev.get("detail") or ev.get("capability_id") or "")[:240]
+        self.done = self.gap or bool(snap.get("done"))
+        return "增量不完整，正在核对最终答复…" if self.gap else out
+
+
+class LatestFrame:
+    """At most one main-loop callback waiting; never queue a callback per token."""
+    def __init__(self, post, draw):
+        self.lock, self.post, self.draw = threading.Lock(), post, draw
+        self.latest, self.pending = None, False
+
+    def offer(self, value):
+        with self.lock:
+            self.latest = value
+            if self.pending:
+                return
+            self.pending = True
+        self.post(self.flush)
+
+    def flush(self):
+        with self.lock:
+            value, self.pending = self.latest, False
+        self.draw(value)
+        return False
+
+
 def poll_turn_events_sync(turn_id: str, since_seq: int = 0) -> dict[str, Any]:
     """Poll incremental `AgentEvent` stream items (`H10` `poll_turn_events`) for `turn_id`."""
     res = call_module_rpc(
@@ -2312,7 +2375,31 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 box.remove(child)
                 child = nxt
 
+        def _watch_reading_position(self):
+            adj = self.chat_scroll.get_vadjustment()
+            if adj is getattr(self, "_reading_adjustment", None):
+                return
+            self._reading_adjustment = adj
+            self._follow_chat = True
+            def changed(a):
+                self._follow_chat = a.get_upper() - a.get_page_size() - a.get_value() <= 36
+                jump.set_visible(not self._follow_chat)
+            jump = Gtk.Button(label="回到最新")
+            jump.set_halign(Gtk.Align.END)
+            jump.set_visible(False)
+            def resume(_):
+                self._follow_chat = True
+                self._scroll_to_bottom()
+                jump.set_visible(False)
+            jump.connect("clicked", resume)
+            parent = self.chat_scroll.get_parent()
+            if isinstance(parent, Gtk.Box):
+                parent.insert_child_after(jump, self.chat_scroll)
+            adj.connect("value-changed", changed)
+
         def _scroll_to_bottom(self) -> bool:
+            if not getattr(self, "_follow_chat", True):
+                return False
             adj = self.chat_scroll.get_vadjustment()
             if adj is not None:
                 adj.set_value(max(0.0, adj.get_upper() - adj.get_page_size()))
@@ -2384,7 +2471,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             dot.set_sensitive(False)
             bub.append(dot)
 
-            lbl = Gtk.Label(label="正在思考与调度系统能力… (Esc 中止)", xalign=0.0)
+            lbl = Gtk.Label(label="正在思考…（Ctrl+. 停止）", xalign=0.0)
             lbl.set_wrap(True)
             lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
             lbl.set_hexpand(True)
@@ -2623,6 +2710,16 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             retry_btn.connect("clicked", lambda _b, q=orig_prompt: self._send_prompt(q))
             meta_row.append(cp_all)
             meta_row.append(retry_btn)
+            edit = Gtk.Button(label="编辑")
+            edit.set_tooltip_text("将原问题放回空白输入框，不会发送")
+            edit.connect("clicked", lambda _: self._set_input_text(orig_prompt)
+                         if not self._get_input_text().strip() else None)
+            more = Gtk.Button(label="继续")
+            more.set_tooltip_text("继续当前会话")
+            more.connect("clicked", lambda _: self._send_prompt("请继续上一条回答。")
+                         if not self._get_input_text().strip() else None)
+            meta_row.append(edit)
+            meta_row.append(more)
             bub.append(meta_row)
 
             def _mount_approval_card(pa_item: dict[str, Any]) -> dict[str, Any]:
@@ -3277,6 +3374,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self._set_clipboard_context("")
             self.mention_bar.set_visible(False)
 
+            self._watch_reading_position()
             self._append_user_bubble(text, bool(clip_ctx))
             placeholder_row = self._append_thinking_placeholder()
 
@@ -3292,57 +3390,29 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             stop_poll = threading.Event()
 
             def _poll_events_worker() -> None:
-                since_seq = 0
-                streamed_preview = ""
-                delay = 0.1
-                while not stop_poll.wait(delay):
-                    if token != self.active_turn_token:
-                        break
+                cursor = TurnPreview(client_turn_id)
+                delay = 0.06
+                while not stop_poll.wait(delay) and token == self.active_turn_token:
                     try:
-                        snap = poll_turn_events_sync(client_turn_id, since_seq)
+                        snap = poll_turn_events_sync(client_turn_id, cursor.seq)
                     except (OSError, ValueError, TimeoutError):
                         snap = {}
                     if stop_poll.is_set() or token != self.active_turn_token:
                         break
-                    gap = snap.get("gap") or since_seq < (snap.get("dropped_before_seq") or 0)
-                    events = snap.get("events") if isinstance(snap.get("events"), list) else []
-                    new_text: str | None = None
-                    for ev in events:
-                        if not isinstance(ev, dict):
-                            continue
-                        seq = int(ev.get("seq") or 0)
-                        if seq <= since_seq:
-                            continue
-                        if gap or seq != since_seq + 1:
-                            gap = True
-                            break
-                        since_seq = seq
-                        ev_name = str(ev.get("event") or "")
-                        if ev_name == "message_delta" and ev.get("delta"):
-                            streamed_preview = (streamed_preview + str(ev["delta"]))[-261:]
-                            new_text = (
-                                f"…{streamed_preview[-260:]}"
-                                if len(streamed_preview) > 260
-                                else streamed_preview
-                            )
-                        elif ev_name == "tool_started" and ev.get("capability_id") and not streamed_preview:
-                            new_text = f"⚡ 正在执行能力 {ev['capability_id']}… (Esc 中止)"
-                        elif ev_name == "progress" and ev.get("detail") and not streamed_preview:
-                            new_text = f"✦ {ev['detail']} (Esc 中止)"
-                    if gap:
-                        new_text = "正在同步完整结果…"
-                    if new_text is not None:
-                        def _apply_lbl(txt_val: str = new_text) -> bool:
-                            lbl_w = getattr(placeholder_row, "_thinking_lbl", None)
-                            if lbl_w is not None and placeholder_row.get_parent() is not None and token == self.active_turn_token:
-                                lbl_w.set_text(txt_val)
-                                self._scroll_to_bottom()
-                            return False
-                        GLib.idle_add(_apply_lbl)
-                    if gap or snap.get("done"):
+                    value = cursor.accept(snap)
+                    if value is not None:
+                        frame.offer(value)
+                    if cursor.done:
                         break
-                    delay = 0.06 if events else min(1.0, delay * 2)
+                    delay = 0.06 if snap.get("events") else min(1.0, delay * 2)
 
+            def draw_preview(value):
+                if (not stop_poll.is_set() and token == self.active_turn_token
+                        and placeholder_row.get_parent() is not None):
+                    placeholder_row._thinking_lbl.set_text(value)
+                    self._scroll_to_bottom()
+
+            frame = LatestFrame(GLib.idle_add, draw_preview)
             threading.Thread(target=_poll_events_worker, daemon=True).start()
 
             def _worker() -> None:
