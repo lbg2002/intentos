@@ -123,6 +123,8 @@ print("fixture:"+json.dumps([m in data for m in {(USER,ASSISTANT,PROJECT,PREF)!r
             assert r["task_status"]=="failed"
             assert len(rpc("list_memories"))==4
             remember("忘记我的名字")
+            before_restart=ask("请记住，我叫"+USER,sid=sid,turn=tid)
+            assert before_restart["task_status"]=="failed" and USER not in before_restart["reply"]
             p.terminate();p.wait(timeout=8);p,path=start()
             assert len(rpc("list_memories"))==3
             r=ask("请记住，我叫"+USER,sid=sid,turn=tid)

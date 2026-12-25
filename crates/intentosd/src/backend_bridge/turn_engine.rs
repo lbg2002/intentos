@@ -776,7 +776,9 @@ async fn send_quick_chat_turn_with_options_in_scope(
         complete_turn_atomic(
             &turn_handle,
             response.clone(),
-            has_explicit_turn_id && privacy.allows_replay_cache(),
+            // Never return an old success after an edit, revocation or tombstone.
+            // The durable transaction rechecks identity and contents on every retry.
+            false,
         );
         return Ok(response);
     }
