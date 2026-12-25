@@ -57,6 +57,7 @@ class QuickSurface:
         self.retry_catalog_after = 0.0
         self.generation = 0
         self.selection = -1
+        self.template_choices = []
         self.listed = []
         self.flight = None
         self.verification = None
@@ -275,6 +276,8 @@ class QuickSurface:
 
         self._add_menu_sep()
         self._add_menu_item("随问设置", "emblem-system-symbolic", self.show_settings, "Ctrl+,")
+        if hasattr(app, "_confirm_quit"):
+            self._add_menu_item("退出随问", "application-exit-symbolic", app._confirm_quit, "Ctrl+Q")
 
     def set_compact_model_label(self, text):
         if hasattr(self, "compact_model_btn") and self.compact_model_btn is not None:
@@ -777,6 +780,7 @@ class QuickSurface:
             self.render_source = 0
         self.generation += 1
         self.selection = -1
+        self.template_choices = []
         self.listed = []
         self.candidates.set_visible(False)
         self._sync_expanded_class()
@@ -852,6 +856,7 @@ class QuickSurface:
     def render(self):
         self.render_source = 0
         self.a._clear_box(self.candidates)
+        self.template_choices = []
         self.listed = []
         self.selection = -1
         if not self.compact or self.a.composing or self.a.turn_busy or not self.a.win.get_visible():
@@ -868,7 +873,8 @@ class QuickSurface:
                 self.put("正在读取快捷模板…",lambda:None,icon="dialog-information-symbolic",pixel_size=18)
             else:
                 for item in slash[:6]:
-                    self.put(item["label"],lambda i=item:self.use_template(gen,q,i),item["slash"]+" · 填入草稿",icon="starred-symbolic",pixel_size=20)
+                    btn = self.put(item["label"],lambda i=item:self.use_template(gen,q,i),item["slash"]+" · 填入草稿",icon="starred-symbolic",keycap="↵",pixel_size=20)
+                    self.template_choices.append((item, btn))
             self.candidates.set_visible(self.candidates.get_first_child() is not None)
             self._sync_expanded_class()
             return False
@@ -949,17 +955,18 @@ class QuickSurface:
     def key(self, key):
         if not self.compact or self.a.composing:
             return False
-        if key in (Gdk.KEY_Up, Gdk.KEY_Down) and self.listed:
+        choices = self.template_choices or self.listed
+        if key in (Gdk.KEY_Up, Gdk.KEY_Down) and choices:
             if self.selection >= 0:
-                prev_btn = self.listed[self.selection][1]
+                prev_btn = choices[self.selection][1]
                 prev_btn.remove_css_class("qc-selected")
                 if getattr(prev_btn, "_qc_keycap", None) is not None:
                     prev_btn._qc_keycap.set_visible(False)
             if self.selection >= 0:
-                self.selection = (self.selection + (1 if key == Gdk.KEY_Down else -1)) % len(self.listed)
+                self.selection = (self.selection + (1 if key == Gdk.KEY_Down else -1)) % len(choices)
             else:
-                self.selection = 0 if key == Gdk.KEY_Down else len(self.listed) - 1
-            cur_btn = self.listed[self.selection][1]
+                self.selection = 0 if key == Gdk.KEY_Down else len(choices) - 1
+            cur_btn = choices[self.selection][1]
             cur_btn.add_css_class("qc-selected")
             if getattr(cur_btn, "_qc_keycap", None) is not None:
                 cur_btn._qc_keycap.set_visible(True)
@@ -978,6 +985,9 @@ class QuickSurface:
         if slash is not None:
             if self.prompt_loading:
                 self.short_notice("正在读取模板，请稍后选择")
+                return True
+            if not explicit_send and 0 <= self.selection < len(self.template_choices):
+                self.use_template(self.generation, q, self.template_choices[self.selection][0])
                 return True
             exact=[x for x in slash if x["slash"]==q.lower()]
             if not exact and len(slash)==1 and q!="/":

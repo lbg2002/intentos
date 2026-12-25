@@ -950,6 +950,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             super().__init__(application_id="org.intentos.Launcher", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
             self.layout = "classic"
             self.activation_epoch = 0
+            self.draft_revision = 0
+            self.quit_dialog = None
             self.screen_locked = False
             try:
                 from quick_chat_notifications import TurnNotifications
@@ -1280,6 +1282,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
             cfg_btn = _ov_btn("打开设置", lambda _b: launch_settings_window())
             cfg_btn.set_tooltip_text("打开 IntentOS 设置中心")
+            _ov_btn("退出随问 (Ctrl+Q)", lambda _b: self._confirm_quit())
 
             close_btn = Gtk.Button(icon_name="window-close-symbolic")
             close_btn.add_css_class("intentos-icon-btn")
@@ -1501,7 +1504,52 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             if self.screen_locked and getattr(self, "win", None):
                 self._hide_window()
 
+        def _quit_blocked(self):
+            # Only evaluated for the local quit gesture. No polling, public
+            # status method, draft inspection by another process or disk write.
+            return (self.turn_busy or self.voice_recording or self.voice_transcribing
+                    or self.composing or self.screen_locked
+                    or self.quick_surface.flight or self.quick_surface.verification
+                    or any(t is not threading.main_thread() and t.is_alive()
+                           and not t.name.startswith("Dummy-") for t in threading.enumerate())
+                    or (self._last_approval_ui_bundle or {}).get("app_card") is not None
+                    and self._last_approval_ui_bundle["app_card"].has_css_class("intentos-inline-approval")
+                    and self._last_approval_ui_bundle["app_card"].get_root() is not None)
+
+        def _confirm_quit(self):
+            existing = self.quit_dialog
+            if existing:
+                existing.present()
+                return
+            blocked = self._quit_blocked()
+            draft = bool(self.input_buf.get_char_count() or self.clipboard_context)
+            stamp = (self.session_id, self.activation_epoch, self.draft_revision)
+            dialog = Gtk.Dialog(title="退出随问", transient_for=self.win, modal=True)
+            self.quit_dialog = dialog
+            label = Gtk.Label(label=("请先完成当前操作，再退出随问。" if blocked else
+                ("未发送的输入或附件不会保存。退出随问？" if draft else
+                 "退出随问窗口？下次可用快捷键重新打开。") +
+                (" 无痕会话也将结束。" if self.incognito else "")), wrap=True)
+            for side in ("top", "bottom", "start", "end"):
+                getattr(label, "set_margin_" + side)(16)
+            dialog.get_content_area().append(label)
+            dialog.add_button("返回" if blocked else "取消", Gtk.ResponseType.CANCEL)
+            if not blocked:
+                dialog.add_button("放弃草稿并退出" if draft else "退出随问", Gtk.ResponseType.ACCEPT)
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).grab_focus()
+            def answer(d, response):
+                self.quit_dialog = None
+                d.destroy()
+                if (not blocked and response == Gtk.ResponseType.ACCEPT and self.win.get_visible()
+                        and not self._quit_blocked() and stamp == (self.session_id, self.activation_epoch, self.draft_revision)):
+                    self.quit()
+            dialog.connect("response", answer)
+            dialog.present()
+
         def _hide_window(self):
+            if self.quit_dialog:
+                self.quit_dialog.response(Gtk.ResponseType.CANCEL)
             self.activation_epoch += 1
             self.quick_surface.hide_choices()
             self.win.set_visible(False)
@@ -2585,6 +2633,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self._apply_theme(not self.light_theme)
 
         def _set_clipboard_context(self, text: str) -> None:
+            self.draft_revision += 1
             cleaned = text.strip()
             self.clipboard_context = cleaned
             if cleaned:
@@ -3680,6 +3729,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.suppress_buffer_signal = False
 
         def on_input_buffer_changed(self, _buf: Gtk.TextBuffer) -> None:
+            self.draft_revision += 1
             txt = self._get_input_text()
             self.placeholder_lbl.set_visible(len(txt) == 0)
             if hasattr(self,"quick_surface"):
@@ -3799,6 +3849,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
             if self.composing:
                 return False
+            if ctrl and keyval in (Gdk.KEY_q, Gdk.KEY_Q):
+                self._confirm_quit()
+                return True
             if ctrl and bool(state & Gdk.ModifierType.SHIFT_MASK) and keyval in (Gdk.KEY_p,Gdk.KEY_P):
                 self._qc_insert_template()
                 return True
