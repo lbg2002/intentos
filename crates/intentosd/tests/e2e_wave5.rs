@@ -160,7 +160,7 @@ async fn mock_wave5_approval_chat_completions(
         if is_followup {
             assert!(
                 tool_content.contains("secret_report_appendix.md"),
-                "Follow-up session-granted tool output must contain secret_report_appendix.md, got: {}",
+                "Newly authorized follow-up tool output must contain secret_report_appendix.md, got: {}",
                 tool_content
             );
             Json(json!({
@@ -170,7 +170,7 @@ async fn mock_wave5_approval_chat_completions(
                     "index": 0,
                     "message": {
                         "role": "assistant",
-                        "content": "已在会话放行目录直接找到附件 secret_report_appendix.md！"
+                        "content": "已在授权目录找到附件 secret_report_appendix.md！"
                     },
                     "finish_reason": "stop"
                 }]
@@ -202,7 +202,7 @@ async fn mock_wave5_approval_chat_completions(
                 "index": 0,
                 "message": {
                     "role": "assistant",
-                    "content": "<think>继续在已放行的目录检索附件</think>",
+                    "content": "<think>继续检索附件，是否已授权由 Broker 决定</think>",
                     "tool_calls": [{
                         "id": "call_wave5_search_2",
                         "type": "function",
@@ -429,10 +429,48 @@ async fn wave5_test1_approval_resumes_llm_turn_with_tool_data_and_enters_session
         persisted_msgs
     );
 
-    // Step 3: Follow-up turn searching the SAME session-granted outside directory succeeds immediately WITHOUT approval!
+    // QC-05: a session grant authorizes the identical capability and arguments, not every
+    // new query under a shared directory. First replay the same intent in the owning session.
+    let turn_same = send_quick_chat_turn_with_options(
+        &core,
+        &json!({
+            "turn_id": "turn_wave5_approve_same",
+            "session_id": "ses_wave5_approve",
+            "text": user_prompt_1,
+            "incognito": false,
+        }),
+        &disc_opts,
+    )
+    .await
+    .unwrap();
+    assert_eq!(turn_same["status"], "completed", "{turn_same}");
+    assert!(turn_same["pending_approval"].is_null());
+    assert!(
+        turn_same["reply_markdown"]
+            .as_str()
+            .unwrap_or("")
+            .contains("secret_report_2026.md")
+    );
+    {
+        let reqs = mock_state.captured_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        let last = reqs[3]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "tool")
+            .unwrap();
+        let data: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
+        assert!(
+            data["data"].to_string().contains("secret_report_2026.md"),
+            "{data}"
+        );
+    }
+
+    // Changed parameters in that very same directory require fresh approval.
     let appendix_file = outside_dir.join("secret_report_appendix.md");
     std::fs::write(&appendix_file, "# 补充附录\n").unwrap();
-
     let turn2 = send_quick_chat_turn_with_options(
         &core,
         &json!({
@@ -446,20 +484,88 @@ async fn wave5_test1_approval_resumes_llm_turn_with_tool_data_and_enters_session
     .await
     .unwrap();
 
+    assert_eq!(turn2["status"], "awaiting_approval", "{turn2}");
     assert_eq!(
-        turn2["status"], "completed",
-        "Session-granted directory must NOT re-prompt for approval: {:?}",
-        turn2
+        mock_state.captured_requests.lock().unwrap().len(),
+        5,
+        "new arguments cannot deliver a tool result before approval"
     );
-    assert!(turn2["pending_approval"].is_null());
+    let pa2 = &turn2["pending_approval"];
+    assert_ne!(pa2["approval_id"], pa["approval_id"]);
+    assert_ne!(pa2["digest"], pa["digest"]);
+
+    let stale = core
+        .handle_trusted_ui_rpc(
+            "wave5-stale-approval".into(),
+            UiRpcRequest::ModuleRpc {
+                domain: "backend_bridge".into(),
+                action: "resume_approved_turn".into(),
+                payload: json!({
+                    "session_id":turn2["session_id"], "approval_id":pa2["approval_id"],
+                    "nonce":pa["nonce"],"digest":pa["digest"],"decision":"once"
+                }),
+            },
+        )
+        .await;
     assert!(
-        turn2["reply_markdown"]
+        !stale.ok,
+        "Original approval must not authorize different search parameters"
+    );
+    assert!(
+        core.policy
+            .peek_pending_approval(pa2["approval_id"].as_str().unwrap())
+            .is_some()
+    );
+    assert_eq!(mock_state.captured_requests.lock().unwrap().len(), 5);
+
+    let resumed2 = call_module_rpc(&core,"backend_bridge","resume_approved_turn",json!({
+        "session_id":turn2["session_id"],"approval_id":pa2["approval_id"],"nonce":pa2["nonce"],"digest":pa2["digest"],"decision":"once"
+    })).await;
+    assert_eq!(resumed2["status"], "completed", "{resumed2}");
+    assert!(resumed2["pending_approval"].is_null());
+    assert!(
+        resumed2["reply_markdown"]
             .as_str()
             .unwrap_or("")
-            .contains("secret_report_appendix.md"),
-        "Follow-up turn reply must contain secret_report_appendix.md: {:?}",
-        turn2["reply_markdown"]
+            .contains("secret_report_appendix.md")
     );
+    {
+        let reqs = mock_state.captured_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 6);
+        let last = reqs[5]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "tool")
+            .unwrap();
+        let data: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
+        assert_eq!(data["approved_by_user"], true);
+        assert!(
+            data["data"]
+                .to_string()
+                .contains("secret_report_appendix.md")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&appendix_file).unwrap(),
+            "# 补充附录\n"
+        );
+    }
+
+    // The original (rather than newly one-shot) query still cannot transfer authorization
+    // into a second session. An explicit denial completes without any tool result.
+    let other = send_quick_chat_turn_with_options(&core,&json!({
+        "turn_id":"turn_wave5_approve_other","session_id":"ses_wave5_other","text":user_prompt_1,"incognito":false
+    }),&disc_opts).await.unwrap();
+    assert_eq!(other["status"], "awaiting_approval", "{other}");
+    assert_eq!(mock_state.captured_requests.lock().unwrap().len(), 7);
+    let cross = &other["pending_approval"];
+    assert_eq!(cross["digest"], pa["digest"]);
+    let denied = call_module_rpc(&core,"backend_bridge","resume_approved_turn",json!({
+        "session_id":other["session_id"],"approval_id":cross["approval_id"],"nonce":cross["nonce"],"digest":cross["digest"],"decision":"deny"
+    })).await;
+    assert_eq!(denied["approval_resolved"], "denied", "{denied}");
+    assert_eq!(mock_state.captured_requests.lock().unwrap().len(), 7);
 }
 
 // =============================================================================
