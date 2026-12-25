@@ -12,6 +12,7 @@
 pub mod broker_bridge;
 pub mod detector;
 mod events;
+mod local_context_skill;
 pub mod providers_cli;
 pub mod providers_http;
 mod trace;

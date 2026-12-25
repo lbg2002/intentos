@@ -814,6 +814,9 @@ async fn send_quick_chat_turn_with_options_in_scope(
     active = active.with_computed_label();
 
     let mut extra_blocks: Vec<ContextBlock> = Vec::new();
+    if let Some(skill) = super::local_context_skill::select(&text, privacy, allow_broker_tools) {
+        extra_blocks.push(skill);
+    }
     let mut memory_hits: Vec<Value> = Vec::new();
     let mut memory_dot: Option<TraceDot> = None;
 
