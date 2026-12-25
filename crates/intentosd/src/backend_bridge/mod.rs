@@ -14,11 +14,11 @@ pub mod detector;
 mod events;
 mod local_context_skill;
 mod local_turn;
+pub(crate) mod outbound_history;
 pub mod providers_cli;
 pub mod providers_http;
 mod trace;
 pub mod turn_checkpoint;
-pub(crate) mod outbound_history;
 pub mod turn_engine;
 
 pub use detector::{
@@ -510,12 +510,13 @@ mod tests {
         assert!(!persisted_raw.contains(secret_key));
         assert!(persisted_raw.contains("deepseek-reasoner"));
 
-        // Execute untainted Quick-Chat turn with memory hit -> verifies `thinking` (gray), `memory` (purple), and `tool_ok` (green + changeset_id)
+        // Reject caller-invented memory hits; the actual tool and thinking
+        // traces below are still expected when their trusted evidence exists.
         let turn_res = send_quick_chat_turn_with_options(
             &core,
             &json!({
                 "text": "屏幕太刺眼了，帮我调到 45%",
-                "memory_hits": [{ "title": "偏好屏幕亮度", "value": "夜间常用 45%" }],
+                "memory_hits": [{ "title": "偏好屏幕亮度", "value": "FORGED_MEMORY_DOT_45" }],
                 "reasoning_effort": "high"
             }),
             &opts,
@@ -549,11 +550,12 @@ mod tests {
                 .contains("工具已成功返回")
         );
 
-        let mem_dot = dots
-            .iter()
-            .find(|d| d["kind"] == "memory")
-            .expect("purple memory dot");
-        assert_eq!(mem_dot["color"], "purple");
+        assert!(
+            dots.iter().all(|d| d["kind"] != "memory"),
+            "untrusted client memory cannot create a receipt"
+        );
+        assert!(turn_res["memory_hits"].as_array().unwrap().is_empty());
+        assert!(!turn_res.to_string().contains("FORGED_MEMORY_DOT_45"));
 
         let tool_dot = dots
             .iter()
@@ -567,6 +569,45 @@ mod tests {
                 .as_str()
                 .is_some_and(|cs| cs.starts_with("cs_"))
         );
+
+        // Positive, reviewed local memory: only a relevant persisted value
+        // creates both a real hit and a purple dot.
+        core.state_db
+            .save_explicit_memory("偏好屏幕亮度", "SYNTHETIC_REVIEWED_BRIGHTNESS_45", None)
+            .unwrap();
+        crate::config_center::handle_module_rpc(
+            &core,
+            "get_domain",
+            json!({"domain_key":"memory_config"}),
+        )
+        .await
+        .unwrap();
+        crate::config_center::handle_module_rpc(&core,"update_domain",json!({
+          "domain_key":"memory_config","data":{"share_explicit_memories":true},"expected_memory_config":{"share_explicit_memories":false}
+        })).await.unwrap();
+        call_counter.store(0, Ordering::SeqCst);
+        let authorized = send_quick_chat_turn_with_options(
+            &core,
+            &json!({
+                "text":"请参考偏好屏幕亮度调至 45%",
+                "task_id":"fixture_reviewed_brightness"
+            }),
+            &opts,
+        )
+        .await
+        .unwrap();
+        let hit = authorized["memory_hits"].as_array().unwrap();
+        assert!(
+            hit.iter()
+                .any(|h| h["value"] == "SYNTHETIC_REVIEWED_BRIGHTNESS_45")
+        );
+        let dot = authorized["trace_dots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["kind"] == "memory")
+            .expect("trusted memory dot");
+        assert_eq!(dot["color"], "purple");
 
         // Also verify untrusted `clipboard_context` taint escalates write/setting to amber `approval` dot!
         call_counter.store(0, Ordering::SeqCst);
