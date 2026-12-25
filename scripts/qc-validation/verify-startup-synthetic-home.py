@@ -1,4 +1,4 @@
-import ctypes, json, os, signal, socket, subprocess, sys,time
+import ctypes, json, os, signal, socket, subprocess, sys,time,tomllib
 from pathlib import Path
 if os.environ.get("HOME")!="/qa-home" or os.environ.get("XDG_RUNTIME_DIR")!="/qa-home/run" or not Path("/qa-fixture/mock.so").is_file():
     raise SystemExit("private fixture only")
@@ -32,7 +32,9 @@ try:
     limit=clock+4
     while time.monotonic()<limit and p.poll() is None:
         try:
-            if call("get_status").get("ok") is True:
+            status=call("get_status")
+            if status.get("ok") is True:
+                out["file_index_state"]=status.get("result",{}).get("file_index_state")
                 out["ready_ms"]=(time.monotonic()-clock)*1000;break
         except (OSError,ValueError):pass
         time.sleep(.02)
@@ -46,6 +48,12 @@ try:
             except (OSError,ValueError):pass
             time.sleep(.05)
     out["mock_hit"]=Path("/qa-fixture/blocked-marker").is_file()
+    cfg=Path("/qa-home/.config/intentos/config.toml")
+    if cfg.is_file():
+        # Only this isolated HOME's synthetic config, never the real user profile.
+        config=tomllib.loads(cfg.read_text())
+        out["explicit_authorized_root_count"]=len(config["authorized_directories"])
+
     if watch_fd is not None:
         try:
             out["slow_dir_kernel_event"]=bool(os.read(watch_fd,4096))
