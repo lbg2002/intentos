@@ -1,5 +1,6 @@
 """A bounded, in-memory presentation index; never scans, executes or sends a prompt."""
 from dataclasses import dataclass
+import heapq
 from decimal import Decimal, DecimalException, localcontext
 import ast
 import operator
@@ -56,11 +57,18 @@ class Catalog:
             return []
         scored = []
         for row in self.rows:
-            rank = min((0 if q in row.exact else 1 if q == t else 2 if t.startswith(q) else 3 if q in t else 9 for t in row.terms),default=9)
+            rank = 0 if q in row.exact else 1 if q in row.terms else 9
+            if rank == 9:
+                for term in row.terms:
+                    if term.startswith(q):
+                        rank = 2
+                        break
+                    if q in term:
+                        rank = 3
             if rank < 9:
                 priority = -1 if q in ("浏览器","默认浏览器","default browser") and "系统默认浏览器" in row.source else 0
                 scored.append((priority,rank,len(row.title),row.title.casefold(),row.desktop_id,row))
-        return [x[-1] for x in sorted(scored)[:limit]]
+        return [x[-1] for x in heapq.nsmallest(max(0,min(limit,24)),scored)]
 
 
 OPS = {ast.Add:operator.add,ast.Sub:operator.sub,ast.Mult:operator.mul,ast.Div:operator.truediv}
