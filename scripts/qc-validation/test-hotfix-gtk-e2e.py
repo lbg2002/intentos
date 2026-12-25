@@ -44,7 +44,12 @@ desktop=root/"home/.local/share/applications/org.intentos.QaFixture.desktop"
 desktop.write_text("[Desktop Entry]\nType=Application\nName=QA Fixture Utility\nExec=/usr/bin/python3 /fixture/mark-launch.py\n")
 (root/"mark-launch.py").write_text('with open("/fixture/launched-marker","a") as f: f.write("once\\n")\n')
 log=(root/"daemon.log").open("wb")
-daemon=subprocess.Popen(["/binary/intentosd","--repo-root",str(repo),"--base-dir",str(base),"--no-web"],stdout=log,stderr=subprocess.STDOUT)
+daemon_env=dict(os.environ)
+for key in ("WAYLAND_DISPLAY","DISPLAY","XDG_ACTIVATION_TOKEN","DESKTOP_STARTUP_ID"):
+    daemon_env.pop(key,None)
+# Real desktop UI must forward the actual local display context from this private
+# compositor; the simulated systemd-started daemon has no DISPLAY/WAYLAND_DISPLAY.
+daemon=subprocess.Popen(["/binary/intentosd","--repo-root",str(repo),"--base-dir",str(base),"--no-web"],stdout=log,stderr=subprocess.STDOUT,env=daemon_env)
 def rpc(method,params=None,timeout=2):
     with socket.socket(socket.AF_UNIX) as c:
         c.settimeout(timeout);c.connect(str(base/"run/ui.sock"));req={"id":"qa-"+uuid.uuid4().hex,"method":method}
@@ -52,7 +57,7 @@ def rpc(method,params=None,timeout=2):
         c.sendall((json.dumps(req)+"\n").encode());return json.loads(c.makefile("rb").readline())
 def module(domain,action,payload={}):return rpc("module_rpc",{"domain":domain,"action":action,"payload":payload},timeout=12)
 monitor=subprocess.Popen(["dbus-monitor","--session","type='method_call',interface='org.gtk.Notifications',member='AddNotification'","type='method_call',interface='org.freedesktop.Notifications',member='Notify'"],stdout=(root/"notifications.log").open("w"),stderr=subprocess.DEVNULL,env=os.environ)
-out={"case":"native GTK widgets + real isolated daemon + loopback model","steps":[],"model_requests":calls,"complete":False}
+out={"case":"native GTK widgets + real isolated displayless daemon + loopback model","steps":[],"model_requests":calls,"complete":False}
 def save():
     (root/"out.json").write_text(json.dumps(out,ensure_ascii=False,indent=2)+"\n")
 try:
