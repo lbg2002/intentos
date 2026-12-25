@@ -643,6 +643,12 @@ impl TurnBudgetTracker {
 /// read caches upon state mutation, and prevents fallback side-effect replay!
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnEffectLedger {
+    /// Only the live dispatcher may bind a recipient to a verified source chain.
+    #[serde(skip)]
+    pub(crate) outbound_target: Option<String>,
+    /// Version marker for persisted checkpoints; absent on legacy transcripts.
+    #[serde(default)]
+    pub(crate) verified_history_source: bool,
     pub turn_id: String,
     next_step_seq: usize,
     #[serde(default)]
@@ -694,6 +700,8 @@ impl TurnEffectLedger {
     pub fn new(turn_id: impl Into<String>) -> Self {
         Self {
             turn_id: turn_id.into(),
+            outbound_target: None,
+            verified_history_source: false,
             next_step_seq: 0,
             state_epoch: 0,
             records: Vec::new(),
@@ -3496,8 +3504,26 @@ pub(crate) async fn resume_suspended_checkpoint_and_finalize(
         opts.clone()
     };
 
-    let dialect = cp.dialect.clone();
-    let outcome = match dialect {
+    // Authorization permits the one operation, not re-disclosure of an old
+    // model transcript. Finish the approved local step without contacting any
+    // provider when the checkpoint has sensitive or unverified history.
+    let private_or_legacy = !cp.effect_ledger.verified_history_source
+        || cp.data_class != DataClass::Public || !cp.memory_hits.is_empty()
+        || cp.memory_dot.is_some() || cp.extra_blocks.iter().any(|b| !b.content.is_empty()
+            && b.data_class != DataClass::Public);
+    let outcome = if private_or_legacy {
+        let mut r = crate::backend_bridge::broker_bridge::finalize_completed_turn_outcome(
+            core,&cp.active,BackendExecutionMode::OfflineCore,&cp.task_id,&cp.session,
+            &cp.user_text,cp.incognito,cp.taints.clone(),cp.data_class,
+            format!("已处理获批步骤：{}。为保护此前的私密或旧版上下文，未向模型重新发送内容，也未继续排队的操作；如需继续，请重新提出。",step.message),
+            &mut cp.effect_ledger,
+        );
+        if !cp.remaining_tool_calls.is_empty() {
+            r.task_status="partially_completed".to_owned();
+            r.unresolved_goals.push("未续接排队操作，请重新提出。".to_owned());
+        }
+        r
+    } else { match cp.dialect.clone() {
         SuspendedDialectState::OpenAi { messages, tools } => {
             continue_resumed_openai_turn(
                 core,
@@ -3560,7 +3586,7 @@ pub(crate) async fn resume_suspended_checkpoint_and_finalize(
             )
             .await?
         }
-    };
+    }};
 
     if outcome.pending_approval.is_none() {
         cp.effect_ledger.budget_tracker.finish_active_execution();

@@ -235,6 +235,10 @@ pub fn execute_memory_tool_with_policy(
             "apps": [],
         }));
     }
+    if tool_name.trim().replace('.', "_").eq_ignore_ascii_case("memory_search_past_chats") {
+        return Ok(json!({"ok":true,"status":"local_archive_only","count":0,"hits":[],
+            "note":"Local conversation archives are not an authorized model context. Search on-device in History."}));
+    }
     let allow_sync = policy.allows_memory_write() && policy.allows_habit_learning();
     session_rag::execute_memory_tool_with_sync(core, tool_name, args, allow_sync)
 }
@@ -698,6 +702,7 @@ pub async fn handle_module_rpc(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("delete_session 缺少 session_id 参数"))?;
             let deleted = delete_session(&db, session_id)?;
+            core.outbound_history.clear(session_id);
             Ok(json!({
                 "session_id": session_id,
                 "deleted": deleted,
@@ -1203,7 +1208,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(chat_res["ok"], true);
-        assert!(chat_res["count"].as_u64().unwrap() >= 1);
+        assert_eq!(chat_res["status"], "local_archive_only");
+        assert_eq!(chat_res["count"], 0);
 
         // Test remaining RPC actions: ping, get_memory_dashboard, query_personal_memory, session CRUD
         let ping = handle_module_rpc(&core, "ping", json!({})).await.unwrap();

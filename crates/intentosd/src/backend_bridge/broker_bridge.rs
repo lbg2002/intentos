@@ -3439,6 +3439,17 @@ pub fn finalize_completed_turn_outcome(
 
     let (task_status, task_status_str, completed_steps, unresolved_goals, recovery_required) =
         evaluate_turn_goal_evidence(core, user_text, execution_mode, None, effect_ledger);
+    if effective_privacy == PrivacySessionPolicy::Standard && let Some(target)=&effect_ledger.outbound_target {
+        if data_class == DataClass::Public && effect_ledger.records().is_empty() &&
+            effect_ledger.tool_steps_json.is_empty() && effect_ledger.task_steps.is_empty() &&
+            effect_ledger.adapter_actions.is_empty() && effect_ledger.chat_only_blocked_tools.is_empty() &&
+            effect_ledger.trace_dots.iter().all(|d| d.kind!="memory") &&
+            !incognito && execution_mode != BackendExecutionMode::OfflineCore {
+            core.outbound_history.record(&session.session_id,target,user_text,&final_reply);
+        } else {
+            core.outbound_history.clear(&session.session_id);
+        }
+    }
     let changeset_ids = effect_ledger.committed_changeset_ids();
     let task_steps = std::mem::take(&mut effect_ledger.task_steps);
     let last_resource_path = effect_ledger.last_resource_path.take();

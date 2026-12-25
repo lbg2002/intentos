@@ -17,6 +17,7 @@ pub mod providers_cli;
 pub mod providers_http;
 mod trace;
 pub mod turn_checkpoint;
+pub(crate) mod outbound_history;
 pub mod turn_engine;
 
 pub use detector::{

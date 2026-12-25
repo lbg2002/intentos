@@ -713,7 +713,9 @@ impl AgentCoordinator {
             task_id: task_id.to_string(),
             run_token: run_token.clone(),
             model_id: profile.model,
-            history: session.messages.clone(),
+            // Legacy/PI runtime has no verified route-bound transcript. Keep the
+            // local archive intact, but do not forward it or old memory receipts.
+            history: Vec::new(),
             input: ChatMessage {
                 role: "user".into(),
                 content: user_text.to_string(),

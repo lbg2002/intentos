@@ -959,8 +959,9 @@ async fn send_quick_chat_turn_with_options_in_scope(
         ));
     }
 
-    let compressed_history =
-        crate::memory_hub::build_compressed_session_history_with_policy(core, &session, privacy);
+    // The dispatch branch, not the inbound payload or the local archive, selects
+    // the verified history for the actual recipient.
+    let mut compressed_history = crate::memory_hub::CompressedSessionHistory::default();
 
     let task_id = ExecutionContext::new_task_id(privacy);
     core.register_task_privacy_policy(&task_id, privacy);
@@ -1004,7 +1005,7 @@ async fn send_quick_chat_turn_with_options_in_scope(
         &session,
         &text,
         &extra_blocks,
-        &compressed_history,
+        &mut compressed_history,
         &memory_hits,
         memory_dot.as_ref(),
         allow_broker_tools,
@@ -1166,6 +1167,8 @@ async fn send_quick_chat_turn_with_options_in_scope(
         "handoff_command": outcome.handoff_command,
         "pending_approval": outcome.pending_approval,
         "context_compression": compressed_history.stats,
+        "history_scope": "same_target_ordinary_turns_only",
+        "history_note": "仅续接同一模型最近的普通对话；敏感回合、旧归档及其他后端上下文不发送。本地历史保留。",
     });
     apply_outcome_status_fields(&mut response, &outcome, &effect_ledger);
     scrub_json_secrets(&mut response);
@@ -1181,6 +1184,17 @@ async fn send_quick_chat_turn_with_options_in_scope(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn bind_outbound_history(core:&IntentOsCore,session:&SessionState,active:&ActiveBackendSelection,
+    kind:&str,endpoint:&str,privacy:PrivacySessionPolicy, ledger:&mut TurnEffectLedger,
+    history:&mut crate::memory_hub::CompressedSessionHistory) {
+    ledger.verified_history_source=true;
+    if privacy != PrivacySessionPolicy::Standard { return; }
+    let recipient=serde_json::to_string(&(kind,endpoint,&active.backend,&active.provider,&active.model)).unwrap();
+    *history=core.outbound_history.get(&session.session_id,&recipient);
+    ledger.outbound_target=Some(recipient);
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn execute_selected_backend_or_fallback(
     core: &IntentOsCore,
     opts: &DiscoveryOptions,
@@ -1191,7 +1205,7 @@ async fn execute_selected_backend_or_fallback(
     session: &SessionState,
     user_text: &str,
     extra_blocks: &[ContextBlock],
-    compressed_history: &crate::memory_hub::CompressedSessionHistory,
+    compressed_history: &mut crate::memory_hub::CompressedSessionHistory,
     memory_hits: &[Value],
     memory_dot: Option<&TraceDot>,
     allow_broker_tools: bool,
@@ -1227,6 +1241,14 @@ async fn execute_selected_backend_or_fallback(
             strict_incognito,
         )
     {
+        let (kind, endpoint) = match &transport {
+            UpstreamTransport::DirectHttp {base_url,..} => ("http", Some(base_url.clone())),
+            UpstreamTransport::AnthropicHttp {base_url,..} => ("anthropic",Some(base_url.clone())),
+            UpstreamTransport::GatewayLease {..} => ("gateway",core.gateway.resolve_profile("main").ok().map(|(_,p)|p.base_url)),
+        };
+        if let Some(endpoint)=endpoint {
+            bind_outbound_history(core,session,active,kind,&endpoint,privacy,effect_ledger,compressed_history);
+        }
         let res = match transport {
             UpstreamTransport::AnthropicHttp {
                 base_url,
@@ -1335,6 +1357,8 @@ async fn execute_selected_backend_or_fallback(
         && let Some(disc) = catalog.backends.get(&active.backend)
         && disc.binary_path.is_some()
     {
+        let endpoint = format!("{:?}/{:?}",disc.binary_path,active.base_url);
+        bind_outbound_history(core,session,active,"cli",&endpoint,privacy,effect_ledger,compressed_history);
         match run_cli_backend_turn(
             core,
             opts,
