@@ -1674,19 +1674,20 @@ async fn p0_08_ephemeral_read_only_reads_authorized_memories_writes_zero_rows_an
     assert_eq!(qc_res["privacy_policy"], "ephemeral_read_only");
     assert_eq!(read_volume_i64(&core), 52);
 
-    // Verify `EphemeralReadOnly` DID read authorized memories (`open_with.docx` / `OWNER_ONLY_ALPHA_77`)
+    // Local storage authority is not an outbound grant: a temporary turn must not
+    // transmit either an owner archive or a private preference.
     {
         let bodies = st.captured_bodies.lock().unwrap();
         let req0_str = serde_json::to_string(&bodies[0]).unwrap();
         assert!(
-            req0_str.contains("open_with.docx") || req0_str.contains("OWNER_ONLY_ALPHA_77"),
-            "EphemeralReadOnly MUST allow reading authorized Standard memories in prompt context"
+            !req0_str.contains("open_with.docx") && !req0_str.contains("OWNER_ONLY_ALPHA_77"),
+            "owner archive or private preference was disclosed to the temporary provider"
         );
 
         let tool_outputs = st.captured_tool_results.lock().unwrap().join("\n");
         assert!(
-            tool_outputs.contains("OWNER_ONLY_ALPHA_77"),
-            "Forced trusted session_id='ses_owner' must read owner's past chat"
+            !tool_outputs.contains("OWNER_ONLY_ALPHA_77"),
+            "owner archive appeared in a model tool result"
         );
         assert!(
             !tool_outputs.contains("VICTIM_PRIVATE_OMEGA_999"),
@@ -1721,7 +1722,7 @@ async fn p0_08_ephemeral_read_only_reads_authorized_memories_writes_zero_rows_an
     assert_eq!(l2_task.status, TaskStatus::Completed);
     {
         let l2_tools = st.captured_tool_results.lock().unwrap().join("\n");
-        assert!(!l2_tools.contains("VICTIM_PRIVATE_OMEGA_999"));
+        assert!(!l2_tools.contains("VICTIM_PRIVATE_OMEGA_999") && !l2_tools.contains("OWNER_ONLY_ALPHA_77"));
         assert!(l2_tools.contains("隐私策略拦截 (ephemeral_read_only)"));
     }
 
