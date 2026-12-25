@@ -18,7 +18,7 @@ R7000 `~/下载/IntentOS-私人助手-27e44e86807a/`，两种模式二选一：�
 | `intentosctl` | 28,360,944 | `b821ef7b7297552d5b850e9202361109bda590462bcbf06d34a4e1f7889b3414` |
 | `intentosd` | 29,923,400 | `0a40d1d866a4721e9e0d94cdcb97eafa7f2e558429754271c5acc0cb5ada085a` |
 
-在合成旧安装，先从旧守护进程的私有 socket 建立一条普通事实及明确目录授权，结束旧进程，再按实际用户安装器升级启动新版本，核实相同记忆 ID、内容、授权；切回旧版本再读回同一数据。独立 dpkg 环境的安装、重装、卸载和用户数据保留亦通过。该测试不证明阅读了真实用户配置，也不会替换其当前运行进程。真实机器如仍有编辑/审批/草稿，不要强制结束；实际安装状态由该机器的交付回执另记。
+在合成旧安装，先从旧守护进程的私有 socket 建立一条普通事实及明确目录授权，结束旧进程，再按实际用户安装器升级启动新版本，核实相同记忆 ID、内容、授权；切回旧版本再读回同一数据。独立 dpkg 环境的安装、重装、卸载和用户数据保留亦通过。该测试不证明阅读了真实用户配置，也不会替换其当前运行进程。补充[旧悬浮窗保留未发草稿、核心热切换实测](LIVE-OLD-LAUNCHER-27e44e8.md)，证明混合版本的功能兼容；新版悬浮窗独有控件需旧进程自然退出后重新打开。真实机器如仍有编辑/审批/草稿，不要强制结束；实际安装状态由该机器的交付回执另记。
 
 ## 同源验收与限制
 
@@ -43,12 +43,12 @@ R7000 `~/下载/IntentOS-私人助手-27e44e86807a/`，两种模式二选一：�
 
 ## 全仓原始回归与逐项对照
 
-相同 R7000、空 HOME/XDG、隔离 PID/IPC/网络、临时总线、锁定离线依赖。候选 `cargo test --locked --offline --workspace --no-fail-fast`：**257 通过、18 失败、1 原有忽略**；旧源码同等外层隔离：**239 通过、18 失败、1 忽略**。旧源码在单独空 Cargo target 从头构建；先前曾因中性源码路径共用旧指纹出现协议编译不符，该次未计入。两次18个失败名称完全相同，17项的错误信息也一致（忽略线程号/源码行号）。唯一不同为按新权限语义改写的同名 Wave3 文档测试，已做单层正反复测。7个同一方法在受支持的单层正常环境通过，其余11个仍未证实完整通过；不把分开运行的结果混算为一次“全绿”。
+相同 R7000、空 HOME/XDG、隔离 PID/IPC/网络、临时总线、锁定离线依赖。候选 `cargo test --locked --offline --workspace --no-fail-fast`：**257 通过、18 失败、1 原有忽略**；旧源码同等外层隔离：**239 通过、18 失败、1 忽略**。旧源码在单独空 Cargo target 从头构建；先前曾因中性源码路径共用旧指纹出现协议编译不符，该次未计入。两次18个失败名称完全相同，17项的错误信息也一致（忽略线程号/源码行号）。唯一不同为按新权限语义改写的同名 Wave3 文档测试，已做单层正反复测。8个同一方法在受支持的单层正常环境通过，其余10个仍未证实完整通过；不把分开运行的结果混算为一次“全绿”。
 
 | 失败测试（唯一方法名） | 旧源码同环境 | 出错点 / 单层正常环境 |
 |---|---|---|
 | `cli_bwrap_sandbox_blocks_workspace_write_secret_dir_and_cmdline_leak_while_bridging_broker` | 同项未过 | 第二层 userns 探测失败，复杂沙箱专测未在日常会话复测；未开放回退。 |
-| `cli_chat_only_mode_omits_protocol_and_strips_forced_tool_calls_with_zero_broker_exec` | 同项未过 | CLI 启动前 UnverifiedRejected；相邻集成点经单层夹具验证，不算此冻结版同一测试通过。 |
+| `cli_chat_only_mode_omits_protocol_and_strips_forced_tool_calls_with_zero_broker_exec` | 同项未过 | CLI 启动前 UnverifiedRejected；**精确同源单层复验通过**（冻结全仓的同一个 lib 测试二进制，0.33 秒、1/1，203 个被过滤）。 |
 | `test_m1_cli_broker_bridge_executes_tool_call_and_suspends_on_pending_approval` | 同项未过 | 预期合成CLI完成、实际 failed。单层实际核心ZCode正常请求已测，此特定旧测试未复核。 |
 | `e2e_sandboxed_pi_worker_gateway_approval_and_undo` | 同项未过 | worker 未启动，未到 awaiting_approval；**精确单层复验通过**。 |
 | `e2_staging_diff_commit_and_undo_closed_loop` | 同项未过 | 私有挂载未建立；**同冻结源码单层原生测试通过**，只在合成目录 staging/commit/undo。 |
@@ -66,7 +66,7 @@ R7000 `~/下载/IntentOS-私人助手-27e44e86807a/`，两种模式二选一：�
 | `c2_reversible_write_requires_approval_snapshots_changeset_and_undoes_plus_redacts` | 同项未过 | 预期 Exited、实际 Denied。另有真实 E2 合成文件撤销通过；不是此综合场景通过。 |
 | `wave3_e2e_chinese_desktop_docx_chapter_open_and_zero_noise_recall` | 同项未过 | 外层模拟模型收到0次请求。**精确单层复验1/1**（真实假模型至少两次请求、提示不含路径/正文，中文DOCX章节本机有正例）；旧版同名测试查的是不同旧功能，结果不强行等价。 |
 
-独立的单层复测使用同一源码、临时空 HOME/XDG、无真实总线/凭据，保留生产沙箱；不在用户桌面重放可能有副作用的操作。表中没有补测的一律不标通过，不能据此宣称其真实完整行为。
+独立的单层复测使用同一源码、临时空 HOME/XDG、无真实总线/凭据，保留生产沙箱；不在用户桌面重放可能有副作用的操作。补充 CLI 单层使用冻结全仓同一 lib 测试二进制（SHA256 `e4c87e918d6bdcf0a81c0a9e05d0e8af9274f16dba0fdae351fd4a178de20d9c`）独立复验，退出码 0。表中没有补测的一律不标通过，不能据此宣称其真实完整行为。
 
 ### 复核与证据
 
