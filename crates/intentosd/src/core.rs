@@ -3355,11 +3355,9 @@ fn resolve_conversational_memory_entity(
     if recalled.is_empty() {
         recalled = crate::memory_hub::list_recent_mentions(&db, true, None, 5).unwrap_or_default();
     }
+    let scope = crate::memory_hub::recent_files::ContentMetadataAccess::new(core);
     let top = recalled.into_iter().find(|e| {
-        e.canonical_value.starts_with('/')
-            && !core
-                .fs_engine
-                .is_forbidden(std::path::Path::new(&e.canonical_value))
+        crate::memory_hub::session_rag::scoped_mention_name(&scope, e).is_some()
     })?;
 
     // Replace longest matching conversational reference phrase first

@@ -188,13 +188,19 @@ pub fn validate_recent_roots(core: &IntentOsCore, roots: &[String]) -> anyhow::R
 /// Existing document/index results still require their own content-authorized scope.
 /// No recently-opened permission expands that scope. Pure lexical prefilter; callers
 /// performing file IO must continue to use the broker/picker safe descriptor.
-pub struct ContentMetadataAccess<'a>(HistoryAccess<'a>);
+pub struct ContentMetadataAccess<'a>(HistoryAccess<'a>, Vec<PathBuf>);
 impl<'a> ContentMetadataAccess<'a> {
     pub fn new(core: &'a IntentOsCore) -> Self {
-        Self(HistoryAccess::load(core))
+        let roots = core.live_configs.lock().ok().map(|g| {
+            g.0.authorized_directories.iter().filter_map(|r| checked_absolute(r)).collect()
+        }).unwrap_or_default();
+        Self(HistoryAccess::load(core), roots)
     }
     pub fn allowed(&self, path: &Path) -> bool {
         self.0.path_safe(path)
+            && self.1.iter().any(|r| {
+                r != Path::new("/") && path.starts_with(r) && self.0.mounts.same_mount(r, path)
+            })
             && self.0.core.fs_engine.authorized_roots().iter().any(|r| {
                 r != Path::new("/") && path.starts_with(r) && self.0.mounts.same_mount(r, path)
             })

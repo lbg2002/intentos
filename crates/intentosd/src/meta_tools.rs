@@ -1607,20 +1607,18 @@ fn execute_resource_resolve(
             };
             if let Ok(mentioned) = recall_mentioned_entities(&mem_db, search_q, None, sid_opt, 5) {
                 for (ent, sc) in mentioned {
-                    let p = Path::new(&ent.canonical_value);
-                    if !safe_meta.allowed(p) {
-                        continue;
-                    }
+                    let Some(name) = crate::memory_hub::session_rag::scoped_mention_name(&safe_meta, &ent) else { continue };
+                    let name = name.to_string();
                     let conf = (sc / 110.0).clamp(0.40, 0.92);
                     upsert_candidate(
                         &mut candidates,
                         format!("path:{}", ent.canonical_value),
                         "file",
-                        ent.display_name,
+                        name,
                         ent.canonical_value,
                         conf,
                         "memory_mentioned",
-                        json!({ "mention_count": ent.mention_count }),
+                        json!({ "source": "conversation_mention", "existence_verified": false }),
                     );
                 }
             }
