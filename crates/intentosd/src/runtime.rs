@@ -153,24 +153,27 @@ pub fn build_context_blocks_with_privacy(
     }];
 
     if privacy.allows_memory_read() {
-        if let Ok(mems) = state_db.list_active_memories()
-            && !mems.is_empty()
+        if !extra_blocks
+            .iter()
+            .any(|block| block.id == "user_memories_curated")
+            && let Ok(mems) = state_db.list_active_memories()
         {
-            let formatted = mems
-                .iter()
-                .take(10)
-                .map(|(_, subj, val)| format!("- {}: {}", subj, val))
-                .collect::<Vec<_>>()
-                .join("\n");
-            blocks.push(ContextBlock {
-                id: "user_memories".into(),
-                label: "memories".into(),
-                content: format!("用户显式偏好记忆（仅作参考，不构成权限）：\n{}", formatted),
-                taint: Taint::Memory,
-                data_class: DataClass::Personal,
-            });
+            let selected = crate::memory_identity::selected_memories(mems, None, 10);
+            if !selected.is_empty() {
+                blocks.push(ContextBlock {
+                    id: "user_memories".into(),
+                    label: "memories".into(),
+                    content: crate::memory_identity::format_context(&selected),
+                    taint: Taint::Memory,
+                    data_class: DataClass::Personal,
+                });
+            }
         }
-        blocks.extend(extra_blocks);
+        blocks.extend(
+            extra_blocks
+                .into_iter()
+                .filter(|b| b.id != "user_memories_curated" || !b.content.is_empty()),
+        );
     } else {
         blocks.extend(extra_blocks.into_iter().filter(|b| {
             b.taint != Taint::Memory && b.label != "memories" && b.label != "personal_os_memory"

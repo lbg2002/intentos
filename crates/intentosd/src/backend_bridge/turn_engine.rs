@@ -659,6 +659,83 @@ async fn send_quick_chat_turn_with_options_in_scope(
     let mut turn_guard = ActiveTurnDropGuard::new(turn_handle.clone());
     turn_handle.emit_event(AgentEventKind::Started);
 
+    // Explicit direct-user memory commands are local transactions, before any
+    // provider discovery, outbound model call, or generic tool execution.
+    let memory_command = crate::memory_identity::forget_command(&text).or_else(|| {
+        let raw = crate::memory_identity::remember_fact(&text)?;
+        Some(
+            crate::memory_identity::classify_fact(raw).map(|(subject, value)| {
+                // Preserve mature file association parsing without authorizing any launch.
+                if let Some(crate::router::RoutedIntent::SaveExplicitMemory { subject, value }) =
+                    core.router.try_route_explicit_memory(&text)
+                {
+                    return crate::memory_identity::MemoryCommand::Remember { subject, value };
+                }
+                crate::memory_identity::MemoryCommand::Remember { subject, value }
+            }),
+        )
+    });
+    if let Some(command) = memory_command {
+        let result = if !privacy.allows_memory_write() {
+            Err(anyhow::anyhow!(
+                "隐私或只读会话禁止写入/删除长期记忆。请在普通会话明确发起。"
+            ))
+        } else if turn_handle.is_cancelled() {
+            Err(anyhow::anyhow!("回合已取消，未写入记忆。"))
+        } else {
+            command.and_then(|command|{
+                match command {
+                    crate::memory_identity::MemoryCommand::Remember{subject,value}=>{
+                        let config=crate::config_center::store::read_memory_config(core)?;
+                        anyhow::ensure!(config.auto_save_explicit_preferences,"自动保存显式偏好/事实已关闭，请在设置中手动保存。");
+                        let id=core.state_db.save_explicit_memory_for_turn(&subject,&value,&turn_id,&session.session_id)?;
+                        Ok((format!("已保存长期记忆：{} = {}（可在设置中审阅、修改或遗忘）",subject,value),json!({"action":"remember","id":id,"subject":subject,"value":value,"verified":true})))
+                    }
+                    crate::memory_identity::MemoryCommand::Forget{target}=>{
+                        let deleted=core.state_db.delete_memory_for_turn(&target,&turn_id,&session.session_id)?;
+                        anyhow::ensure!(deleted,"未找到这条有效长期记忆，没有删除其他记录。");
+                        Ok((format!("已遗忘指定长期记忆：{}。聊天历史未被删除。",target),json!({"action":"forget","subject_or_id":target,"verified":true})))
+                    }
+                }
+            })
+        };
+        let (ok, message, evidence) = match result {
+            Ok((message, evidence)) => (true, message, evidence),
+            Err(error) => (
+                false,
+                SensitiveDataGuard::redact_text(&scrub_text_secrets(&error.to_string())).0,
+                Value::Null,
+            ),
+        };
+        if ok && privacy.allows_memory_write() {
+            let clean_text = SensitiveDataGuard::redact_text(&text).0;
+            core.sessions
+                .append_turn(&session.session_id, &clean_text, &message, None);
+            let _ = crate::memory_hub::record_turn_once(
+                core,
+                &crate::memory_hub::RecordTurnInput {
+                    session_id: Some(session.session_id.clone()),
+                    user_text: clean_text,
+                    assistant_text: message.clone(),
+                    thinking: None,
+                    tool_steps: vec![],
+                    trace_dots: vec![],
+                    incognito: false,
+                },
+                privacy,
+                Some(&turn_id),
+            );
+        }
+        let response = json!({"turn_id":turn_id,"session_id":session.session_id,"status":if ok{"completed"}else{"failed"},"request_status":"finished","task_status":if ok{"succeeded"}else{"failed"},"backend_used":"local-memory","model_used":"","reply_markdown":message,"reply":message,"trace_dots":[],"memory_hits":[],"memory_operation":evidence,"pending_approval":null,"privacy_policy":privacy});
+        turn_guard.mark_completed();
+        complete_turn_atomic(
+            &turn_handle,
+            response.clone(),
+            has_explicit_turn_id && privacy.allows_replay_cache(),
+        );
+        return Ok(response);
+    }
+
     let catalog = discover_backends_catalog_fast(core, opts).await;
     let mut active = catalog.active.clone();
 
@@ -735,19 +812,41 @@ async fn send_quick_chat_turn_with_options_in_scope(
             });
         }
 
-        if memory_hits.is_empty()
-            && let Ok(explicit_mems) = core.state_db.list_active_memories()
-            && !explicit_mems.is_empty()
-        {
-            for (id, subj, val) in explicit_mems.iter().take(5) {
-                memory_hits.push(json!({
-                    "id": id,
-                    "kind": "preference",
-                    "title": subj,
-                    "value": val,
-                }));
-            }
+        // Explicit saved personal data is separate from file/application RAG.
+        // A marker, even empty, tells the common prompt builder not to add
+        // the older indiscriminate top-ten block.
+        let chosen = crate::config_center::store::read_memory_config(core)
+            .ok()
+            .filter(|c| c.share_explicit_memories)
+            .and_then(|config| {
+                core.state_db.list_active_memories().ok().map(|rows| {
+                    crate::memory_identity::selected_memories(
+                        rows,
+                        Some(&text),
+                        config.max_recalled_memories_per_turn,
+                    )
+                })
+            })
+            .unwrap_or_default();
+        for (id, subject, value) in &chosen {
+            memory_hits
+                .push(json!({"id":id,"kind":"explicit_memory","title":subject,"value":value}));
         }
+        extra_blocks.push(ContextBlock {
+            id: "user_memories_curated".into(),
+            label: "memories".into(),
+            content: if chosen.is_empty() {
+                String::new()
+            } else {
+                crate::memory_identity::format_context(&chosen)
+            },
+            taint: Taint::Memory,
+            data_class: if chosen.is_empty() {
+                DataClass::Public
+            } else {
+                DataClass::Personal
+            },
+        });
     }
 
     if !memory_hits.is_empty() {

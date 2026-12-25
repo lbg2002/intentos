@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_v0_1_shell.sql");
+const MIGRATION_0005: &str = include_str!("../migrations/0005_explicit_memory_turns.sql");
 const MIGRATION_0004: &str = include_str!("../migrations/0004_memory_order.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_v0_2_step_ledger.sql");
 
@@ -114,6 +115,49 @@ pub struct SuspendedCheckpointRow {
     pub created_at: DateTime<Utc>,
 }
 
+fn memory_action_digest(action: &str, subject: &str, value: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(serde_json::json!([action, subject, value]).to_string());
+    hex::encode(h.finalize())
+}
+
+fn lookup_memory_receipt(
+    tx: &rusqlite::Transaction<'_>,
+    turn: &str,
+    sid: &str,
+    digest: &str,
+) -> anyhow::Result<Option<(Option<String>, bool)>> {
+    let row:Option<(String,String,Option<String>,bool)>=tx.query_row(
+        "SELECT session_id, action_digest,result_id,result_ok FROM explicit_memory_turns WHERE turn_id=?1",
+        [turn],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+    ).optional()?;
+    if let Some((owner, prior, id, ok)) = row {
+        anyhow::ensure!(
+            owner == sid && prior == digest,
+            "记忆请求标识与原操作冲突；未执行"
+        );
+        Ok(Some((id, ok)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn save_memory_receipt(
+    tx: &rusqlite::Transaction<'_>,
+    turn: &str,
+    sid: &str,
+    digest: &str,
+    result: Option<&str>,
+    ok: bool,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !turn.is_empty() && !sid.is_empty() && turn.len() <= 256 && sid.len() <= 256,
+        "缺少有效记忆请求标识"
+    );
+    tx.execute("INSERT INTO explicit_memory_turns(turn_id,session_id,action_digest,result_id,result_ok,created_at) VALUES (?1,?2,?3,?4,?5,?6)",params![turn,sid,digest,result,ok,Utc::now().to_rfc3339()])?;
+    Ok(())
+}
+
 pub struct StateDb {
     conn: Mutex<Connection>,
 }
@@ -187,6 +231,15 @@ impl StateDb {
             tx.commit()?;
         }
 
+        if current_ver < 5 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(MIGRATION_0005)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (5, ?1)",
+                params![Utc::now().to_rfc3339()],
+            )?;
+            tx.commit()?;
+        }
         let db = Self {
             conn: Mutex::new(conn),
         };
@@ -203,6 +256,7 @@ impl StateDb {
         conn.execute_batch(MIGRATION_0002)?;
         conn.execute_batch(MIGRATION_0003)?;
         conn.execute_batch(MIGRATION_0004)?;
+        conn.execute_batch(MIGRATION_0005)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -615,6 +669,35 @@ impl StateDb {
         value: &str,
         task_id: Option<&str>,
     ) -> anyhow::Result<String> {
+        self.save_explicit_memory_inner(subject, value, task_id, None)
+    }
+
+    pub(crate) fn save_explicit_memory_for_turn(
+        &self,
+        subject: &str,
+        value: &str,
+        turn_id: &str,
+        session_id: &str,
+    ) -> anyhow::Result<String> {
+        let digest = memory_action_digest("save", subject, value);
+        self.save_explicit_memory_inner(subject, value, None, Some((turn_id, session_id, &digest)))
+    }
+
+    fn save_explicit_memory_inner(
+        &self,
+        subject: &str,
+        value: &str,
+        task_id: Option<&str>,
+        receipt: Option<(&str, &str, &str)>,
+    ) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            !subject.trim().is_empty()
+                && !value.trim().is_empty()
+                && subject.chars().count() <= 160
+                && value.chars().count() <= 4096
+                && !subject.chars().any(|c| c.is_control()),
+            "记忆的键或内容不符合限制"
+        );
         if task_id.is_some_and(|tid| !PrivacySessionPolicy::from_task_id(tid).allows_memory_write())
         {
             anyhow::bail!("隐私策略禁止持久化显式记忆");
@@ -646,6 +729,20 @@ impl StateDb {
         }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        if let Some((turn, sid, digest)) = receipt
+            && let Some((result_id, ok)) = lookup_memory_receipt(&tx, turn, sid, digest)?
+        {
+            let still_current = if let Some(id) = result_id.as_ref() {
+                tx.query_row("SELECT 1 FROM memories WHERE id=?1 AND subject=?2 AND value=?3 AND status='active'",params![id,subject,value], |_|Ok(true)).optional()?.unwrap_or(false)
+            } else {
+                false
+            };
+            anyhow::ensure!(
+                ok && still_current,
+                "该记忆请求此前已处理，但当前内容已被变更或删除；未重新写入"
+            );
+            return Ok(result_id.unwrap());
+        }
         let now = Utc::now().to_rfc3339();
         let existing_id: Option<String> = tx
             .query_row(
@@ -661,17 +758,37 @@ impl StateDb {
             "task_id": task_id,
             "taint": ["user"]
         });
+        let project = subject
+            .strip_prefix("project.")
+            .and_then(|rest| rest.split_once('.').map(|(id, _)| id));
+        let (memory_type, scope_kind, scope_id) = if let Some(project) = project {
+            ("project_fact", "project", project)
+        } else if crate::memory_identity::is_identity(subject) {
+            ("identity", "user", "local-user")
+        } else {
+            ("preference", "user", "local-user")
+        };
         tx.execute(
             "INSERT OR REPLACE INTO memories
              (id, mem_type, scope_kind, scope_id, subject, value, source_json, confidence, data_class, status, created_at, updated_at)
-             VALUES (?1, 'preference', 'user', 'local-user', ?2, ?3, ?4, 1.0, 'personal', 'active', ?5, ?5)",
-            params![id, subject, value, source.to_string(), now],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1.0, 'personal', 'active', ?8, ?8)",
+            params![id, memory_type, scope_kind,scope_id,subject,value,source.to_string(),now],
         )?;
         tx.execute("DELETE FROM memories_fts WHERE mem_id = ?1", params![id])?;
         tx.execute(
             "INSERT INTO memories_fts (mem_id, subject, value) VALUES (?1, ?2, ?3)",
             params![id, subject, value],
         )?;
+        // Read back the transaction before acknowledging persistence.
+        let saved = tx.query_row(
+            "SELECT value FROM memories WHERE id=?1 AND subject=?2 AND status='active'",
+            params![id, subject],
+            |r| r.get::<_, String>(0),
+        )?;
+        anyhow::ensure!(saved == value, "记忆回读校验失败");
+        if let Some((turn, sid, digest)) = receipt {
+            save_memory_receipt(&tx, turn, sid, digest, Some(&id), true)?;
+        }
         tx.commit()?;
         Ok(id)
     }
@@ -679,7 +796,7 @@ impl StateDb {
     pub fn list_active_memories(&self) -> anyhow::Result<Vec<(String, String, String)>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, subject, value FROM memories WHERE status = 'active' ORDER BY updated_at DESC, id DESC LIMIT 50",
+            "SELECT id, subject, value FROM memories WHERE status = 'active' ORDER BY CASE WHEN subject IN ('user.name','user.identity','user.occupation','assistant.name','assistant.identity') THEN 0 ELSE 1 END, updated_at DESC, id DESC LIMIT 100",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         let mut out = Vec::new();
@@ -729,8 +846,31 @@ impl StateDb {
 
     /// Transactional memory deletion + fingerprint tombstone (§11.3, M-03).
     pub fn delete_memory(&self, id_or_subject: &str) -> anyhow::Result<bool> {
+        self.delete_memory_inner(id_or_subject, None)
+    }
+
+    pub(crate) fn delete_memory_for_turn(
+        &self,
+        target: &str,
+        turn: &str,
+        sid: &str,
+    ) -> anyhow::Result<bool> {
+        let digest = memory_action_digest("forget", target, "");
+        self.delete_memory_inner(target, Some((turn, sid, &digest)))
+    }
+
+    fn delete_memory_inner(
+        &self,
+        id_or_subject: &str,
+        receipt: Option<(&str, &str, &str)>,
+    ) -> anyhow::Result<bool> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        if let Some((turn, sid, digest)) = receipt
+            && lookup_memory_receipt(&tx, turn, sid, digest)?.is_some()
+        {
+            anyhow::bail!("该遗忘请求此前已处理；未再次删除，请发起新的明确请求");
+        }
         let found: Option<(String, String, String)> = tx
             .query_row(
                 "SELECT id, subject, value FROM memories WHERE (id = ?1 OR subject = ?1) AND status = 'active' LIMIT 1",
@@ -739,6 +879,10 @@ impl StateDb {
             )
             .optional()?;
         let Some((id, subj, val)) = found else {
+            if let Some((turn, sid, digest)) = receipt {
+                save_memory_receipt(&tx, turn, sid, digest, None, false)?;
+                tx.commit()?;
+            }
             return Ok(false);
         };
         tx.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
@@ -752,6 +896,15 @@ impl StateDb {
             "INSERT OR REPLACE INTO rejected_memory_fingerprints (fingerprint, rejected_at) VALUES (?1, ?2)",
             params![fp, Utc::now().to_rfc3339()],
         )?;
+        if let Some((turn, sid, digest)) = receipt {
+            save_memory_receipt(&tx, turn, sid, digest, None, true)?;
+        }
+        anyhow::ensure!(
+            tx.query_row("SELECT 1 FROM memories WHERE id=?1", [&id], |_| Ok(true))
+                .optional()?
+                .is_none(),
+            "遗忘回读校验失败"
+        );
         tx.commit()?;
         Ok(true)
     }

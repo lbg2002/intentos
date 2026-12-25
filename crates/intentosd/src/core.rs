@@ -909,7 +909,13 @@ impl IntentOsCore {
                     SensitiveDataGuard::contains_sensitive_secret(&resolved_text).is_some()
                         || SensitiveDataGuard::contains_sensitive_secret(&subject).is_some()
                         || SensitiveDataGuard::contains_sensitive_secret(&value).is_some();
-                let save_res = if raw_secret_detected {
+                let save_res = if !crate::config_center::store::read_memory_config(self)
+                    .is_ok_and(|c| c.auto_save_explicit_preferences)
+                {
+                    Err(anyhow::anyhow!(
+                        "自动保存显式偏好/事实已关闭；请在设置中手动保存。"
+                    ))
+                } else if raw_secret_detected {
                     Err(anyhow::anyhow!(
                         "出于安全策略，禁止在记忆中心保存密钥、口令或认证凭据"
                     ))

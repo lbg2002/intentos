@@ -16,6 +16,7 @@ pub mod gateway;
 pub mod intent_engine;
 pub mod ipc;
 pub mod memory_hub;
+mod memory_identity;
 pub mod meta_tools;
 pub mod policy;
 mod quick_chat;
