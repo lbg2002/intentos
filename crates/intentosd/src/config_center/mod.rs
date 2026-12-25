@@ -290,6 +290,9 @@ pub async fn handle_module_rpc(
         }
 
         "reset_to_defaults" => {
+            let _guard = DOMAIN_PATCH
+                .lock()
+                .map_err(|_| anyhow::anyhow!("配置写入锁不可用"))?;
             let mut cfg = load_domains_config(core)?;
             reset_to_defaults(core, &mut cfg, &payload)
         }

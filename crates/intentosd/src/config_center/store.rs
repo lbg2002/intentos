@@ -28,6 +28,7 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 static CACHED_CLI_DEPS: OnceLock<Mutex<Option<Vec<CliDependencyStatus>>>> = OnceLock::new();
+static DOMAINS_WRITE: Mutex<()> = Mutex::new(());
 
 pub fn domains_json_path(paths: &XdgPaths) -> std::path::PathBuf {
     paths.config_dir.join("domains.json")
@@ -43,9 +44,9 @@ pub fn brain_toml_path(paths: &XdgPaths) -> std::path::PathBuf {
 
 /// Fast, bounded, read-only policy path; never enrich telemetry, probe backends,
 /// or hydrate user history during a conversation.
-pub fn read_memory_config(core: &IntentOsCore) -> anyhow::Result<MemoryDomainConfig> {
+fn read_domains_value(core: &IntentOsCore) -> anyhow::Result<Option<Value>> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     const MAX: u64 = 2 * 1024 * 1024;
     let path = domains_json_path(&core.paths);
     let file = match std::fs::OpenOptions::new()
@@ -54,27 +55,85 @@ pub fn read_memory_config(core: &IntentOsCore) -> anyhow::Result<MemoryDomainCon
         .open(path)
     {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(MemoryDomainConfig::default());
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     let metadata = file.metadata()?;
     anyhow::ensure!(
-        metadata.is_file() && metadata.len() <= MAX,
-        "无效的本地记忆配置"
+        metadata.is_file()
+            && metadata.len() <= MAX
+            && metadata.uid() == rustix::process::geteuid().as_raw()
+            && metadata.mode() & 0o022 == 0,
+        "无效或不属于本机用户的记忆配置"
     );
     let mut raw = Vec::new();
     file.take(MAX + 1).read_to_end(&mut raw)?;
     anyhow::ensure!(raw.len() as u64 <= MAX, "本地记忆配置超限");
-    #[derive(serde::Deserialize)]
-    struct MemoryOnly {
-        #[serde(default)]
-        memory_config: MemoryDomainConfig,
-    }
-    let result = serde_json::from_slice::<MemoryOnly>(&raw)?.memory_config;
+    let value: Value = serde_json::from_slice(&raw)?;
+    anyhow::ensure!(value.is_object(), "配置格式无效");
+    Ok(Some(value))
+}
+
+pub fn read_memory_config(core: &IntentOsCore) -> anyhow::Result<MemoryDomainConfig> {
+    let result = match read_domains_value(core)?.and_then(|v| v.get("memory_config").cloned()) {
+        Some(data) => serde_json::from_value::<MemoryDomainConfig>(data)?,
+        None => MemoryDomainConfig::default(),
+    };
     super::personalization::validate_personalization(&result)?;
     Ok(result)
+}
+
+/// Atomically replace only the config file. A stopped/crashed writer leaves the
+/// previous complete version; new personal settings are owner-only on disk.
+fn write_domains_private(core: &IntentOsCore, value: &Value) -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = domains_json_path(&core.paths);
+    let staged = core
+        .paths
+        .config_dir
+        .join(format!(".domains-{}.tmp", uuid::Uuid::new_v4()));
+    let raw = serde_json::to_vec_pretty(value)?;
+    anyhow::ensure!(raw.len() <= 2 * 1024 * 1024, "配置超限");
+    let result = (|| -> anyhow::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staged)?;
+        file.write_all(&raw)?;
+        file.sync_all()?;
+        std::fs::rename(&staged, &path)?;
+        std::fs::File::open(&core.paths.config_dir)?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    result
+}
+
+fn save_memory_domain(core: &IntentOsCore, cfg: &mut FullDomainsConfig) -> anyhow::Result<()> {
+    let _lock = DOMAINS_WRITE
+        .lock()
+        .map_err(|_| anyhow::anyhow!("配置写入锁不可用"))?;
+    let mut disk =
+        read_domains_value(core)?.ok_or_else(|| anyhow::anyhow!("配置不存在，请重新打开设置"))?;
+    let mut next = cfg.memory_config.clone();
+    next.memories.clear();
+    next.active_memories_count = 0;
+    super::personalization::validate_personalization(&next)?;
+    let next_value = serde_json::to_value(&next)?;
+    disk["memory_config"] = next_value.clone();
+    write_domains_private(core, &disk)?;
+    let after = read_memory_config(core)?;
+    anyhow::ensure!(
+        serde_json::to_value(&after)? == next_value,
+        "记忆配置未能读回"
+    );
+    cfg.memory_config = after;
+    enrich_live_metrics(core, cfg);
+    Ok(())
 }
 
 /// Probe CLI dependencies (`wpctl`, `gsettings`, `nmcli`, `rg`, `fd`, `bwrap`, `git`, `secret-tool`, etc., §8.7).
@@ -268,7 +327,24 @@ pub fn enrich_live_metrics(core: &IntentOsCore, cfg: &mut FullDomainsConfig) {
 /// Persist `FullDomainsConfig` to `${config_dir}/config.toml`, `${config_dir}/brain.toml`,
 /// and `${config_dir}/domains.json`, stripping any secrets so API keys never touch disk in `config_dir`.
 pub fn save_domains_config(core: &IntentOsCore, cfg: &mut FullDomainsConfig) -> anyhow::Result<()> {
+    save_domains_config_inner(core, cfg, true)
+}
+
+/// Other domain writes may contain an older snapshot; always merge current
+/// memory settings before writing so an unrelated provider/UI edit cannot
+/// roll back freshly revoked metadata access or private prompt changes.
+fn save_domains_config_inner(
+    core: &IntentOsCore,
+    cfg: &mut FullDomainsConfig,
+    preserve_memory: bool,
+) -> anyhow::Result<()> {
+    let _lock = DOMAINS_WRITE
+        .lock()
+        .map_err(|_| anyhow::anyhow!("配置写入锁不可用"))?;
     core.paths.ensure_dirs()?;
+    if preserve_memory && read_domains_value(core)?.is_some() {
+        cfg.memory_config = read_memory_config(core)?;
+    }
     cfg.enforce_invariants();
 
     // Keep sensitive_directories synchronized between brain and resources_config
@@ -301,10 +377,7 @@ pub fn save_domains_config(core: &IntentOsCore, cfg: &mut FullDomainsConfig) -> 
     disk_copy.permissions_config.recent_audit.clear();
 
     let clean_val = scrub_secrets(&serde_json::to_value(&disk_copy)?);
-    std::fs::write(
-        domains_json_path(&core.paths),
-        serde_json::to_string_pretty(&clean_val)?,
-    )?;
+    write_domains_private(core, &clean_val)?;
 
     enrich_live_metrics(core, cfg);
     Ok(())
@@ -376,7 +449,8 @@ pub fn update_domain_in_store(
             cfg.brain = next_brain;
         }
         "memory_config" => {
-            let mut cur_val = serde_json::to_value(&cfg.memory_config)?;
+            // Use the fresh local policy instead of enriched/stale UI state.
+            let mut cur_val = serde_json::to_value(read_memory_config(core)?)?;
             merge_json_value(&mut cur_val, data);
             let next: MemoryDomainConfig = serde_json::from_value(cur_val)?;
             super::personalization::validate_personalization(&next)?;
@@ -535,7 +609,11 @@ pub fn update_domain_in_store(
         _ => anyhow::bail!("不支持更新配置域 '{}'", canonical),
     }
 
-    save_domains_config(core, cfg)?;
+    if canonical == "memory_config" {
+        save_memory_domain(core, cfg)?;
+    } else {
+        save_domains_config(core, cfg)?;
+    }
 
     let updated_domain_val = get_single_domain_value(cfg, canonical);
     Ok(json!({
@@ -584,7 +662,9 @@ pub fn reset_to_defaults(
                 core.app_config.authorized_directories.clone();
         }
         *cfg = fresh;
-        save_domains_config(core, cfg)?;
+        // Explicit reset may clear personalization; it must never enable new
+        // recent-history sources. The data/remembered facts themselves are separate.
+        save_domains_config_inner(core, cfg, false)?;
         return Ok(json!({
             "reset": true,
             "domain_key": "all",
@@ -615,7 +695,11 @@ pub fn reset_to_defaults(
         _ => {}
     }
 
-    save_domains_config(core, cfg)?;
+    if canonical == "memory_config" {
+        save_memory_domain(core, cfg)?;
+    } else {
+        save_domains_config(core, cfg)?;
+    }
     Ok(json!({
         "reset": true,
         "domain_key": canonical,
