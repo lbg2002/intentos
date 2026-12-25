@@ -16,7 +16,7 @@ def _unwrap(response):
 
 def add_local_document_panel(app, Gtk, GLib, page, ui):
     card = app._make_card("单文件本地阅读")
-    card.append(text(Gtk, "按需选择 TXT、Markdown 或 DOCX，仅限已授权目录中的本机常规文件，每次读取都需独立确认。不向模型发送、不建立索引、不保存授权。PDF 正文暂不支持。", True))
+    card.append(text(Gtk, "按需选择 TXT、Markdown 或 DOCX，仅限已生效的授权目录中的本机常规文件，每次读取都需独立确认。不向模型发送、不建立索引、不保存授权。PDF 正文暂不支持。", True))
     choose = button(Gtk, "选择文件…")
     card.append(choose)
     selected = text(Gtk, "尚未选择文件", True, 64)
@@ -99,7 +99,7 @@ def add_local_document_panel(app, Gtk, GLib, page, ui):
     def prepare(path, section=None):
         if state["phase"] not in {"idle", "displayed"}:
             return
-        if not isinstance(path, str) or not path.startswith("/") or Path(path).suffix.lower() not in {".txt", ".md", ".markdown", ".docx"}:
+        if not isinstance(path, str) or not path.startswith("/") or Path(path).suffix.lower() not in {".txt", ".md", ".docx"}:
             reset("仅可选择本机 TXT、Markdown 或 DOCX 文件；未读取正文。")
             return
         state["generation"] += 1
@@ -134,7 +134,7 @@ def add_local_document_panel(app, Gtk, GLib, page, ui):
         chooser.set_select_multiple(False)
         filt = Gtk.FileFilter()
         filt.set_name("TXT、Markdown、DOCX")
-        for suffix in ("txt", "md", "markdown", "docx"):
+        for suffix in ("txt", "md", "docx"):
             filt.add_suffix(suffix)
         chooser.add_filter(filt)
         state["chooser"] = chooser
