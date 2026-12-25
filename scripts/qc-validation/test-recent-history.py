@@ -129,6 +129,15 @@ try:
     expect("default_disabled",history(),[],"disabled")
     config(True,roots=[]);expect("explicit_no_scope",history(),[],"no_scope")
     config(True)
+    # Exact field-based CAS must reject stale edits and a root that implicitly
+    # grants all HOME metadata through the explicitly narrower directory mode.
+    current=module("config_center","get_domain",{"domain_key":"memory_config"})["data"]
+    stale=rpc("module_rpc",{"domain":"config_center","action":"update_domain","payload":{"domain_key":"memory_config","data":{"recent_file_history_enabled":False},"expected_memory_config":{"recent_file_history_enabled":False}}})
+    assert not stale.get("ok"),stale
+    for invalid in ["/",str(home),str(home.parent),"/proc"]:
+        denied=rpc("module_rpc",{"domain":"config_center","action":"update_domain","payload":{"domain_key":"memory_config","data":{"recent_file_history_roots":[invalid]},"expected_memory_config":{"recent_file_history_roots":current["recent_file_history_roots"]}}})
+        assert not denied.get("ok"),(invalid,denied)
+    result["stale_cas_rejected"]=True;result["invalid_roots_rejected"]=4
     expect("chronological",history(),["new","word","ghost","old"])
     expect("type_pdf",history(category="pdf"),["new","ghost","old"])
     expect("time_window",history(category="pdf",opened_after=stamp(timedelta(hours=3)),opened_before=stamp(timedelta(minutes=30))),["new"])
