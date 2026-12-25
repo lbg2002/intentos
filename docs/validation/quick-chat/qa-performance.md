@@ -14,3 +14,11 @@
 显式启用、非无痕且窗口已收起时，完成、失败或待确认事件只发原生系统通知。固定状态名不会泄露正文、路径、项目与错误细节，不提供审批按钮。同一回合用临时随机 ID 替换卡片；最后 256 个回合在内存去重，不新增定时器、服务或磁盘日志，不自动抬起应用。桌面通知不可用时，仍在原 UI 查看状态，不启动第二条传递通道。
 
 灵动岛若已由用户配置为承接系统通知，可以接收同一通知。不额外调 CLI/MCP、不双发；不承诺扩展特有的进度卡。无扩展或不支持背景模糊，独立窗口、普通系统通知和窗内高不透明背景可用。
+
+### 复跑每态 600 秒，防止证据覆盖
+
+在**断网、合成 HOME、独立会话 D-Bus 和 GNOME Wayland compositor** 内，显式设置 QC_ISOLATED_DESKTOP=1；无需系统级安装。每一状态独立私有 bus，运行
+
+    python3 scripts/qc-validation/measure-idle-state.py /path/to/intentosd /path/to/checkout hidden /path/to/new-run-ID/hidden
+
+将 hidden 换为 visible 或 no-window。旧版本只测 no-window、visible，额外传 --legacy。独立采样的每次 output 必须是新目录（已存在立即拒绝），分进程以 .partial 写入，61/61 个样本全部验证后才命名为 JSON 并写 complete.txt。短间隔冒烟用 --interval=.2 --count=3，不能作为 600s 性能证据。show/hide 要求实际 GTK map/unmap。冷/热首绘、长显隐和输入到“正确匹配行”绘出分别用 measure-gtk.py、stress-visibility.py、measure-search-frame.py；均不冒充物理键盘和显示器测量。
