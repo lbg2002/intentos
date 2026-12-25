@@ -1,0 +1,62 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>随问 · 布局试用（离线模拟）</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#d2d5dd;color:#222a39;font:16px/1.65 system-ui,sans-serif;overflow:hidden}button,textarea{font:inherit;color:inherit;background:transparent;border:0;padding:8px 12px;border-radius:14px}button{cursor:pointer}button:hover,button[aria-pressed=true]{background:#95abff32}button:focus-visible{outline:2px solid #8ddcff}[hidden]{display:none!important}
+#desk{position:fixed;inset:-4px;filter:blur(2.8px)}header{background:#f4f5f8;padding:16px 4%;box-shadow:0 2px 5px #0002}aside{float:left;width:20%;height:100vh;background:#e9edf5;padding:3%;line-height:3;overflow:hidden}article{width:65%;margin:30px 0 0 25%;background:white;padding:5% 7%;height:110vh;font:18px/2.1 serif}article p{text-indent:2em}
+#app{position:fixed;inset:0;background:#14162830;display:flex;justify-content:center;align-items:center;color:#f1f4ff}
+main,dialog,#resume{background:linear-gradient(125deg,#262835f7,#151823ef);border:1px solid #ffffff38;border-radius:28px;box-shadow:0 16px 60px #02091a45,inset 0 1px #fff2;color:#f1f4ff}main{width:min(680px,94vw);max-height:80dvh;display:flex;flex-direction:column;overflow:hidden}
+.launcher main:not(.used),.capsule main:not(.used){position:absolute;top:31%}.capsule main{width:min(418px,94vw);max-height:52dvh}
+#bar{display:flex;align-items:center;padding:9px 12px;gap:5px}textarea{resize:none;flex:1;min-width:0;outline:none;font-size:19px;line-height:28px;padding:6px}textarea::placeholder{color:#bdc3d6}#bar:focus-within{box-shadow:inset 0 0 0 1px #839bff55;border-radius:25px}#ring{display:flex;padding:8px}#send{font-size:22px;width:40px;height:40px;line-height:20px;border-radius:50%;padding:0;background:#e1e8ff;color:#243045}
+#tools{display:none}.classic main{width:min(490px,94vw);height:min(650px,88dvh)}.classic #tools{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #fff2}.classic #log{flex:1;display:block}.classic #bar,.used #bar{border-top:1px solid #fff2}
+#app.immersive{background:radial-gradient(ellipse at 60% 110%,#393457,#0b1120 72%)}.immersive main{background:none;box-shadow:none;border:0;max-height:94dvh;width:min(780px,94vw)}.immersive .used{height:92dvh}.immersive #log{flex:1}.immersive #bar{background:#ffffff10;border-radius:28px}
+#log{overflow:auto;padding:18px 24px;white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-width:thin}#log:empty{display:none}.classic #log:empty{display:block}.q{width:fit-content;margin:0 0 18px auto;background:#ffffff12;padding:8px 16px;border-radius:18px}.a{line-height:1.9;margin:12px 0 24px}#choices{padding:8px;max-height:28dvh;overflow:auto;border-top:1px solid #fff2}#choices:empty{display:none}#choices button,dialog button{display:block;width:100%;text-align:left}dialog{width:min(362px,94vw);padding:24px}dialog::backdrop{background:#080b1770}small{display:block;margin:12px 0;color:#b9bfd2}#resume{position:fixed;bottom:28px;right:24px}body.away #desk{filter:none}
+@media(max-width:650px){aside{display:none}article{width:94%;margin:18px auto}textarea{font-size:16px;padding:4px}#bar{padding:7px;gap:1px}}
+</style></head><body>
+<div id="desk"><header>文稿　　文件　　开始　　插入　　布局　　引用　　审阅</header>
+<aside>导航<br>第一章　绪论<br>第二章　基础理论<br>　2.1　坐标系<br>　2.2　动力学<br>　2.3　观测模型<br>第三章　数值分析</aside>
+<article id="paper"><h2>2.3　光学测角观测</h2><p>测站记录不同时刻的视线方向。结合测站位置和轨道动力学模型，可利用多个历元的角度观测估计目标状态。</p><h3>2.3.1　观测几何</h3><p>设目标位置为 r，测站位置为 R，则单位视线向量为</p><center>u(t) = ( r(t) − R(t) ) / ‖ r(t) − R(t) ‖</center><p>单个历元的测角数据只约束视线方向。延长观测弧段可以改善部分几何条件下的距离可观测性。</p></article></div>
+<section id="app" class="launcher"><main id="panel"><div id="tools"><b>随问</b><small>经典浮窗 · 模拟</small><button id="new">新会话</button></div>
+<div id="log"></div><div id="bar"><button id="ring" title="切换布局" aria-label="切换布局"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
+<title>随问</title>
+<defs><linearGradient id="ink" x1="0" y1="0" x2="1" y2="1">
+<stop stop-color="#32C7E3"/><stop offset=".48" stop-color="#517AEB"/><stop offset="1" stop-color="#A273EB"/>
+</linearGradient></defs>
+<g transform="rotate(-28 16 16)">
+<ellipse cx="16" cy="16" rx="12.2" ry="8.5" stroke="url(#ink)" stroke-width="4"/>
+<path d="M5.5 12Q10 5 21 8" stroke="#FFF" opacity=".65" stroke-linecap="round" stroke-width="1.3"/>
+</g>
+</svg>
+</button><textarea id="msg" rows="1" autofocus placeholder="搜索应用，或直接提问" aria-label="输入"></textarea><button id="send" aria-label="示例">＋</button></div><div id="choices"></div></main></section>
+<button id="resume" hidden>重新唤起随问</button>
+<dialog id="dialog"><b>显示方式</b><small>本页试用 · 保留草稿和回答</small><div id="modes"></div><small>离线模拟，不执行系统操作。点击输入框左侧圆环或按 Ctrl+, 切换。Esc 收起。</small><button id="close">返回</button></dialog>
+<script>
+const el=id=>document.getElementById(id),app=el('app'),box=el('msg'),log=el('log'),choices=el('choices'),dlg=el('dialog'),send=el('send');
+let timer=0,follow=true;
+function btn(parent,label,fn){const b=document.createElement('button');b.textContent=label;b.onclick=fn;parent.append(b);return b}
+function focusBox(){box.focus();if(follow)log.scrollTop=log.scrollHeight}
+function setMode(k){const pos=log.scrollTop;app.className=k;dlg.close();if(!follow)log.scrollTop=pos;focusBox()}
+for(const [k,t] of Object.entries({launcher:'悬浮输入条',classic:'经典浮窗',immersive:'沉浸全屏',capsule:'紧凑胶囊'}))btn(el('modes'),t,()=>setMode(k)).dataset.mode=k;
+function settings(){for(const b of el('modes').children)b.setAttribute('aria-pressed',String(app.className===b.dataset.mode));dlg.showModal()}
+el('ring').onclick=settings;el('close').onclick=()=>dlg.close();
+function hide(){app.hidden=true;el('resume').hidden=false;document.body.classList.add('away')}
+el('resume').onclick=()=>{app.hidden=false;el('resume').hidden=true;document.body.classList.remove('away');focusBox()};
+app.onclick=e=>{if(e.target===app)hide()};
+const names=['终端','浏览器','文件管理器','文稿'],paper=el('paper'),original=paper.innerHTML;
+function matches(){const q=box.value.trim().replace(/^打开\s*/,'');return q?names.filter(n=>n.includes(q)):[]}
+function launch(n){if(n==='文稿')paper.innerHTML=original;else paper.textContent='已模拟打开「'+n+'」';box.value='';sync();hide()}
+function sync(){el('new').disabled=!!timer;choices.replaceChildren();send.textContent=timer?'■':box.value.trim()?'↑':'＋';send.setAttribute('aria-label',timer?'停止':box.value.trim()?'发送':'示例');if(!timer)for(const n of matches())btn(choices,n+'　·　打开',()=>launch(n))}
+box.oninput=sync;log.onscroll=()=>follow=log.scrollHeight-log.clientHeight-log.scrollTop<36;
+function line(cls,text){const p=document.createElement('div');p.className=cls;p.textContent=text;log.append(p);return p}
+function stop(){clearInterval(timer);timer=0;sync()}
+function submit(){
+ if(timer){stop();return}
+ const q=box.value.trim(),list=matches();
+ if(!q){choices.replaceChildren();for(const t of ['打开终端','为什么只测角也能定轨？'])btn(choices,t,()=>{box.value=t;sync();focusBox()});btn(choices,'切换显示方式',settings);return}
+ if(list.length){if(list.length===1&&(q===list[0]||q==='打开'+list[0]))launch(list[0]);else choices.firstChild.focus();return}
+ box.value='';el('panel').classList.add('used');line('q',q);const a=line('a','');
+ const text=/测角|定轨/.test(q)?'单次测角只能确定一条视线。\n\n随着时间推移，测站和目标都在运动。给定一个初始状态，就可以预测不同历元的视线方向，并与实测方向比较。\n\n如果观测弧太短，多条轨道仍可能符合观测，距离的不确定度也会较大。\n\n模拟回答':'这是预置回答。生成时可以点击圆环切换布局，或按 Esc 收起后再唤起。输入“终端”可体验本地启动。';
+ let i=0;follow=true;timer=setInterval(()=>{a.textContent+=text.slice(i,i+2);i+=2;if(follow)log.scrollTop=log.scrollHeight;if(i>=text.length)stop()},55);sync();focusBox()
+}
+send.onclick=submit;el('new').onclick=()=>{if(timer)return;log.replaceChildren();box.value='';el('panel').classList.remove('used');sync();focusBox()};
+box.onkeydown=e=>{if(e.isComposing||e.keyCode===229)return;if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!timer){sync();submit()}}};
+document.onkeydown=e=>{if(e.isComposing||e.keyCode===229||dlg.open||app.hidden)return;if(e.key==='Escape'){if(choices.childElementCount)choices.replaceChildren();else hide()}if(e.ctrlKey&&e.key===','){e.preventDefault();settings()}};
+</script></body></html>

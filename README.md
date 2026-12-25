@@ -158,6 +158,8 @@ env -u DISPLAY -u WAYLAND_DISPLAY cargo test --workspace -- --test-threads=1
 
 ## 🗺️ v0.2 Cognitive Shell 路线图
 
+**[随问整合开发手册](docs/tasks/quick-chat/README.md)** · [工作包与状态](docs/tasks/quick-chat/STATUS.md) · [布局示例](docs/tasks/quick-chat/examples/layouts.html)。以现有 GTK4 独立窗口和 Rust 核心为基础，规划快捷键悬浮启动、流式问答、经典交互保留与可逆迁移。开发从 QC-00 开始。
+
 开发智能体入口：[后续开发任务书](docs/tasks/system-control/README.md)（10 个工作包、接口契约、验收矩阵、状态表和可复制执行提示词）。
 
 最新主线：[软件兼容、系统操控与 Bash 执行架构](docs/AIOS_SYSTEM_CONTROL_ARCHITECTURE.md)。受控终端新增单条命令 `command` 输入，沿用危险操作审批和沙箱；完整 Bash 复合语法按阶段交付。
