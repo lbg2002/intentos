@@ -12,7 +12,16 @@ test "$(sha256sum "$qt/bin/intentosd"|cut -d' ' -f1)" = "$5"
 printf '%s  %s\n' "$4" "$5" > "$qt/provenance"
 runners="$repo/scripts/qc-validation/private-agent"
 "$runners/cross" "$repo" "$qt/bin/intentosd" "$qt/cross" >"$qt/cross.log" 2>&1
-if test -f "$runners/scoped-memory.py"; then "$runners/cross" "$repo" "$qt/bin/intentosd" "$qt/scoped" scoped >"$qt/scoped.log" 2>&1; fi
+if test -f "$runners/scoped-memory.py"; then
+    args=()
+    if test -n "${6:-}"; then
+        old=$(realpath "$6")
+        test "$(sha256sum "$old"|cut -d' ' -f1)" = 0a40d1d866a4721e9e0d94cdcb97eafa7f2e558429754271c5acc0cb5ada085a
+        args+=("$old")
+    fi
+    "$runners/cross" "$repo" "$qt/bin/intentosd" "$qt/scoped" scoped "${args[@]}" >"$qt/scoped.log" 2>&1
+    if test -n "${6:-}"; then grep -q 'UPGRADE PASS' "$qt/scoped.log"; fi
+fi
 "$runners/core-gtk" "$repo" "$qt/bin/intentosd" "$qt/gtk" >"$qt/gtk.log" 2>&1
 bash "$repo/scripts/qc-validation/test-recent-history.sh" "$repo" "$qt/bin/intentosd" "$qt/recent" >"$qt/recent.log" 2>&1
 /usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1]));assert d["complete"] and d["native_gtk"]["complete"] and d["offline_user_turn"]["excluded_mtime"] and d["offline_user_turn"]["upstream_requests"]==0 and d["revocation_live"]["status"]=="disabled"' "$qt/recent/results.json"
