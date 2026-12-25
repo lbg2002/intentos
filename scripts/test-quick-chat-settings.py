@@ -50,6 +50,18 @@ class Preferences(unittest.TestCase):
         self.state["quick_chat_layout"]="future"
         module.patch_display_preferences(self.state.copy(), {"quick_chat_blur":"off"}, self.rpc)
         self.assertEqual(self.state["quick_chat_layout"], "future")
+    def test_layout_contract_fail_closed(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            f=Path(root)/"quick_chat_surface.py"
+            self.assertEqual(module.qc_supported_layouts(f,"GdkWaylandDisplay"),set())
+            f.write_text("QUICK_CHAT_LAYOUT_CONTRACT = 1\nQUICK_CHAT_PERSISTABLE_LAYOUTS = ('launcher','classic','immersive','capsule','arbitrary')\nraise Exception('must not execute')\n")
+            self.assertEqual(module.qc_supported_layouts(f,"GdkWaylandDisplay"),{"launcher","classic","immersive","capsule"})
+            self.assertEqual(module.qc_supported_layouts(f,"GdkBroadwayDisplay"),set())
+            f.write_text("QUICK_CHAT_LAYOUT_CONTRACT = 2\nQUICK_CHAT_PERSISTABLE_LAYOUTS = ('classic',)\n")
+            self.assertEqual(module.qc_supported_layouts(f,"GdkX11Display"),set())
+            f.write_text("QUICK_CHAT_LAYOUT_CONTRACT = 1\nQUICK_CHAT_PERSISTABLE_LAYOUTS = __import__('os')\n")
+            self.assertEqual(module.qc_supported_layouts(f,"GdkX11Display"),set())
     def test_legacy_links(self):
         self.assertEqual(module.normalize_settings_page_name("quick-chat"),"interaction")
         self.assertEqual(module.normalize_settings_page_name("speech"),"overview")

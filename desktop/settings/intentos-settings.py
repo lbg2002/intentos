@@ -16,6 +16,7 @@ high-contrast Dark & Light theme support, zero `PyGIWarning`, zero invalid `Text
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -30,6 +31,25 @@ from pathlib import Path
 from typing import Any
 
 SETTINGS_CSS = """
+.qc-settings .intentos-page-title { color: #b7aaff; }
+.intentos-light-theme .qc-settings .intentos-page-title { color: #5343a5; }
+window.intentos-settings-win .qc-settings button.qc-layout-card {
+  background-color: #202a3d; border: 1px solid #43516a; border-radius: 12px;
+  padding: 8px 10px; color: #f1f5f9; font-weight: 600;
+}
+window.intentos-settings-win .qc-settings button.qc-layout-card:checked {
+  background-color: #342b62; border-color: #b0a1ff; color: #ffffff;
+}
+window.intentos-settings-win .qc-settings button.qc-layout-card:focus-visible {
+  outline: 2px solid #c6baff; outline-offset: 2px;
+}
+window.intentos-settings-win.intentos-light-theme .qc-settings button.qc-layout-card {
+  background-color: #f0f1f9; border-color: #adb2c4; color: #17203b;
+}
+window.intentos-settings-win.intentos-light-theme .qc-settings button.qc-layout-card:checked {
+  background-color: #e5defd; border-color: #6150a6; color: #221b50;
+}
+
 window.intentos-settings-win {
   background-color: #141824;
   background-image: none;
@@ -703,6 +723,44 @@ QC_FIELDS = {
 }
 
 
+def qc_supported_layouts(surface_path, display_name):
+    """Only new, compatible GTK clients on a tested display family can persist a layout.
+    Parse declarations without importing or executing the launcher.
+    """
+    if not any(name in display_name.lower() for name in ("wayland", "x11")):
+        return frozenset()
+    try:
+        path = Path(surface_path)
+        if path.stat().st_size > 512 * 1024:
+            return frozenset()
+        assignments = {}
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                key = node.targets[0].id
+                if key in ("QUICK_CHAT_PERSISTABLE_LAYOUTS","QUICK_CHAT_LAYOUT_CONTRACT"):
+                    assignments[key] = ast.literal_eval(node.value)
+        keys = assignments.get("QUICK_CHAT_PERSISTABLE_LAYOUTS")
+        if assignments.get("QUICK_CHAT_LAYOUT_CONTRACT") != 1 or not isinstance(keys, (tuple,list)):
+            return frozenset()
+        return frozenset(k for k in keys if isinstance(k,str) and k in QC_FIELDS["quick_chat_layout"][1:])
+    except (OSError, SyntaxError, ValueError, TypeError):
+        return frozenset()
+
+
+def qc_preview_svg(layout):
+    """Tiny static illustration of the four real views; no screenshots, timers or GL."""
+    backdrop = '<rect x="1" y="1" width="108" height="57" rx="7" fill="#313b50"/><rect x="8" y="7" width="94" height="45" rx="3" fill="#46536c"/><path d="M14 15h23m-23 7h40m-40 7h31m-31 7h38" stroke="#9aa6bd" opacity=".55" stroke-linecap="round" stroke-width="2"/>'
+    if layout == "launcher":
+        panel = '<rect x="15" y="22" width="80" height="15" rx="7.5" fill="#f2efff"/><circle cx="23" cy="29.5" r="3.4" fill="none" stroke="#7658db" stroke-width="2"/><path d="M31 29h43" stroke="#63647d" stroke-width="2" stroke-linecap="round"/><circle cx="86" cy="29.5" r="3" fill="#7658db"/>'
+    elif layout == "classic":
+        panel = '<rect x="37" y="4" width="57" height="51" rx="6" fill="#f2efff"/><path d="M42 11h47" stroke="#7658db" stroke-width="2"/><path d="M48 19h36m-36 5h28m-28 5h34" stroke="#7d859c" stroke-width="2" stroke-linecap="round"/><rect x="42" y="44" width="47" height="6" rx="3" fill="#beb4f1"/>'
+    elif layout == "immersive":
+        panel = '<rect x="1" y="1" width="108" height="57" rx="7" fill="#1d2540"/><rect x="30" y="10" width="50" height="10" rx="5" fill="#8170d0"/><path d="M23 28h65m-65 6h53m-53 6h58" stroke="#b8bbd1" stroke-width="2" stroke-linecap="round"/><rect x="23" y="47" width="65" height="7" rx="3.5" fill="#e5dcff"/>'
+    else:
+        panel = '<rect x="33" y="25" width="44" height="10" rx="5" fill="#f2efff"/><circle cx="40" cy="30" r="2.5" fill="none" stroke="#7658db" stroke-width="1.4"/><path d="M46 30h21" stroke="#7d859c" stroke-width="2" stroke-linecap="round"/>'
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="110" height="59" viewBox="0 0 110 59">' + backdrop + panel + '</svg>'
+
+
 def patch_display_preferences(previous, changes, rpc=None):
     """Write only explicit edits, require server CAS + exact readback."""
     rpc = rpc or call_module_rpc
@@ -1132,7 +1190,8 @@ def run_settings_ui(
                     # contact remote services just to render four layout choices.
                     self._compact = True
                     win.set_title("随问 · 显示与唤起")
-                    win.set_default_size(620, 510)
+                    win.set_default_size(640, 660)
+                    win.add_css_class("intentos-settings-win")
                     self._apply_theme(self.light_theme)
                     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
                     self._stack = Gtk.Stack(vexpand=True)
@@ -4592,12 +4651,29 @@ def run_settings_ui(
         # Page 11: 交互与维护 (Interaction & Maintenance)
         # ------------------------------------------------------------------
         def _build_interaction(self, stack):
-            scroll, page = self._make_scrolled_page("随问 · 显示与唤起", "试用不会改变默认方式。显示方式和桌面快捷键可独立设置。")
+            scroll, page = self._make_scrolled_page("随问 · 显示与唤起", "选择布局，试用或主动设为默认；不会改变原有默认。")
+            page.add_css_class("qc-settings")
+            scripts = Path(__file__).resolve().parents[1] / "gtk-fallback"
+            title = page.get_first_child()
+            icon_path = scripts / "quick-chat-ring.svg"
+            if icon_path.is_file():
+                header = Gtk.Box(spacing=8)
+                img = Gtk.Image.new_from_file(str(icon_path))
+                img.set_pixel_size(28)
+                page.remove(title); header.append(img); header.append(title); page.prepend(header)
             card = self._make_card("显示方式")
-            view = {"snapshot": dict(self.domains.get("interaction_config", {})), "busy": False}
+            view = {"snapshot": dict(self.domains.get("interaction_config", {})), "busy": False, "previous": None, "can_restore": False}
+            display = Gdk.Display.get_default()
+            enabled = qc_supported_layouts(scripts / "quick_chat_surface.py", display.__gtype__.name if display else "")
             layout_names = ["原有方式", "悬浮输入条", "经典浮窗", "沉浸全屏", "紧凑胶囊"]
             fields = {}
             status = Gtk.Label(xalign=0, wrap=True)
+            selected = Gtk.Label(xalign=0, wrap=True)
+            selected.add_css_class("intentos-muted-lbl")
+            previews = {}
+            updating = False
+            preview_grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True)
+            card.append(preview_grid)
             def update_widgets(info):
                 view["snapshot"] = dict(info)
                 for key, widget in fields.items():
@@ -4609,7 +4685,8 @@ def run_settings_ui(
                 elif info["quick_chat_layout"] not in QC_FIELDS["quick_chat_layout"]:
                     status.set_text("已有较新版本的偏好，当前按原有方式显示。")
                 else:
-                    status.set_text("当前：" + layout_names[QC_FIELDS["quick_chat_layout"].index(info["quick_chat_layout"])])
+                    status.set_text("当前默认：" + layout_names[QC_FIELDS["quick_chat_layout"].index(info["quick_chat_layout"])])
+                sync_cards()
             for key, label, names in [
                 ("quick_chat_layout", "布局", layout_names),
                 ("quick_chat_blur", "背景材质", ["自动（按能力降级）", "关闭模糊"]),
@@ -4622,16 +4699,50 @@ def run_settings_ui(
                 choice.update_property([Gtk.AccessibleProperty.LABEL], [label])
                 fields[key] = choice
                 row.append(text); row.append(choice); card.append(row)
+            for index, layout in enumerate(QC_FIELDS["quick_chat_layout"][1:], 1):
+                btn = Gtk.ToggleButton(hexpand=True, focusable=True)
+                btn.add_css_class("qc-layout-card")
+                btn.update_property([Gtk.AccessibleProperty.LABEL], [layout_names[index]])
+                content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+                try:
+                    gi.require_version("GdkPixbuf", "2.0")
+                    from gi.repository import GdkPixbuf
+                    source = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(qc_preview_svg(layout).encode()))
+                    pixbuf = GdkPixbuf.Pixbuf.new_from_stream(source, None)
+                    image = Gtk.Picture.new_for_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
+                    image.set_can_shrink(True)
+                    image.set_size_request(100,46)
+                    content.append(image)
+                except (GLib.Error, ImportError, ValueError):
+                    pass  # Accessible native text selection still works.
+                content.append(Gtk.Label(label=layout_names[index]))
+                btn.set_child(content)
+                btn.set_size_request(125,75)
+                if previews:
+                    btn.set_group(next(iter(previews.values())))
+                previews[layout] = btn
+                preview_grid.attach(btn, (index-1)%2, (index-1)//2,1,1)
+                def picked(b, idx=index):
+                    if b.get_active() and not updating:
+                        fields["quick_chat_layout"].set_selected(idx)
+                btn.connect("toggled", picked)
+            card.append(selected)
             controls = Gtk.Box(spacing=6)
             def control(box, name, action):
                 b = Gtk.Button(label=name)
                 b.connect("clicked", lambda _b: action())
                 box.append(b)
-            scripts = Path(__file__).resolve().parents[1] / "gtk-fallback"
+                return b
             def preview(layout):
-                subprocess.Popen([sys.executable, str(scripts / "intentos-launcher.py"),
-                    "--show", "--layout=" + (layout or "default")], close_fds=True)
-                status.set_text("已请求临时切换；默认方式未改。")
+                try:
+                    if layout is not None and not (scripts / "quick_chat_surface.py").is_file():
+                        status.set_text("此旧客户端不支持新布局，原有方式不变。")
+                        return
+                    subprocess.Popen([sys.executable, str(scripts / "intentos-launcher.py"),
+                        "--show", "--layout=" + (layout or "default")], close_fds=True)
+                    status.set_text("已请求临时切换；默认方式未改。")
+                except OSError:
+                    status.set_text("客户端启动失败；默认方式未改。")
             def current(key):
                 return QC_FIELDS[key][fields[key].get_selected()]
             def work(job, complete):
@@ -4648,26 +4759,57 @@ def run_settings_ui(
                     try: GLib.idle_add(finish, job(), "")
                     except Exception as exc: GLib.idle_add(finish, None, str(exc)[:180])
                 threading.Thread(target=run, daemon=True).start()
-            def apply(reset=False):
+            def apply(kind="layout"):
                 previous = dict(view["snapshot"])
                 if not QC_FIELDS.keys() <= previous.keys():
                     status.set_text("请先刷新；旧核心不会被写入。"); return
-                # Unknown future values displayed as fallback are not an implicit edit.
-                changes = {key: current(key) for key in QC_FIELDS if
-                    previous[key] in QC_FIELDS[key] and current(key) != previous[key]}
-                if reset: changes = {"quick_chat_layout": None}
+                if kind == "reset":
+                    changes = {"quick_chat_layout": None}
+                elif kind == "restore":
+                    if not view["can_restore"]: return
+                    changes = {"quick_chat_layout": view["previous"]}
+                elif kind == "layout":
+                    changes = {"quick_chat_layout": current("quick_chat_layout")}
+                else:
+                    changes = {key: current(key) for key in QC_FIELDS if key != "quick_chat_layout"
+                               and previous[key] in QC_FIELDS[key] and current(key) != previous[key]}
+                if "quick_chat_layout" in changes and changes["quick_chat_layout"] is not None and changes["quick_chat_layout"] not in enabled:
+                    status.set_text("此客户端或显示环境未通过布局门禁，不写入默认方式。"); return
                 def saved(info):
+                    if "quick_chat_layout" in changes and previous["quick_chat_layout"] != changes["quick_chat_layout"]:
+                        view["previous"] = previous["quick_chat_layout"]
+                        view["can_restore"] = (view["previous"] is None or view["previous"] in enabled)
                     update_widgets(info)
-                    preview(info["quick_chat_layout"] if info["quick_chat_layout"] in QC_FIELDS["quick_chat_layout"] else None)
-                    status.set_text("已保存并读回；已请求切换到当前方式。")
+                    status.set_text("已保存并读回。当前默认：" + layout_names[QC_FIELDS["quick_chat_layout"].index(info["quick_chat_layout"])] if info["quick_chat_layout"] in QC_FIELDS["quick_chat_layout"] else "已保存并读回。")
                 work(lambda: patch_display_preferences(previous, changes), saved)
             control(controls, "试用", lambda: preview(current("quick_chat_layout")))
             control(controls, "结束试用", lambda: preview(None))
-            control(controls, "设为默认", apply)
-            control(controls, "恢复原有方式", lambda: apply(True))
+            save_btn = control(controls, "设为默认", apply)
             card.append(controls)
+            rollback = Gtk.Box(spacing=6)
+            restore_btn = control(rollback,"恢复上一方式",lambda:apply("restore"))
+            restore_btn.set_tooltip_text("撤回本次设置窗口最近一次已保存的布局切换")
+            control(rollback, "恢复原有方式", lambda: apply("reset"))
+            control(rollback, "保存其他偏好", lambda: apply("other"))
+            card.append(rollback)
             control(card, "刷新当前设置", lambda: work(lambda: patch_display_preferences({}, {}), update_widgets))
             card.append(status); page.append(card)
+            def sync_cards(*_args):
+                nonlocal updating
+                layout = current("quick_chat_layout")
+                updating = True
+                try:
+                    for name, button in previews.items():
+                        button.set_active(name == layout)
+                finally:
+                    updating = False
+                known = QC_FIELDS.keys() <= view["snapshot"].keys()
+                allowed = layout is None or layout in enabled
+                save_btn.set_sensitive(known and allowed)
+                restore_btn.set_sensitive(known and view["can_restore"])
+                badge = "隔离 GTK 已验证 · 实机待证" if layout in enabled else ("沿用旧方式" if layout is None else "仅允许试用")
+                selected.set_text("已选：" + layout_names[QC_FIELDS["quick_chat_layout"].index(layout)] + "  ·  " + badge)
+            fields["quick_chat_layout"].connect("notify::selected", sync_cards)
             entry_card = self._make_card("桌面快捷键")
             key_entry = Gtk.Entry(text=view["snapshot"].get("hotkey") or "<Super><Shift>space")
             entry_card.append(key_entry)

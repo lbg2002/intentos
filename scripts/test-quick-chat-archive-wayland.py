@@ -57,20 +57,42 @@ def inside(target):
         gi.require_version("Gtk","4.0")
         from gi.repository import Gtk,GLib,Gio
         progress={"i":0,"error":None}
-        deadline=time.monotonic()+18
+        deadline=time.monotonic()+25
         def drive():
             try:
                 if time.monotonic()>deadline: raise TimeoutError(f"stage {progress['i']}")
                 tops=Gtk.Window.get_toplevels()
                 widgets=[w for idx in range(tops.get_n_items()) for w in walk(tops.get_item(idx))]
-                buttons=[b for b in widgets if isinstance(b,Gtk.Button) and b.get_sensitive() and b.get_visible()]
+                buttons=[b for b in widgets if isinstance(b,Gtk.Button) and b.is_sensitive() and b.get_visible()]
                 labels=[w.get_text() for w in widgets if isinstance(w,Gtk.Label)]
                 i=progress["i"]
                 if i==0:
-                    action=next((b for b in buttons if b.get_label()=="查看已导入归档" and b.is_sensitive()),None)
+                    cards=[b for b in buttons if isinstance(b,Gtk.ToggleButton) and b.has_css_class("qc-layout-card")]
+                    if len(cards)!=4: return True
+                    assert all(b.get_focusable() for b in cards)
+                    if not any("当前默认：" in txt for txt in labels): return True
+                    action=next((b for b in cards if any(isinstance(w,Gtk.Label) and w.get_text()=="悬浮输入条" for w in walk(b))),None)
+                    assert action is not None
+                    action.grab_focus()
+                    assert action.get_focusable()
                 elif i==1:
-                    action=next((b for b in buttons if (b.get_label() or "").startswith("随问归档 · demo")),None)
+                    # Clicking a preview alone must not write preferences.
+                    info=settings.call_module_rpc("config_center","get_domain",{"domain_key":"interaction_config"})["result"]["data"]
+                    assert info["quick_chat_layout"] is None
+                    action=next((b for b in buttons if b.get_label()=="设为默认"),None)
                 elif i==2:
+                    if not any("已保存并读回" in txt for txt in labels): return True
+                    info=settings.call_module_rpc("config_center","get_domain",{"domain_key":"interaction_config"})["result"]["data"]
+                    assert info["quick_chat_layout"]=="launcher"
+                    action=next((b for b in buttons if b.get_label()=="恢复上一方式"),None)
+                elif i==3:
+                    if not any("已保存并读回。当前默认：原有方式" in txt for txt in labels): return True
+                    info=settings.call_module_rpc("config_center","get_domain",{"domain_key":"interaction_config"})["result"]["data"]
+                    assert info["quick_chat_layout"] is None
+                    action=next((b for b in buttons if b.get_label()=="查看已导入归档"),None)
+                elif i==4:
+                    action=next((b for b in buttons if (b.get_label() or "").startswith("随问归档 · demo")),None)
+                elif i==5:
                     if not any("synthetic-local-00" in v for v in labels):return True
                     action=next((b for b in buttons if b.get_label()=="下一页"),None)
                 else:
@@ -88,8 +110,8 @@ def inside(target):
         GLib.timeout_add(90,drive)
         sys.argv=["intentos-settings","--page","interaction"]
         settings.run_settings_ui(initial_page="interaction")
-        assert progress["i"]==4 and not progress["error"],progress
-        print("PASS: native GTK + private Wayland + actual Rust daemon + real CLI; 12 synthetic messages, explicit archive open, page 1 → 2.")
+        assert progress["i"]==7 and not progress["error"],progress
+        print("PASS: native GTK + private Wayland + actual Rust daemon + real CLI; 4 focusable layout cards, explicit save and restore, 12 synthetic messages, explicit archive open, page 1 → 2.")
     finally:
         if daemon is not None: daemon.terminate();daemon.wait(timeout=6)
         compositor.terminate();compositor.wait(timeout=6)
