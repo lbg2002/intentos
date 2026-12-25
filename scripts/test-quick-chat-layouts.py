@@ -35,6 +35,10 @@ def matrix(app,win):
     surface.rpc=lambda *args,**kwargs:calls.append(args) or {"ok":False}
     assert not app.css_errors,app.css_errors
     win.present(); drain()
+    surface.pref_data={"quick_chat_blur":"off"}; surface.apply_prefs()
+    assert surface.card.has_css_class("qc-opaque")
+    surface.pref_data={}; surface.apply_prefs()
+    assert not surface.card.has_css_class("qc-opaque")
     counts={}
     for state in ("draft","generating","approval","scrolled"):
         app._clear_box(app.chat_stream)
@@ -70,6 +74,7 @@ def matrix(app,win):
                 tuple(it.get_offset() for it in app.input_buf.get_selection_bounds()),app.clipboard_context,
                 app.turn_busy,app.chat_stream.get_first_child())
             assert before==after,(state,a,b,[(i,str(x),str(y)) for i,(x,y) in enumerate(zip(before,after)) if x!=y])
+            if surface.compact: assert surface.card.has_css_class("qc-reading")==(state!="draft"), (state,b)
             if state=="approval": assert pending is app._last_approval_ui_bundle
             if state=="scrolled":
                 adj=app.chat_scroll.get_vadjustment()

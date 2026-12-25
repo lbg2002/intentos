@@ -157,6 +157,8 @@ class QuickSurface:
     def apply_prefs(self):
         cfg=self.pref_data
         self.auto_hide=(cfg.get("auto_hide_on_focus_loss") is True)
+        if cfg.get("quick_chat_blur")=="off": self.card.add_css_class("qc-opaque")
+        else: self.card.remove_css_class("qc-opaque")
         notifier=getattr(self.a,"quick_notifications",None)
         if notifier: notifier.enabled=cfg.get("quick_chat_notifications") is True
         # Never change global GTK animation settings, other applications, or the desktop.
@@ -309,6 +311,8 @@ class QuickSurface:
             self.last_shape="classic"
             return
         has_reply=a.chat_stream.get_first_child() is not None and a.chat_stream.get_first_child() is not getattr(a,"welcome_box",None)
+        if has_reply: self.card.add_css_class("qc-reading")
+        else: self.card.remove_css_class("qc-reading")
         a.chat_scroll.set_visible(has_reply)
         self.more.set_visible(not a._get_input_text().strip() and not a.turn_busy)
         a.send_btn.set_visible(not self.more.get_visible())

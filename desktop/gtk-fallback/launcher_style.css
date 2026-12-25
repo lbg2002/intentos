@@ -1250,3 +1250,10 @@ button.intentos-send-btn:focus-visible, .intentos-light-theme button.intentos-se
 .intentos-light-theme .qc-choices .dim-label { color: #53607b; }
 button.intentos-starter-pill:hover { background: #333a53; border-color: #67759f; }
 .intentos-light-theme button.intentos-starter-pill:hover { background: #e7eaf8; border-color: #9ca9d5; color: #202b52; }
+
+/* The optional idle tint must never reduce the contrast of actual answers.
+   No compositor blur protocol, desktop sampling, or additional rendering pass. */
+.qc-surface.intentos-floating-card.qc-reading,
+.qc-surface.intentos-floating-card.qc-opaque { background-color: #20232e; }
+.intentos-light-theme .qc-surface.intentos-floating-card.qc-reading,
+.intentos-light-theme .qc-surface.intentos-floating-card.qc-opaque { background-color: #f7f8fc; }

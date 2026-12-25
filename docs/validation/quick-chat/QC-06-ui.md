@@ -26,3 +26,8 @@
 - 简短回答 680×298（之前固定 450），长回答受视口上限约束并滚动：[明](ui/gallery/answer-light.png) / [暗](ui/gallery/answer-dark.png)。插入/移除回复行时作一次有界的 Pango 文本测量，无逐 token 尺寸轮询；工具和审批详卡使用完整受限视口。
 - 真实交互：在 Xvfb 真实点击环，得到 620×510 的“随问 · 显示与唤起”设置窗口，临时核心读回“原有方式”；[早期设置截图](ui/ring-settings-before-previews.png)为增补四布局预览前版本，不是最终设置稿。
 - 修改后隔离 Wayland 48/48，CSS 错误 0，本轮画廊/切换测试在应用侧未出现 Gtk-WARNING / Gtk-CRITICAL。未使用真实模型、真实个人信息或真实审批动作。
+
+### Independent desktop and focus review
+- [Actual 1280×720 GNOME desktop with the launcher on a synthetic document](ui/desktop-document-and-launcher.png) · [actual four-mode Settings page reached via the ring](ui/ring-settings.png) · [document after dismissal](ui/desktop-after-dismiss.png). The underlying paper and all its text are a synthetic fixture, not personal data. The screenshots are not mockups.
+- Private GNOME Shell 50.1 / Wayland: Shell's own headless test compositor reported a 680×78 GTK launcher at (300,337), and an independent 1280×688 document window underneath. These are observations, **not** guaranteed coordinates on other compositors. Only the launcher surface is tinted; this environment did not supply a verified background blur. The answer surface and the “off” setting use a solid background.
+- The real GTK ring's clicked signal opened the real Settings process. After its compositor close, Mutter reported focus on “✦ IntentOS · 随问”; after the display-only toggle, focus returned to “行前笔记 · 合成文稿”. A separate isolated Xvfb pointer click hit the ring and opened the settings shown above. These are isolated UI/compositor observations, not a physical keyboard, screen-reader, IME, or everyday desktop sign-off.
