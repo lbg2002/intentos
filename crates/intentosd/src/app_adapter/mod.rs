@@ -2134,6 +2134,16 @@ Exec=env BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/chrome.desktop /usr/bin/g
                 .unwrap();
             let child_pid = child.id();
             tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            let force = close_application_verified(&core, "SodaMock", true)
+                .await
+                .unwrap();
+            assert_eq!(
+                force["verification"]["method"],
+                "bound_process_approval_required"
+            );
+            assert_eq!(force["ok"], false);
+            assert_eq!(force["requires_approval"], false);
+            assert!(child.try_wait().unwrap().is_none());
             let outcome = close_application_verified(&core, "SodaMock", false)
                 .await
                 .unwrap();
@@ -2150,7 +2160,7 @@ Exec=env BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/chrome.desktop /usr/bin/g
             let mut instance1 = std::process::Command::new(&dummy_bin).spawn().unwrap();
             let mut instance2 = std::process::Command::new(&dummy_bin).spawn().unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-            let multi = close_application_verified(&core, "SodaMock", true)
+            let multi = close_application_verified(&core, "SodaMock", false)
                 .await
                 .unwrap();
             let both_alive =

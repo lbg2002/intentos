@@ -2160,6 +2160,15 @@ pub async fn close_application_verified(
     app_query: &str,
     force_kill_approved: bool,
 ) -> anyhow::Result<Value> {
+    // Legacy callers carry only a Boolean, not an approval bound to a specific
+    // process generation. A later or replayed true must never send any signal.
+    if force_kill_approved {
+        return Ok(json!({
+            "ok":false,"already_closed":false,"requires_approval":false,"forced_kill":false,
+            "summary":"强制退出的具体进程授权安全门尚未开放，请手动关闭。",
+            "verification":{"state":"verification_failed","method":"bound_process_approval_required","checks":["legacy_force_rejected_without_action"]}
+        }));
+    }
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
     use std::io::Read;
@@ -2313,21 +2322,6 @@ pub async fn close_application_verified(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let mut forced = false;
-    if force_kill_approved && found.iter().any(|(_, fd)| alive(fd)) {
-        for (id, fd) in &found {
-            if alive(fd) && (!same(*id) || pidfd_send_signal(fd, Signal::KILL).is_err()) {
-                return Ok(denied("身份失效，拒绝强制退出"));
-            }
-        }
-        forced = true;
-        for _ in 0..6 {
-            if found.iter().all(|(_, fd)| !alive(fd)) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
     let remaining: Vec<_> = found
         .iter()
         .filter(|(_, fd)| alive(fd))
@@ -2335,10 +2329,10 @@ pub async fn close_application_verified(
         .collect();
     let ok = remaining.is_empty();
     Ok(json!({
-        "ok":ok,"already_closed":false,"requires_approval":!ok&&!force_kill_approved,
-        "forced_kill":forced,"app_name":app.name,"closed_pids":ids.iter().filter(|id|!remaining.contains(id)).copied().collect::<Vec<_>>(),
+        "ok":ok,"already_closed":false,"requires_approval":false,
+        "forced_kill":false,"app_name":app.name,"closed_pids":ids.iter().filter(|id|!remaining.contains(id)).copied().collect::<Vec<_>>(),
         "surviving_pids":remaining,"alive_pids":remaining,
-        "summary":if ok {"已核验专用本机程序退出"} else {"仍有未退出的已核验实例；可选择手动关闭"},
+        "summary":if ok {"已核验专用本机程序退出"} else {"仍有未退出的已核验实例；强制退出安全门尚未开放，请手动关闭"},
         "verification":{"state":if ok {"passed"} else {"verification_failed"},"method":"pidfd_identity_readback","checks":["exact_desktop_id","uid_and_executable_inode","specific_process_handle"]}
     }))
 }
