@@ -3829,7 +3829,7 @@ pub(crate) fn build_denied_resume_response(
     checkpoint: Option<SuspendedTurnCheckpoint>,
 ) -> anyhow::Result<Value> {
     let _ = core.state_db.delete_suspended_checkpoint_row(approval_id);
-    let denied_task = core.deny_pending(approval_id).ok();
+    let denied_task = core.deny_pending_after_binding(approval_id).ok();
     let cap_id = pa_ref
         .as_ref()
         .map(|p| p.capability_id.clone())

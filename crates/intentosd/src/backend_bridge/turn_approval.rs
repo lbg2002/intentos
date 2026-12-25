@@ -138,7 +138,7 @@ async fn resume_approved_turn_with_options_in_scope(
         && Utc::now() > pa.expires_at
     {
         let _ = core.state_db.delete_suspended_checkpoint_row(&approval_id);
-        let _ = core.deny_pending(&approval_id);
+        let _ = core.deny_pending_after_binding(&approval_id);
         anyhow::bail!("审批请求已过期 (expires_at={})", pa.expires_at);
     }
 

@@ -2030,6 +2030,19 @@ impl IntentOsCore {
         }
     }
 
+    // Compatibility RPC carries no conversation identity. Old IDs from earlier
+    // releases are screened against authoritative checkpoints; unidentified
+    // checkpoints or storage errors must never fall back to standalone approvals.
+    fn require_standalone_approval(&self, id: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !id.starts_with("apr_qc_")
+                && crate::backend_bridge::turn_checkpoint::pending_binding(id).is_none()
+                && self.state_db.get_suspended_checkpoint_row(id)?.is_none(),
+            "该审批属于随问，请在原会话中处理；未执行或消费"
+        );
+        Ok(())
+    }
+
     /// Verify nonce + digest over private UI channel and execute the approved operation (§10.5).
     pub async fn approve_pending(
         &self,
@@ -2037,6 +2050,7 @@ impl IntentOsCore {
         nonce: &str,
         digest: &str,
     ) -> anyhow::Result<Task> {
+        self.require_standalone_approval(approval_id)?;
         self.approve_pending_internal(approval_id, nonce, digest, true)
             .await
     }
@@ -2044,7 +2058,7 @@ impl IntentOsCore {
     /// Execute an approved pending capability (`approve_task`) while preserving complete `TaskStep`
     /// output (`message`, `data`, `changeset_id`) for `backend_bridge::resume_approved_turn`,
     /// avoiding duplicate intermediate `"确认执行：..."` turn entries in `memory_hub` / `sessions`.
-    pub async fn approve_task(
+    pub(crate) async fn approve_task(
         &self,
         approval_id: &str,
         nonce: &str,
@@ -2354,6 +2368,11 @@ impl IntentOsCore {
     }
 
     pub fn deny_pending(&self, approval_id: &str) -> anyhow::Result<Task> {
+        self.require_standalone_approval(approval_id)?;
+        self.deny_pending_after_binding(approval_id)
+    }
+
+    pub(crate) fn deny_pending_after_binding(&self, approval_id: &str) -> anyhow::Result<Task> {
         let pa = self
             .policy
             .deny_and_remove(approval_id)
@@ -3579,4 +3598,91 @@ pub(crate) async fn try_execute_deterministic_adapter_intent(
         status_override: None,
         side_effect_replay_prevented: false,
     })
+}
+
+#[cfg(test)]
+mod quick_chat_legacy_boundary_tests {
+    use super::*;
+    use crate::db::SuspendedCheckpointRow;
+
+    // Trusted UI entry point; synthetic read-only descriptor and isolated DB;
+    // no model call, desktop input, process launch or user files.
+    #[tokio::test]
+    async fn qc05_legacy_routes_cannot_consume_chat_cards_and_keep_classic_deny() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let core = IntentOsCore::initialize(Some(dir.path()), repo).unwrap();
+        let d = core.broker.get_descriptor("file.search").unwrap();
+        let args = json!({"query": "synthetic", "directory":dir.path()});
+        for owner in ["synthetic-session", ""] {
+            let pa = crate::policy::with_chat_session(owner, async {
+                core.policy
+                    .issue_pending_approval("synthetic", d, &args, "fixture", false)
+            })
+            .await;
+            // Check the interval before *any* checkpoint exists, for incognito too.
+            for req in [
+                UiRpcRequest::Deny {
+                    approval_id: pa.approval_id.clone(),
+                },
+                UiRpcRequest::Approve {
+                    approval_id: pa.approval_id.clone(),
+                    nonce: pa.nonce.clone(),
+                    digest: pa.digest.clone(),
+                },
+            ] {
+                let r = core.handle_trusted_ui_rpc("fixture".into(), req).await;
+                assert!(!r.ok && r.error.as_deref().unwrap_or("").contains("原会话"));
+            }
+            assert!(core.policy.peek_pending_approval(&pa.approval_id).is_some());
+            assert!(core.state_db.get_task("synthetic").unwrap().is_none());
+        }
+        // An earlier release may have persisted a chat checkpoint without a typed ID.
+        let old = core
+            .policy
+            .issue_pending_approval("legacy-format", d, &args, "fixture", false);
+        let row = SuspendedCheckpointRow {
+            approval_id: old.approval_id.clone(),
+            turn_id: "turn".into(),
+            task_id: old.task_id.clone(),
+            session_id: "owner".into(),
+            approval_digest: old.digest.clone(),
+            capability_id: d.id.clone(),
+            target_scope: String::new(),
+            checkpoint_json: "{}".into(),
+            created_at: old.created_at,
+            expires_at: old.expires_at,
+        };
+        assert!(
+            core.state_db
+                .save_suspended_checkpoint_row(&row, PrivacySessionPolicy::Standard)
+                .unwrap()
+        );
+        assert!(core.deny_pending(&old.approval_id).is_err());
+        assert!(
+            core.approve_pending(&old.approval_id, &old.nonce, &old.digest)
+                .await
+                .is_err()
+        );
+        assert!(
+            core.policy
+                .peek_pending_approval(&old.approval_id)
+                .is_some()
+        );
+        assert_eq!(
+            core.state_db
+                .get_suspended_checkpoint_row(&old.approval_id)
+                .unwrap(),
+            Some(row)
+        );
+        let classic = core
+            .policy
+            .issue_pending_approval("standalone", d, &args, "fixture", false);
+        assert!(core.deny_pending(&classic.approval_id).is_ok());
+        assert!(
+            core.policy
+                .peek_pending_approval(&classic.approval_id)
+                .is_none()
+        );
+    }
 }

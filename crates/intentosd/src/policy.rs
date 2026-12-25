@@ -720,7 +720,14 @@ impl PolicyEngine {
         reason: &str,
         reversible: bool,
     ) -> PendingApproval {
-        let approval_id = format!("apr_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        // Issue an immutable routing identity before publishing the pending card. A
+        // concurrent legacy UI cannot consume it, including during checkpoint I/O.
+        let prefix = if CHAT_SESSION.try_with(|_| ()).is_ok() {
+            "apr_qc_"
+        } else {
+            "apr_"
+        };
+        let approval_id = format!("{prefix}{}", uuid::Uuid::new_v4().simple());
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let digest = PendingApproval::compute_digest(&desc.id, args);
         let now = Utc::now();
