@@ -806,21 +806,23 @@ pub fn sync_system_usage_with_options(
     }
 
     // Read existing intentos_count & intentos_launch_count from memory_hub.db so we never lose IntentOS history
-    let mut existing_app_intentos: HashMap<String, (u64, i64, Option<String>)> = HashMap::new();
+    let mut existing_app_intentos: HashMap<String, (u64, i64, Option<String>, u64)> =
+        HashMap::new();
     {
         let conn = db.conn.lock().unwrap();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT app_id, intentos_launch_count, last_used_epoch, last_used_at FROM software_inventory",
+            "SELECT app_id, intentos_launch_count, last_used_epoch, last_used_at, xbel_launch_count FROM software_inventory",
         ) && let Ok(rows) = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?.max(0) as u64,
                 r.get::<_, i64>(2)?,
                 r.get::<_, Option<String>>(3)?,
+                r.get::<_, i64>(4)?.max(0) as u64,
             ))
         }) {
-            for (aid, ilc, ep, ts) in rows.flatten() {
-                existing_app_intentos.insert(aid, (ilc, ep, ts));
+            for (aid, ilc, ep, ts, xbel_count) in rows.flatten() {
+                existing_app_intentos.insert(aid, (ilc, ep, ts, xbel_count));
             }
         }
     }
@@ -842,10 +844,13 @@ pub fn sync_system_usage_with_options(
             }
         }
 
-        let (prev_ilc, prev_ep, prev_ts) = existing_app_intentos
+        let (prev_ilc, prev_ep, prev_ts, prev_xbel_count) = existing_app_intentos
             .get(&app.app_id)
             .cloned()
-            .unwrap_or((0, 0, None));
+            .unwrap_or((0, 0, None, 0));
+        if !hermetic {
+            xbel_cnt = prev_xbel_count;
+        }
         let (idx_hits, idx_ep) = index_app_frecency
             .get(&app.app_id)
             .copied()

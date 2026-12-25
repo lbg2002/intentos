@@ -198,14 +198,8 @@ pub fn content_metadata_allowed(core: &IntentOsCore, path: &Path) -> bool {
 }
 
 pub(crate) fn default_xbel_path_for(core: &IntentOsCore) -> PathBuf {
-    if crate::memory_hub::schema_and_db::is_hermetic_test_core(core) {
-        return core
-            .paths
-            .data_dir
-            .parent()
-            .unwrap_or(&core.paths.data_dir)
-            .join("recently-used.xbel");
-    }
+    // For both standard XDG and isolated fixtures, IntentOS's data_dir is a
+    // child of the relevant source root. Respect XDG_DATA_HOME.
     core.paths
         .data_dir
         .parent()
