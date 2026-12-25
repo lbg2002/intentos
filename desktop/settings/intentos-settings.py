@@ -494,6 +494,18 @@ DEFAULT_SPEECH_MODELS_CATALOG: list[dict[str, Any]] = [
 ]
 
 
+def file_index_status(resources: dict[str, Any]) -> str:
+    state = resources.get("file_index_state")
+    status = {
+        "deferred_cached_only": "文件索引未开始；目前仅使用已有缓存。",
+        "scoped_snapshot": "已建立授权目录范围内的有限快照。",
+        "partial_scoped_snapshot": "授权目录快照不完整（可能受远程挂载、权限或扫描预算限制）。",
+    }.get(state, "当前核心未提供文件索引状态。")
+    if resources.get("authorized_directories") == []:
+        status += " 请先主动设置要检索的授权目录。"
+    return status + " 没有检索到不代表文件不存在。"
+
+
 def normalize_settings_page_name(raw_page: str) -> str:
     key = (raw_page or "").strip().lower()
     if not key:
@@ -1865,13 +1877,13 @@ def run_settings_ui(
 
             btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             refresh_btn = Gtk.Button(label="↻ 刷新健康状态与探测")
-            reindex_btn = Gtk.Button(label="⚡ 立即重建全量资源索引")
+            reindex_btn = Gtk.Button(label="⚡ 更新授权目录快照")
             reindex_btn.add_css_class("intentos-primary-btn")
-            ov_status = Gtk.Label(label="", xalign=0.0)
+            ov_status = Gtk.Label(label=file_index_status(self.ov.get("resources", {})), xalign=0.0, wrap=True)
             btn_row.append(refresh_btn)
             btn_row.append(reindex_btn)
-            btn_row.append(ov_status)
             card_stat.append(btn_row)
+            card_stat.append(ov_status)
             page.append(card_stat)
 
             def load_overview_text() -> None:
@@ -1896,17 +1908,19 @@ def run_settings_ui(
                 self._refresh_state()
                 load_overview_text()
                 _load_speech_overview_async()
-                ov_status.set_text("✓ 已刷新最新状态")
+                ov_status.set_text(file_index_status(self.ov.get("resources", {})))
 
             def on_reindex(_b: Any) -> None:
                 try:
                     r = call_ui_rpc("reindex_resources")
                     if r.get("ok"):
                         res = r["result"]
-                        ov_status.set_text(f"✓ 重建完成：{res.get('apps', 0)} 应用, {res.get('files', 0)} 文件")
+                        ov_status.set_text(file_index_status({**self.ov.get("resources", {}), "file_index_state":res.get("file_index_state")}))
                         load_overview_text()
+                    else:
+                        ov_status.set_text("更新未完成："+str(r.get("error","未知原因")))
                 except Exception as err:
-                    ov_status.set_text(f"重建失败: {err}")
+                    ov_status.set_text(f"更新失败: {err}")
 
             refresh_btn.connect("clicked", on_refresh)
             reindex_btn.connect("clicked", on_reindex)
@@ -2300,7 +2314,7 @@ def run_settings_ui(
             prov_btn_row.append(btn_del_prov)
             card_prov.append(prov_btn_row)
 
-            prov_status = Gtk.Label(label="", xalign=0.0)
+            prov_status = Gtk.Label(label=file_index_status(self.ov.get("resources", {})), xalign=0.0, wrap=True)
             prov_status.set_wrap(True)
             card_prov.append(prov_status)
             page.append(card_prov)
@@ -4424,7 +4438,7 @@ def run_settings_ui(
         def _build_page_06_resources(self, stack: Gtk.Stack) -> None:
             scroll, page = self._make_scrolled_page(
                 "6. 资源与项目 (Resources & Git Projects)",
-                "管理全局用户目录索引（自动支持中文 桌面/文档/下载 与 XDG 目录）及自动发现本地 Git 代码仓库（R-05）。",
+                "管理授权文件目录的有限索引及授权范围内的本地 Git 代码仓库（R-05）。",
             )
             rcfg = self.ov.get("resources", {})
             card_dirs = self._make_card(
@@ -4435,18 +4449,25 @@ def run_settings_ui(
             dirs_sw, _ = self._make_scrolled_textview(dirs_buf, editable=True, min_height=120)
             card_dirs.append(dirs_sw)
 
-            save_dirs_btn = Gtk.Button(label="💾 保存授权目录并重建索引")
+            save_dirs_btn = Gtk.Button(label="💾 保存授权目录并更新快照")
             save_dirs_btn.add_css_class("intentos-primary-btn")
-            res_status = Gtk.Label(label="", xalign=0.0)
+            res_status = Gtk.Label(label=file_index_status(rcfg), xalign=0.0, wrap=True)
 
             def on_save_dirs(_b: Any) -> None:
                 start_it, end_it = dirs_buf.get_bounds()
                 lines = [x.strip() for x in dirs_buf.get_text(start_it, end_it, False).splitlines() if x.strip()]
-                r = call_ui_rpc("update_authorized_directories", {"directories": lines})
-                call_ui_rpc("reindex_resources")
-                res_status.set_text(
-                    r.get("result", {}).get("message", "✓ 已保存并重建索引") if r.get("ok") else str(r.get("error"))
-                )
+                try:
+                    r = call_ui_rpc("update_authorized_directories", {"directories": lines})
+                    if not r.get("ok"):
+                        res_status.set_text("保存未完成：" + str(r.get("error", "未知原因")))
+                        return
+                    rr = call_ui_rpc("reindex_resources")
+                    if not rr.get("ok"):
+                        res_status.set_text("已保存授权目录；快照更新未完成：" + str(rr.get("error", "未知原因")))
+                        return
+                    res_status.set_text("已保存授权目录。"+file_index_status({"authorized_directories":lines, **rr.get("result",{})}))
+                except Exception as err:
+                    res_status.set_text("无法确认更新结果："+str(err))
 
             save_dirs_btn.connect("clicked", on_save_dirs)
             card_dirs.append(save_dirs_btn)
@@ -5114,6 +5135,11 @@ def run_settings_ui(
             stack.set_visible_child_name(pname)
             assert app._navigation_rows[pname].is_selected()
         assert normalize_settings_page_name("update") == "about"
+        assert "未开始" in file_index_status({"file_index_state":"deferred_cached_only"})
+        assert "不完整" in file_index_status({"file_index_state":"partial_scoped_snapshot"})
+        assert "授权目录" in file_index_status({"authorized_directories":[]})
+        assert "有限快照" in file_index_status({"file_index_state":"scoped_snapshot"})
+        assert "未提供" in file_index_status({})
 
         # Exercise `--page speech` alias routing, Page 1 ASR Speech Hub, Page 3 Non-Linear Decay, Page 5 9-Category Deep Scan & Theme
         assert normalize_settings_page_name("speech") == "overview"
