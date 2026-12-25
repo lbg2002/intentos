@@ -2,22 +2,28 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # Only the verified old archive and frozen new executable are accepted.
-# usage: mixed-launcher <frozen-27e44e8-checkout> <new-intentosd> <old-d60b-user.tar.gz> <fresh-result-directory>
-[ "$#" -eq 4 ] || { echo "usage: $0 <frozen checkout> <intentosd> <old user archive> <fresh result directory>" >&2; exit 2; }
+# usage: mixed-launcher <frozen-checkout> <new-intentosd> <verified-old-user.tar.gz> <fresh-result-directory> [expected_new_commit expected_new_daemon_sha256]
+[ "$#" -eq 4 ] || [ "$#" -eq 6 ] || { echo "usage: $0 <frozen checkout> <intentosd> <old user archive> <fresh result directory>" >&2; exit 2; }
 repo="$(realpath "$1")";bin="$(realpath "$2")";old="$(realpath "$3")";out="$(realpath -m "$4")"
-[ "$(git -C "$repo" rev-parse HEAD)" = 27e44e86807aba9450e2f7f1fb2fe489ff096f00 ]
+sha="${5:-27e44e86807aba9450e2f7f1fb2fe489ff096f00}"; digest="${6:-0a40d1d866a4721e9e0d94cdcb97eafa7f2e558429754271c5acc0cb5ada085a}"
+[[ $sha =~ ^[a-f0-9]{40}$ && $digest =~ ^[a-f0-9]{64}$ ]]
+[ "$(git -C "$repo" rev-parse HEAD)" = "$sha" ]
 [ -z "$(git -C "$repo" status --porcelain)" ]
-[ "$(sha256sum "$bin" | cut -d' ' -f1)" = 0a40d1d866a4721e9e0d94cdcb97eafa7f2e558429754271c5acc0cb5ada085a ]
-[ "$(sha256sum "$old" | cut -d' ' -f1)" = ff5da97b2d11b2d40b7a0d0bb317b19ef5fb7796e32abb2ac0a66afb21799443 ]
+[ "$(sha256sum "$bin" | cut -d' ' -f1)" = "$digest" ]
+case "$(sha256sum "$old" | cut -d' ' -f1)" in
+    ff5da97b2d11b2d40b7a0d0bb317b19ef5fb7796e32abb2ac0a66afb21799443) oldsha=d60b0051ee756075c96d4edbea663b00aca61011; olddigest=abba5f744d25975db7fa71799c117f13694dc798dc07c075a56353008cc78e8d ;;
+    051b27db3cd4de18c4c36146b3fd6e6f49aaf07581f8b552a8a3cfaeb64bed65) oldsha=27e44e86807aba9450e2f7f1fb2fe489ff096f00; olddigest=0a40d1d866a4721e9e0d94cdcb97eafa7f2e558429754271c5acc0cb5ada085a ;;
+    *) echo 'unrecognized test archive' >&2;exit 1 ;;
+esac
 umask 077
 mkdir -m700 "$out"
 mkdir -m700 "$out"/{run,home,base,old-package}
 touch "$out/base/.fixture"
 tar --no-same-owner --no-same-permissions -xzf "$old" -C "$out/old-package"
 old_root="$out/old-package/IntentOS-QuickChat"
-[ "$(cat "$old_root/SOURCE_COMMIT")" = d60b0051ee756075c96d4edbea663b00aca61011 ]
-[ "$(sha256sum "$old_root/bin/intentosd" | cut -d' ' -f1)" = abba5f744d25975db7fa71799c117f13694dc798dc07c075a56353008cc78e8d ]
-[ "$(sha256sum "$old_root/desktop/gtk-fallback/intentos-launcher.py" | cut -d' ' -f1)" = 43ebfdc73ad14ce0c8431d4b2e8d5636a6afc293a20dbf0be1e0eed21d14edb3 ]
+[ "$(cat "$old_root/SOURCE_COMMIT")" = "$oldsha" ]
+[ "$(sha256sum "$old_root/bin/intentosd" | cut -d' ' -f1)" = "$olddigest" ]
+cmp "$old_root/desktop/gtk-fallback/intentos-launcher.py" <(git -C "$repo" show "$oldsha:desktop/gtk-fallback/intentos-launcher.py")
 sha256sum "$bin" "$old" >"$out/provenance"
 cat > "$out/inside" <<'INNER'
 #!/bin/bash

@@ -1,7 +1,7 @@
 import os,sys,time,runpy
 from pathlib import Path
 assert os.getenv('QC_ASSISTANT_REAL_FIXTURE')=='1' and Path.home()==Path('/lab/home')
-assert Path('/lab/base/.fixture').is_file() and Path('/old/SOURCE_COMMIT').read_text().strip()=='d60b0051ee756075c96d4edbea663b00aca61011'
+assert Path('/lab/base/.fixture').is_file() and Path('/old/SOURCE_COMMIT').read_text().strip() in ('d60b0051ee756075c96d4edbea663b00aca61011','27e44e86807aba9450e2f7f1fb2fe489ff096f00')
 assert Path('/proc/1/comm').read_text().strip()=='bwrap'
 import gi
 gi.require_version('Gtk','4.0')
