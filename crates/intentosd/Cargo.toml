@@ -34,7 +34,7 @@ uuid.workspace = true
 sha2.workspace = true
 hex.workspace = true
 libc.workspace = true
-rustix = { version = "1.1.6", features = ["process", "event"] }
+rustix = { version = "1.1.6", features = ["process", "event", "fs"] }
 regex.workspace = true
 pinyin.workspace = true
 clap.workspace = true

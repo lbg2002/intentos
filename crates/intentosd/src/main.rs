@@ -62,6 +62,16 @@ async fn main() -> anyhow::Result<()> {
         start_web_shell_server(core.clone(), args.web_listen).await?;
     }
 
+    // No user file, font, or browser-bookmark work on daemon cold start.
+    // Desktop metadata is a bounded, local-only refresh with no user file scan.
+    if args.base_dir.is_none() {
+        let resources = core.resources.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) = resources.index_applications() {
+                tracing::warn!(%err,"local application index unavailable");
+            }
+        });
+    }
     let st = core.status();
     tracing::info!(
         capabilities = st.registered_capabilities,

@@ -90,8 +90,15 @@ impl IntentOsCore {
             .iter()
             .map(PathBuf::from)
             .collect();
-        for r in &auth_roots {
-            let _ = std::fs::create_dir_all(r);
+        // Do not touch configured paths at startup: an explicit root may be offline.
+        // Hermetic fixtures create their own workspace roots; the ordinary installed
+        // daemon never creates arbitrary user directories.
+        if custom_base.is_some() {
+            for r in &auth_roots {
+                if custom_base.is_some_and(|base| r.starts_with(base)) {
+                    let _ = std::fs::create_dir_all(r);
+                }
+            }
         }
         if auth_roots.is_empty() {
             let fallback = paths.data_dir.join("workspace");
@@ -124,7 +131,10 @@ impl IntentOsCore {
             fs_engine.clone(),
             app_config.clone(),
         ));
-        let _ = resources.refresh_all();
+        if custom_base.is_some() {
+            // Existing hermetic tests explicitly supply a private synthetic root.
+            let _ = resources.refresh_all();
+        }
 
         let settings = Arc::new(
             SystemSettingsEngine::new(
@@ -357,7 +367,8 @@ impl IntentOsCore {
                 }
                 UiRpcRequest::ReindexResources => {
                     let (apps, files) = self.resources.refresh_all()?;
-                    Ok(json!({ "apps": apps, "files": files }))
+                    Ok(json!({ "apps": apps, "files": files,
+                        "file_index_state": self.resources.file_index_state() }))
                 }
                 UiRpcRequest::ModuleRpc {
                     domain,
@@ -2609,6 +2620,7 @@ impl IntentOsCore {
                 "authorized_directories": app_cfg.authorized_directories,
                 "indexed_apps": apps,
                 "indexed_files": files,
+                "file_index_state": self.resources.file_index_state(),
                 "indexed_sites": sites,
                 "indexed_fonts": fonts.len(),
             },
@@ -2669,6 +2681,7 @@ impl IntentOsCore {
             uptime_seconds: self.started_at.elapsed().as_secs(),
             indexed_apps: apps,
             indexed_files: files,
+            file_index_state: self.resources.file_index_state().into(),
             indexed_sites: sites,
             registered_capabilities: self.broker.count(),
             active_sessions: self.sessions.active_count(),

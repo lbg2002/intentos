@@ -1181,6 +1181,9 @@ pub struct DaemonStatus {
     pub uptime_seconds: u64,
     pub indexed_apps: usize,
     pub indexed_files: usize,
+    /// A cache count is not proof all authorized directories have been scanned.
+    #[serde(default)]
+    pub file_index_state: String,
     pub indexed_sites: usize,
     pub registered_capabilities: usize,
     pub active_sessions: usize,
