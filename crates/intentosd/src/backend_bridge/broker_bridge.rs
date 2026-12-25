@@ -3871,7 +3871,8 @@ mod tests {
     fn setup_bridge_test_core() -> (TempDir, PathBuf, Arc<IntentOsCore>) {
         let temp = TempDir::new().unwrap();
         let base = temp.path().join("base");
-        let ws = temp.path().join("workspace");
+        // Document-parser fixtures must be under BOTH the synthetic base and the permitted scope.
+        let ws = base.join("workspace");
         std::fs::create_dir_all(&ws).unwrap();
 
         let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

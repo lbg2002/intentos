@@ -31,7 +31,15 @@ def scenario(binary,repo,backend):
             joined=json.dumps(body,ensure_ascii=False)
             marks=[marker in joined for marker in (USER,ASSISTANT,PROJECT,PREF)]
             captures.append(marks)
-            self.send_json({"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"fixture:"+json.dumps(marks)+(" "+PREF if marks[0] else "")},"finish_reason":"stop"}]})
+            messages=body.get("messages",[])
+            last_q=next((m.get("content") for m in reversed(messages) if m.get("role")=="user"),None)
+            if last_q=="合成目录工具测试" and body.get("tools"):
+                if messages[-1].get("role")!="tool":
+                    self.send_json({"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"fixture1","type":"function","function":{"name":"capability_search","arguments":json.dumps({"query":"volume","limit":1})}}]},"finish_reason":"tool_calls"}]});return
+                content="本地工具合成回执 "+PREF
+            else:
+                content="fixture:"+json.dumps(marks)+(" "+PREF if marks[0] else "")
+            self.send_json({"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}]})
 
     with tempfile.TemporaryDirectory(prefix="intentos-personal-memory-qa-") as tmp:
         lab=Path(tmp);home=lab/"home";home.mkdir();run=lab/"run";run.mkdir(mode=0o700);base=lab/"base";base.mkdir()
@@ -112,6 +120,18 @@ print("fixture:"+json.dumps(marks)+(" "+{PREF!r} if marks[0] else ""))
             p.terminate();p.wait(timeout=8);p,path=start()
             check("普通问候",[False]*4)
             assert PREF in json.dumps(module("memory_hub","get_session",{"session_id":sid}))
+            # Directory authorization and history metadata do not imply an
+            # independent read of document contents. This private daemon has no
+            # file.read capability registered; keep the local UI explicit.
+            content_dir=home/"fixture-content"; content_dir.mkdir()
+            content_file=content_dir/"single.md"; content_file.write_text("SINGLE_FIXTURE_ONLY")
+            rpc("update_authorized_directories",{"directories":[str(content_dir)]})
+            restricted=module("memory_hub","inspect_document",{"path":str(content_file)})
+            assert restricted["status"]=="content_permission_required" and "SINGLE_FIXTURE_ONLY" not in json.dumps(restricted),restricted
+            if backend=="openai":
+                tool_result=module("backend_bridge","send_quick_chat_turn",{"session_id":sid,"turn_id":uuid.uuid4().hex,"text":"合成目录工具测试","allow_broker_tools":True,"force_cli":False})
+                assert PREF in tool_result["reply_markdown"] and tool_result["tool_steps"],tool_result
+                check("普通问候",[False]*4)
             print(initial_backend, "PASS: public same-route continuity; scoped memory and literal assistant echo withheld after revocation; recipient switch; preserved archive; restart.")
         finally:
             if p.poll() is None:p.terminate();p.wait(timeout=8)
