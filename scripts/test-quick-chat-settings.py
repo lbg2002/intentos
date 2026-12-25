@@ -10,7 +10,7 @@ module = module_from_spec(spec); spec.loader.exec_module(module)
 
 class Preferences(unittest.TestCase):
     def setUp(self):
-        self.state = dict(quick_chat_layout=None, quick_chat_blur="auto", quick_chat_motion="system", default_surface_mode="workspace", ui_scale_percent=124)
+        self.state = dict(quick_chat_layout=None, quick_chat_blur="auto", quick_chat_motion="system", quick_chat_notifications=False, default_surface_mode="workspace", ui_scale_percent=124)
         self.requests = []
         self.ignore = False
     def rpc(self, domain, action, payload, timeout):

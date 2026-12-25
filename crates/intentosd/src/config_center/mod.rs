@@ -103,7 +103,10 @@ pub async fn handle_module_rpc(
                     anyhow::ensure!(
                         matches!(
                             key.as_str(),
-                            "quick_chat_layout" | "quick_chat_motion" | "quick_chat_blur"
+                            "quick_chat_layout"
+                                | "quick_chat_motion"
+                                | "quick_chat_blur"
+                                | "quick_chat_notifications"
                         ) && keys.contains_key(key)
                             && current.get(key) == Some(previous),
                         "偏好已由另一个窗口修改，请重新打开设置"

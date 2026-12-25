@@ -847,6 +847,8 @@ pub struct InteractionDomainConfig {
     pub quick_chat_blur: String,
     #[serde(default = "default_theme")]
     pub quick_chat_motion: String,
+    #[serde(default)]
+    pub quick_chat_notifications: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default = "default_ui_scale")]
@@ -889,6 +891,7 @@ impl Default for InteractionDomainConfig {
             quick_chat_layout: None,
             quick_chat_blur: default_quick_chat_blur(),
             quick_chat_motion: default_theme(),
+            quick_chat_notifications: false,
             theme: default_theme(),
             ui_scale_percent: 100,
             auto_hide_on_focus_loss: true,

@@ -699,6 +699,7 @@ QC_FIELDS = {
     "quick_chat_layout": (None, "launcher", "classic", "immersive", "capsule"),
     "quick_chat_blur": ("auto", "off"),
     "quick_chat_motion": ("system", "reduced"),
+    "quick_chat_notifications": (False, True),
 }
 
 
@@ -4613,6 +4614,7 @@ def run_settings_ui(
                 ("quick_chat_layout", "布局", layout_names),
                 ("quick_chat_blur", "背景材质", ["自动（按能力降级）", "关闭模糊"]),
                 ("quick_chat_motion", "动效", ["跟随系统", "减少动态效果"]),
+                ("quick_chat_notifications", "任务通知", ["关闭", "仅状态（不含正文）"]),
             ]:
                 row = Gtk.Box(spacing=12)
                 text = Gtk.Label(label=label, xalign=0, hexpand=True)
