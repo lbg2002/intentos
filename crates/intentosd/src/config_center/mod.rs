@@ -125,6 +125,7 @@ pub async fn handle_module_rpc(
                 // the reviewed fields, not an unconditioned whole-domain overwrite.
                 let protected = [
                     "assistant_prompt",
+                    "share_assistant_prompt",
                     "quick_prompts",
                     "share_explicit_memories",
                     "recent_file_history_enabled",
@@ -598,8 +599,8 @@ mod tests {
         let marker = "SYNTHETIC_STYLE_QC_TEST";
         let change = json!({
             "domain_key":"memory_config",
-            "data":{"assistant_prompt":marker, "quick_prompts":[{"id":"draft1","label":"摘要","slash":"/summary","prompt":"SYNTHETIC_DRAFT_TEST"}]},
-            "expected_memory_config":{"assistant_prompt":"","quick_prompts":null}
+            "data":{"assistant_prompt":marker, "share_assistant_prompt":true, "quick_prompts":[{"id":"draft1","label":"摘要","slash":"/summary","prompt":"SYNTHETIC_DRAFT_TEST"}]},
+            "expected_memory_config":{"assistant_prompt":"","share_assistant_prompt":false,"quick_prompts":null}
         });
         let r = handle_module_rpc(&core, "update_domain", change.clone())
             .await

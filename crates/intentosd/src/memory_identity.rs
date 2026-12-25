@@ -161,49 +161,124 @@ pub(crate) fn is_identity(subject: &str) -> bool {
     )
 }
 
+/// An exact identity enquiry is served by the local store, not by a provider.
+/// Compound requests are not misclassified as a request to reveal an identity.
+pub(crate) fn local_identity_query(q: &str) -> Option<&'static [&'static str]> {
+    let q = q
+        .trim()
+        .trim_end_matches(['。', '？', '?', '!', '！'])
+        .trim();
+    let q = q.strip_prefix("请告诉我").unwrap_or(q).trim();
+    match q {
+        "我是谁" | "你知道我是谁吗" | "你还记得我是谁吗" => {
+            Some(&["user.name", "identity.name", "user.identity"])
+        }
+        "我叫什么" | "我叫什么名字" | "我的名字是什么" | "你还记得我的名字吗" => {
+            Some(&["user.name", "identity.name"])
+        }
+        "我的身份是什么" => Some(&["user.identity"]),
+        "我的职业是什么" | "我是做什么的" => Some(&["user.occupation"]),
+        "你叫什么" | "你叫什么名字" => Some(&["assistant.name"]),
+        "你是谁" => Some(&["assistant.name", "assistant.identity"]),
+        _ => None,
+    }
+}
+fn named_reference(q: &str, name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    if name.is_empty() {
+        return false;
+    }
+    if !name.is_ascii() {
+        return q.contains(&name);
+    }
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    q.match_indices(&name).any(|(at, hit)| {
+        !q[..at].chars().next_back().is_some_and(word)
+            && !q[at + hit.len()..].chars().next().is_some_and(word)
+    })
+}
+
 pub(crate) fn selected_memories(
     rows: Vec<(String, String, String)>,
     query: Option<&str>,
     limit: usize,
 ) -> Vec<(String, String, String)> {
     let limit = limit.min(20);
-    let q = query.unwrap_or("").to_lowercase();
+    let q = query.unwrap_or("").trim().to_lowercase();
+    if q.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let contains = |v: &[&str]| v.iter().any(|s| q.contains(s));
     let mut chosen = Vec::new();
     let mut remaining = Vec::new();
     for row in rows {
-        if is_identity(&row.1) {
-            chosen.push(row);
-        } else if row.1.starts_with("project.") {
+        let subject = row.1.as_str();
+        let id_topic = match subject {
+            "user.name" | "identity.name" => Some(contains(&[
+                "我的名字",
+                "我的姓名",
+                "我的称呼",
+                "我叫什么",
+                "介绍我",
+                "我是谁",
+                "怎么称呼我",
+            ])),
+            "user.identity" => Some(contains(&["我的身份", "我是谁", "介绍我"])),
+            "user.occupation" => Some(contains(&["我的职业", "我的工作", "我从事", "我是做什么"])),
+            "assistant.name" => Some(contains(&[
+                "你的名字",
+                "你的姓名",
+                "你叫什么",
+                "自我介绍",
+                "介绍你",
+                "介绍我们",
+                "你是谁",
+            ])),
+            "assistant.identity" => Some(contains(&[
+                "你的身份",
+                "自我介绍",
+                "介绍你",
+                "介绍我们",
+                "你是谁",
+            ])),
+            _ => None,
+        };
+        if let Some(relevant) = id_topic {
+            if relevant || named_reference(&q, subject) {
+                chosen.push(row);
+            }
+        } else if subject.starts_with("project.") {
             let matches = row
                 .2
                 .strip_prefix("项目 ")
                 .and_then(|s| s.split_once('：'))
-                .is_some_and(|(project, _)| {
-                    !project.is_empty() && q.contains(&project.to_lowercase())
-                });
-            let named_match = row
-                .1
+                .is_some_and(|(project, _)| named_reference(&q, project));
+            let named_match = subject
                 .strip_prefix("project.")
                 .and_then(|tail| tail.split_once('.'))
-                .is_some_and(|(id, _)| !id.is_empty() && q.contains(&id.to_lowercase()));
+                .is_some_and(|(id, _)| named_reference(&q, id));
             if matches || named_match {
                 remaining.push((1, row));
             }
         } else {
-            // Existing explicitly stored names/preferences remain eligible, but a
-            // newly typed general fact only rides along if the current query
-            // references its subject or value. Broad identity questions use
-            // canonical identity fields above rather than full history.
-            let explicit_match = !q.is_empty()
-                && (q.contains(&row.1.to_lowercase()) || q.contains(&row.2.to_lowercase()));
-            let is_generic_fact = row.1.starts_with("preference.fact.");
-            let ask_preferences = q.contains("偏好")
-                || q.contains("记得")
-                || q.contains("记住的")
-                || q.contains("喜欢什么");
-            let eligible = explicit_match || ask_preferences || !is_generic_fact;
-            if eligible {
-                remaining.push((if explicit_match { 0 } else { 2 }, row));
+            // No blanket inclusion of legacy keys. A broad preference request
+            // may return confirmed preferences but never unrelated legacy records.
+            let exact = named_reference(&q, subject)
+                || (!row.2.trim().is_empty()
+                    && row.2.chars().count() >= 2
+                    && named_reference(&q, &row.2));
+            let asks_preferences = contains(&[
+                "我的偏好",
+                "我记住的偏好",
+                "我保存的偏好",
+                "我的喜好",
+                "我喜欢什么",
+            ]);
+            if exact
+                || (asks_preferences
+                    && (subject.starts_with("preference.") || subject == "user.preference"))
+            {
+                remaining.push((if exact { 0 } else { 2 }, row));
             }
         }
     }
@@ -259,16 +334,25 @@ mod tests {
         assert!(forget_command("忘记全部").unwrap().is_err());
     }
     #[test]
-    fn project_recall_only_matches_project_and_identity_first() {
+    fn recall_excludes_unrelated_identity_legacy_and_substring_projects() {
         let (subject, val) = classify_fact("项目 ALPHA：阶段二").unwrap();
         let rows = vec![
             ("p".into(), subject, val),
+            ("l".into(), "legacy.unknown".into(), "旧值".into()),
             ("i".into(), "user.name".into(), "甲".into()),
         ];
         assert_eq!(
             selected_memories(rows.clone(), Some("另一个会话"), 10).len(),
-            1
+            0
         );
-        assert_eq!(selected_memories(rows, Some("ALPHA"), 10)[1].0, "p");
+        assert!(selected_memories(rows.clone(), None, 10).is_empty());
+        assert!(selected_memories(rows.clone(), Some("AlphaBeta"), 10).is_empty());
+        assert_eq!(
+            selected_memories(rows.clone(), Some("用我的名字落款"), 10)[0].0,
+            "i"
+        );
+        let hit = selected_memories(rows, Some("ALPHA"), 10);
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].0, "p");
     }
 }

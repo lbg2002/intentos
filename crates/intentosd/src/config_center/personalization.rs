@@ -70,6 +70,7 @@ pub fn check_memory_cas(current: &Value, patch: &Value, expected: &Value) -> any
             matches!(
                 key.as_str(),
                 "assistant_prompt"
+                    | "share_assistant_prompt"
                     | "quick_prompts"
                     | "share_explicit_memories"
                     | "auto_save_explicit_preferences"
@@ -90,7 +91,8 @@ pub fn check_memory_cas(current: &Value, patch: &Value, expected: &Value) -> any
 
 pub fn prompt_block(cfg: &MemoryDomainConfig) -> Option<ContextBlock> {
     let guidance = cfg.assistant_prompt.trim();
-    if guidance.is_empty() || !valid_text(guidance, MAX_PROMPT_CHARS) {
+    if !cfg.share_assistant_prompt || guidance.is_empty() || !valid_text(guidance, MAX_PROMPT_CHARS)
+    {
         return None;
     }
     Some(ContextBlock {
@@ -117,6 +119,8 @@ mod tests {
         assert!(prompt_block(&cfg).is_none());
         cfg.assistant_prompt = "使用简明中文".into();
         assert!(validate_personalization(&cfg).is_ok());
+        assert!(prompt_block(&cfg).is_none());
+        cfg.share_assistant_prompt = true;
         assert_eq!(prompt_block(&cfg).unwrap().data_class, DataClass::Personal);
         cfg.assistant_prompt = "a".repeat(2049);
         assert!(validate_personalization(&cfg).is_err());

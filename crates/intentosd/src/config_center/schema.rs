@@ -503,8 +503,12 @@ pub struct MemoryDomainConfig {
     /// Additional user-level guidance, not a grant or a system override.
     #[serde(default)]
     pub assistant_prompt: String,
-    /// Preserves the existing explicit-memory behavior; users can turn it off.
-    #[serde(default = "default_true")]
+    /// Local storage is separate from sharing selected records with a model.
+    #[serde(default)]
+    pub memory_egress_reviewed_v1: bool,
+    #[serde(default)]
+    pub share_assistant_prompt: bool,
+    #[serde(default)]
     pub share_explicit_memories: bool,
     /// None uses built-in drafts; Some(empty) intentionally disables the list.
     #[serde(default)]
@@ -546,7 +550,9 @@ impl Default for MemoryDomainConfig {
     fn default() -> Self {
         Self {
             assistant_prompt: String::new(),
-            share_explicit_memories: true,
+            share_explicit_memories: false,
+            memory_egress_reviewed_v1: false,
+            share_assistant_prompt: false,
             quick_prompts: None,
             recent_file_history_enabled: false,
             recent_file_history_all_local: false,

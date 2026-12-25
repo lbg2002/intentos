@@ -50,14 +50,18 @@ def test(app,win,stack):
     assert rows()==[]
     sh=app._assistant_memory_share
     click(sh["reload"],lambda:"已读取" in sh["status"].get_text())
-    sh["share"].set_active(False);click(sh["save"],lambda:"已保存并读回" in sh["status"].get_text())
+    assert not sh["share"].get_active()
+    sh["share"].set_active(True);click(sh["save"],lambda:"已保存并读回" in sh["status"].get_text() and read()["share_explicit_memories"] is True)
+    sh["share"].set_active(False);click(sh["save"],lambda:"已保存并读回" in sh["status"].get_text() and not read()["share_explicit_memories"])
     assert read()["share_explicit_memories"] is False
     stack.set_visible_child_name("interaction");app._assistant_prompts_expander.set_expanded(True)
     p=app._assistant_prompts_card._assistant_controls
     click(p["reload"],lambda:p["area"].get_visible())
     p["persona"].set_text("合成：回答清晰、简洁。")
     click(p["persona_save"],lambda:"已保存并读回" in p["status"].get_text())
-    assert read()["assistant_prompt"]=="合成：回答清晰、简洁。"
+    assert read()["assistant_prompt"]=="合成：回答清晰、简洁。" and not read()["share_assistant_prompt"]
+    p["share_prompt"].set_active(True);click(p["persona_save"],lambda:"已保存并读回" in p["status"].get_text() and read()["share_assistant_prompt"] is True)
+    p["share_prompt"].set_active(False);click(p["persona_save"],lambda:"已保存并读回" in p["status"].get_text() and read()["share_assistant_prompt"] is False)
     p["list"].get_first_child().emit("clicked");p["delete"].emit("clicked")
     click(p["confirm"],lambda:"已保存并读回" in p["status"].get_text() and not p["form"].get_visible())
     assert len(read()["quick_prompts"])==11

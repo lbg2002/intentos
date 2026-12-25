@@ -77,7 +77,16 @@ fn read_domains_value(core: &IntentOsCore) -> anyhow::Result<Option<Value>> {
     let mut raw = Vec::new();
     file.take(MAX + 1).read_to_end(&mut raw)?;
     anyhow::ensure!(raw.len() as u64 <= MAX, "本地记忆配置超限");
-    let value: Value = serde_json::from_slice(&raw)?;
+    let mut value: Value = serde_json::from_slice(&raw)?;
+    // An older candidate serialized its default `true`: this is not consent.
+    if let Some(m) = value
+        .get_mut("memory_config")
+        .and_then(Value::as_object_mut)
+        && m.get("memory_egress_reviewed_v1").and_then(Value::as_bool) != Some(true)
+    {
+        m.insert("share_explicit_memories".into(), Value::Bool(false));
+        m.insert("share_assistant_prompt".into(), Value::Bool(false));
+    }
     anyhow::ensure!(value.is_object(), "配置格式无效");
     Ok(Some(value))
 }
@@ -175,6 +184,8 @@ pub(crate) fn migrate_legacy_domains(core: &IntentOsCore) -> anyhow::Result<()> 
     if let Some(mem) = data.get_mut("memory_config").and_then(Value::as_object_mut) {
         for key in [
             "assistant_prompt",
+            "share_assistant_prompt",
+            "memory_egress_reviewed_v1",
             "quick_prompts",
             "share_explicit_memories",
             "recent_file_history_enabled",
@@ -522,7 +533,16 @@ pub fn update_domain_in_store(
             // Use the fresh local policy instead of enriched/stale UI state.
             let mut cur_val = serde_json::to_value(read_memory_config(core)?)?;
             merge_json_value(&mut cur_val, data);
-            let next: MemoryDomainConfig = serde_json::from_value(cur_val)?;
+            anyhow::ensure!(
+                data.get("memory_egress_reviewed_v1").is_none(),
+                "不可设置内部授权版本"
+            );
+            let mut next: MemoryDomainConfig = serde_json::from_value(cur_val)?;
+            if data.get("share_explicit_memories").is_some()
+                || data.get("share_assistant_prompt").is_some()
+            {
+                next.memory_egress_reviewed_v1 = true;
+            }
             super::personalization::validate_personalization(&next)?;
             // Validate only newly supplied roots; legacy configuration may name
             // a now-unavailable drive, but must never prevent revocation.

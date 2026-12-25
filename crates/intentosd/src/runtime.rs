@@ -135,7 +135,7 @@ pub fn build_context_blocks_with_privacy(
     extra_blocks: Vec<ContextBlock>,
     privacy: PrivacySessionPolicy,
 ) -> Vec<ContextBlock> {
-    let _ = capabilities;
+    let _ = (capabilities, state_db);
     let mut blocks = vec![ContextBlock {
         id: "sys_rules".into(),
         label: "system_rules".into(),
@@ -153,22 +153,8 @@ pub fn build_context_blocks_with_privacy(
     }];
 
     if privacy.allows_memory_read() {
-        if !extra_blocks
-            .iter()
-            .any(|block| block.id == "user_memories_curated")
-            && let Ok(mems) = state_db.list_active_memories()
-        {
-            let selected = crate::memory_identity::selected_memories(mems, None, 10);
-            if !selected.is_empty() {
-                blocks.push(ContextBlock {
-                    id: "user_memories".into(),
-                    label: "memories".into(),
-                    content: crate::memory_identity::format_context(&selected),
-                    taint: Taint::Memory,
-                    data_class: DataClass::Personal,
-                });
-            }
-        }
+        // The generic builder has neither a query nor a reviewed egress policy.
+        // Never query the DB here. Explicit memories must come from the gated selector.
         blocks.extend(
             extra_blocks
                 .into_iter()

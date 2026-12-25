@@ -1018,10 +1018,8 @@ mod tests {
             PrivacySessionPolicy::Standard,
         );
         assert!(
-            std_blocks
-                .iter()
-                .any(|b| b.label == "memories" && b.content.contains("默认使用 WPS 打开文档")),
-            "Standard policy should include explicit memories"
+            !std_blocks.iter().any(|b| b.label == "memories"),
+            "Standard alone is not consent and has no relevance query"
         );
 
         let strict_blocks = build_context_blocks_with_privacy(

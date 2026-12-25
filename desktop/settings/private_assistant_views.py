@@ -427,13 +427,14 @@ def review_prompt_candidate(project):
 
 def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candidate):
     card=app._make_card("个人提示与快捷模板")
-    card.append(text(Gtk,"个人提示用于标准会话的回答习惯与助手角色，仅当允许读取显式记忆时注入；不会覆盖系统指令、审批或隐私边界。快捷模板只填入草稿，由你决定是否发送。",True))
+    card.append(text(Gtk,"个人提示保存在本机，仅在单独允许后随标准会话发送给当前模型；不会覆盖系统指令、审批或隐私边界。快捷模板只填入草稿，由你决定是否发送。",True))
     reload=button(Gtk,"读取个人提示与模板")
     card.append(reload)
     status=text(Gtk,"尚未读取。");card.append(status)
     area=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=9,visible=False)
     area.append(text(Gtk,"个人提示（最多2048字；不要填写密钥、口令或认证信息）"))
     sw,persona=editor(app,Gtk,"个人提示",108);area.append(sw)
+    share_prompt=Gtk.CheckButton(label="允许将个人提示随普通会话发送给当前模型");area.append(share_prompt)
     p_row=Gtk.Box(spacing=6);p_save=button(Gtk,"保存个人提示",primary=True);p_reset=button(Gtk,"恢复默认")
     p_row.append(p_save);p_row.append(p_reset);area.append(p_row)
     area.append(text(Gtk,"快捷模板 · 可编辑名称、/命令和正文"))
@@ -465,7 +466,7 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
     imported.set_child(import_box);area.append(imported);card.append(area);page.append(card)
     state={"config":{},"templates":[],"editing":None,"confirmation":None,"candidates":None}
     validate,defaults=prompt_helpers()
-    keys=("assistant_prompt","quick_prompts")
+    keys=("assistant_prompt","quick_prompts","share_assistant_prompt")
     def pick(item=None):
         if busy["running"]:return
         if item is None and len(state["templates"])>=12:
@@ -486,7 +487,7 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
         except ValueError:
             status.set_text("当前模板格式异常，未覆盖现有数据。");return
         state["config"]=cfg;area.set_visible(True)
-        persona.set_text(str(cfg["assistant_prompt"] or ""));redraw_templates(templates)
+        share_prompt.set_active(cfg["share_assistant_prompt"]);persona.set_text(str(cfg["assistant_prompt"] or ""));redraw_templates(templates)
         form.set_visible(False);confirm_area.set_visible(False)
         status.set_text("已读取当前个人提示与模板。")
     run,busy=work_runner(GLib,card,status,(reload,area))
@@ -502,7 +503,7 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
     def save_persona():
         value=buf_text(persona)
         if len(value)>2048:status.set_text("个人提示最多2048字。");return
-        update({"assistant_prompt":value})
+        update({"assistant_prompt":value,"share_assistant_prompt":share_prompt.get_active()})
     def ask(message,fn):
         confirm_text.set_text(message);state["confirmation"]=fn;confirm_area.set_visible(True)
     def save_template():
@@ -545,7 +546,7 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
         state["candidates"]=None;activate.set_sensitive(False);state["confirmation"]=None;confirm_area.set_visible(False);clear(preview)
     project.connect("changed",changed)
     activate.connect("clicked",lambda *_:ask("确认使用已审阅候选替换当前快捷模板？",lambda:update({"quick_prompts":state["candidates"]})))
-    card._assistant_controls=dict(reload=reload,area=area,persona=persona,persona_save=p_save,new=new,list=lst,form=form,
+    card._assistant_controls=dict(reload=reload,area=area,persona=persona,persona_save=p_save,share_prompt=share_prompt,new=new,list=lst,form=form,
         name=name,slash=slash,template=tpl,save=save,delete=delete,reset=reset,confirm=confirm,project=project,candidate_read=read,
         candidate_apply=activate,candidate_expander=imported,status=status,state=state)
     return card
@@ -553,7 +554,7 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
 
 def add_share_memory_control(app,Gtk,GLib,card,rpc):
     # Separate read/participation preference from saving records.
-    share=Gtk.CheckButton(label="允许正常标准会话按需使用已保存的长期记忆")
+    share=Gtk.CheckButton(label="允许在普通会话将与当前问题相关的长期记忆发送给当前模型")
     row=Gtk.Box(spacing=6);reload=button(Gtk,"读取记忆用法");save=button(Gtk,"保存")
     row.append(reload);row.append(save)
     status=text(Gtk,"尚未读取记忆使用策略。",True)

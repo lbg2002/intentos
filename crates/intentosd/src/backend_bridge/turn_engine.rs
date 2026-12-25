@@ -677,6 +677,51 @@ async fn send_quick_chat_turn_with_options_in_scope(
 
     // Explicit direct-user memory commands are local transactions, before any
     // provider discovery, outbound model call, or generic tool execution.
+    if let Some(fields) = crate::memory_identity::local_identity_query(&text) {
+        let (ok, message) = if privacy != PrivacySessionPolicy::Standard {
+            (false, "当前隐私会话不读取已保存的身份。".to_owned())
+        } else {
+            match core.state_db.list_active_memories() {
+                Ok(rows) => {
+                    let facts: Vec<_> = rows
+                        .into_iter()
+                        .filter(|(_, s, _)| fields.contains(&s.as_str()))
+                        .take(4)
+                        .map(|(_, s, v)| {
+                            format!(
+                                "{}：{}",
+                                match s.as_str() {
+                                    "user.name" | "identity.name" => "你的称呼",
+                                    "user.identity" => "你的身份",
+                                    "user.occupation" => "你的职业",
+                                    "assistant.name" => "我的称呼",
+                                    _ => "我的角色",
+                                },
+                                v
+                            )
+                        })
+                        .collect();
+                    (
+                        true,
+                        if facts.is_empty() {
+                            "本机还没有保存这项身份信息。".into()
+                        } else {
+                            facts.join("；")
+                        },
+                    )
+                }
+                Err(_) => (false, "本机记忆读取失败，没有向模型查询。".into()),
+            }
+        };
+        // No raw identity in ordinary conversation history or model inputs.
+        let response = json!({"turn_id":turn_id,"session_id":session.session_id,"status":if ok{"completed"}else{"failed"},
+            "request_status":"finished","task_status":if ok{"succeeded"}else{"failed"},"backend_used":"local-memory",
+            "model_used":"","reply_markdown":message,"reply":message,"trace_dots":[],"memory_hits":[],
+            "memory_operation":{"action":"local_identity_lookup","verified":ok},"pending_approval":null,"privacy_policy":privacy});
+        turn_guard.mark_completed();
+        complete_turn_atomic(&turn_handle, response.clone(), false);
+        return Ok(response);
+    }
     let memory_command = crate::memory_identity::forget_command(&text).or_else(|| {
         let raw = crate::memory_identity::remember_fact(&text)?;
         Some(
@@ -723,25 +768,9 @@ async fn send_quick_chat_turn_with_options_in_scope(
                 Value::Null,
             ),
         };
-        if ok && privacy.allows_memory_write() {
-            let clean_text = SensitiveDataGuard::redact_text(&text).0;
-            core.sessions
-                .append_turn(&session.session_id, &clean_text, &message, None);
-            let _ = crate::memory_hub::record_turn_once(
-                core,
-                &crate::memory_hub::RecordTurnInput {
-                    session_id: Some(session.session_id.clone()),
-                    user_text: clean_text,
-                    assistant_text: message.clone(),
-                    thinking: None,
-                    tool_steps: vec![],
-                    trace_dots: vec![],
-                    incognito: false,
-                },
-                privacy,
-                Some(&turn_id),
-            );
-        }
+        // The receipt is already durable in the memory transaction. Do not
+        // duplicate either the command or response into the model's session
+        // history / long-term chat retriever. UI receives its local receipt.
         let response = json!({"turn_id":turn_id,"session_id":session.session_id,"status":if ok{"completed"}else{"failed"},"request_status":"finished","task_status":if ok{"succeeded"}else{"failed"},"backend_used":"local-memory","model_used":"","reply_markdown":message,"reply":message,"trace_dots":[],"memory_hits":[],"memory_operation":evidence,"pending_approval":null,"privacy_policy":privacy});
         turn_guard.mark_completed();
         complete_turn_atomic(

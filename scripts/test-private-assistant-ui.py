@@ -24,7 +24,7 @@ with sqlite3.connect(db) as con:
         template=json.dumps([dict(label=label,slash="/imported",prompt="合成候选内容：\n")],ensure_ascii=False)
         con.execute("INSERT INTO qc_pref_candidates VALUES (?,?,?,?)",(project,"prompts",json.dumps({"quick-prompts-json":template}),"fixture-batch"))
 
-cfg={"assistant_prompt":"","quick_prompts":None,"share_explicit_memories":True,"recent_file_history_enabled":False,
+cfg={"share_assistant_prompt":False,"assistant_prompt":"","quick_prompts":None,"share_explicit_memories":True,"recent_file_history_enabled":False,
     "recent_file_history_all_local":False,"recent_file_history_roots":[]}
 mem=[];calls=[];marker=[0]
 def ok(result):return {"ok":True,"result":copy.deepcopy(result)}

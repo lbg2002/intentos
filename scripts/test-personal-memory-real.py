@@ -77,8 +77,8 @@ print("fixture:"+json.dumps([m in data for m in {(USER,ASSISTANT,PROJECT,PREF)!r
                 assert r["memory_operation"]["verified"],r
                 assert before==len(captures),"explicit memory unexpectedly sent to HTTP"
                 return r
-            def recall(text,expected):
-                r=ask(text);value=r["reply_markdown"]
+            def recall(text,expected,**kw):
+                r=ask(text,**kw);value=r["reply_markdown"]
                 assert value.startswith("fixture:"),(backend,value)
                 assert json.loads(value.split(":",1)[1])==expected,(backend,value,expected)
                 return r
@@ -94,9 +94,16 @@ print("fixture:"+json.dumps([m in data for m in {(USER,ASSISTANT,PROJECT,PREF)!r
             remember("记住项目 Alpha："+PROJECT)
             remember("记住我的偏好："+PREF)
             assert len(rpc("list_memories"))==4
+            # An explicit local write is NOT a grant to send those facts.
+            local=ask("我叫什么名字",sid=sid)
+            assert local["backend_used"]=="local-memory" and USER in local["reply"]
+            assert ask("我叫什么名字",incognito=True)["task_status"]=="failed"
+            recall("请用我的名字写一个问候",[False,False,False,False],sid=sid)
+            module("config_center","update_domain",{"domain_key":"memory_config","data":{"share_explicit_memories":True},"expected_memory_config":{"share_explicit_memories":False}})
+            recall("今天天气如何",[False,False,False,False],sid=sid)
             recall("新会话，请做自我介绍并介绍我",[True,True,False,False])
-            recall("项目 Alpha 的信息",[True,True,True,False])
-            recall("查看我记住的偏好",[True,True,False,True])
+            recall("项目 Alpha 的信息",[False,False,True,False])
+            recall("查看我记住的偏好",[False,False,False,True])
             p.terminate();p.wait(timeout=8);p,path=start()
             assert len(rpc("list_memories"))==4
             recall("再次介绍我们",[True,True,False,False])
@@ -124,7 +131,7 @@ print("fixture:"+json.dumps([m in data for m in {(USER,ASSISTANT,PROJECT,PREF)!r
             r=module("config_center","update_domain",{"domain_key":"memory_config","data":{"auto_save_explicit_preferences":False,"share_explicit_memories":False},"expected_memory_config":{"auto_save_explicit_preferences":True,"share_explicit_memories":True}})
             denied=ask("记住我叫关闭设置的名字")
             assert denied["task_status"]=="failed"
-            recall("再次问候",[False,False,False,False])
+            recall("请用我的名字写一个问候",[False,False,False,False],sid=sid)
             assert len(rpc("list_memories"))==3
             print(backend,"PASS: native local receipts, stable identity, scoped project, curated preferences, restart, replay/conflict, private/read-only/secret refusal, tombstone, config switch.")
         finally:

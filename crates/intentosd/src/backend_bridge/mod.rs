@@ -1950,8 +1950,8 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            !normal_res["memory_hits"].as_array().unwrap().is_empty(),
-            "Non-incognito turn should still surface explicit StateDb preferences"
+            normal_res["memory_hits"].as_array().unwrap().is_empty(),
+            "A standard session without a grant must not share personal data"
         );
     }
 
