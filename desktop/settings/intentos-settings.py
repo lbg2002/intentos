@@ -500,6 +500,8 @@ def normalize_settings_page_name(raw_page: str) -> str:
         "automation": "automation",
         "11": "maintenance",
         "maintenance": "maintenance",
+        "quick-chat": "interaction",
+        "interaction": "interaction",
     }
     return alias_map.get(key, key)
 
@@ -693,6 +695,41 @@ def call_module_rpc(
     )
 
 
+QC_FIELDS = {
+    "quick_chat_layout": (None, "launcher", "classic", "immersive", "capsule"),
+    "quick_chat_blur": ("auto", "off"),
+    "quick_chat_motion": ("system", "reduced"),
+}
+
+
+def patch_display_preferences(previous, changes, rpc=None):
+    """Write only explicit edits, require server CAS + exact readback."""
+    rpc = rpc or call_module_rpc
+    def read():
+        response = rpc("config_center", "get_domain", {"domain_key": "interaction_config"}, timeout=3)
+        info = response.get("result", {}).get("data", {})
+        if not response.get("ok") or not isinstance(info, dict) or not QC_FIELDS.keys() <= info.keys():
+            raise ValueError("核心尚不支持随问偏好，原设置未更改")
+        return info
+
+    current = read()
+    if not changes:
+        return current
+    if any(k not in QC_FIELDS or v not in QC_FIELDS[k] for k, v in changes.items()):
+        raise ValueError("不支持此显示偏好")
+    expected = {k: previous[k] for k in changes}
+    if any(current[k] != v for k, v in expected.items()):
+        raise ValueError("另一窗口已修改此偏好，请刷新后再试")
+    response = rpc("config_center", "update_domain", {"domain_key": "interaction_config",
+        "data": changes, "expected_quick_chat": expected}, timeout=4)
+    if not response.get("ok"):
+        raise ValueError("保存未确认，请刷新后再试")
+    result = read()
+    if any(result[k] != v for k, v in changes.items()):
+        raise ValueError("读回与选择不同，请刷新；没有覆盖其他设置")
+    return result
+
+
 def fetch_combined_settings() -> dict[str, Any]:
     """Fetch legacy `get_settings_overview` merged with `config_center`, `memory_hub`, `app_adapter`, and `backend_bridge`."""
     try:
@@ -869,7 +906,7 @@ def run_settings_ui(
         gi.require_version("Gtk", "4.0")
         gi.require_version("Gdk", "4.0")
         gi.require_version("Pango", "1.0")
-        from gi.repository import Gdk, GLib, Gtk, Pango  # type: ignore
+        from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # type: ignore
     except Exception as exc:
         sys_py = "/usr/bin/python3"
         if (
@@ -891,7 +928,7 @@ def run_settings_ui(
 
     class SettingsCenterApp(Gtk.Application):
         def __init__(self, is_smoke: bool = False) -> None:
-            super().__init__(application_id="org.intentos.Settings")
+            super().__init__(application_id="org.intentos.Settings", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
             self.smoke_mode: bool = is_smoke
             self.initial_page: str = normalize_settings_page_name(initial_page)
             self.initial_inspect_app: str = initial_inspect_app
@@ -900,6 +937,8 @@ def run_settings_ui(
             self.domains: dict[str, Any] = {}
             self.css_errors: list[str] = []
             self.win: Gtk.Window | None = None
+            self._stack = None
+            self._compact = False
             self._page01_speech_switch: Any = None
             self._page01_asr_models_count: int = 0
             self._page03_save_decay_btn: Any = None
@@ -1020,7 +1059,7 @@ def run_settings_ui(
 
         def build_all_pages_onto_window(self, win: Gtk.Window) -> Gtk.Stack:
             self.win = win
-            win.set_title("IntentOS 设置中心 (11 页全要素配置 · v0.3)")
+            win.set_title("IntentOS 设置中心")
             win.set_default_size(1040, 720)
             win.add_css_class("intentos-settings-win")
             self._apply_theme(self.light_theme)
@@ -1066,14 +1105,49 @@ def run_settings_ui(
             self._build_page_09_undo(stack)
             self._build_page_10_automation(stack)
             self._build_page_11_maintenance(stack)
+            self._build_interaction(stack)
             return stack
 
+        def do_command_line(self, command):
+            args = list(command.get_arguments())[1:]
+            self.initial_page, self.initial_inspect_app = "", ""
+            for flag, value in zip(args, args[1:]):
+                if flag == "--page": self.initial_page = normalize_settings_page_name(value)
+                elif flag == "--inspect-app": self.initial_inspect_app = value
+            self.activate()
+            return 0
+
         def do_activate(self) -> None:
-            self._load_css()
-            self._refresh_state()
-            win = Gtk.ApplicationWindow(application=self)
-            stack = self.build_all_pages_onto_window(win)
             target_page = normalize_settings_page_name(self.initial_page)
+            win = self.get_active_window()
+            if win is None:
+                self._load_css()
+                win = Gtk.ApplicationWindow(application=self)
+                self.win = win
+                self._stack = None
+            if self._stack is None or (self._compact and target_page != "interaction"):
+                if target_page == "interaction":
+                    # The ring deep-link must not scan memories, discover models or
+                    # contact remote services just to render four layout choices.
+                    self._compact = True
+                    win.set_title("随问 · 显示与唤起")
+                    win.set_default_size(620, 510)
+                    self._apply_theme(self.light_theme)
+                    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                    self._stack = Gtk.Stack(vexpand=True)
+                    self._build_interaction(self._stack)
+                    outer.append(self._stack)
+                    more = Gtk.Button(label="所有设置")
+                    def all_settings(_button):
+                        self.initial_page = "overview"
+                        self.activate()
+                    more.connect("clicked", all_settings)
+                    outer.append(more); win.set_child(outer)
+                else:
+                    self._compact = False
+                    self._refresh_state()
+                    self._stack = self.build_all_pages_onto_window(win)
+            stack = self._stack
             if target_page and stack.get_child_by_name(target_page) is not None:
                 stack.set_visible_child_name(target_page)
             if self.initial_inspect_app and callable(self._page05_inspect_fn):
@@ -4516,6 +4590,103 @@ def run_settings_ui(
         # ------------------------------------------------------------------
         # Page 11: 交互与维护 (Interaction & Maintenance)
         # ------------------------------------------------------------------
+        def _build_interaction(self, stack):
+            scroll, page = self._make_scrolled_page("随问 · 显示与唤起", "试用不会改变默认方式。显示方式和桌面快捷键可独立设置。")
+            card = self._make_card("显示方式")
+            view = {"snapshot": dict(self.domains.get("interaction_config", {})), "busy": False}
+            layout_names = ["原有方式", "悬浮输入条", "经典浮窗", "沉浸全屏", "紧凑胶囊"]
+            fields = {}
+            status = Gtk.Label(xalign=0, wrap=True)
+            def update_widgets(info):
+                view["snapshot"] = dict(info)
+                for key, widget in fields.items():
+                    value = info.get(key)
+                    choices = QC_FIELDS[key]
+                    widget.set_selected(choices.index(value) if value in choices else 0)
+                if not QC_FIELDS.keys() <= info.keys():
+                    status.set_text("核心不可用或版本较旧。可试用，不会保存到旧核心。")
+                elif info["quick_chat_layout"] not in QC_FIELDS["quick_chat_layout"]:
+                    status.set_text("已有较新版本的偏好，当前按原有方式显示。")
+                else:
+                    status.set_text("当前：" + layout_names[QC_FIELDS["quick_chat_layout"].index(info["quick_chat_layout"])])
+            for key, label, names in [
+                ("quick_chat_layout", "布局", layout_names),
+                ("quick_chat_blur", "背景材质", ["自动（按能力降级）", "关闭模糊"]),
+                ("quick_chat_motion", "动效", ["跟随系统", "减少动态效果"]),
+            ]:
+                row = Gtk.Box(spacing=12)
+                text = Gtk.Label(label=label, xalign=0, hexpand=True)
+                choice = Gtk.DropDown.new_from_strings(names)
+                choice.update_property([Gtk.AccessibleProperty.LABEL], [label])
+                fields[key] = choice
+                row.append(text); row.append(choice); card.append(row)
+            controls = Gtk.Box(spacing=6)
+            def control(box, name, action):
+                b = Gtk.Button(label=name)
+                b.connect("clicked", lambda _b: action())
+                box.append(b)
+            scripts = Path(__file__).resolve().parents[1] / "gtk-fallback"
+            def preview(layout):
+                subprocess.Popen([sys.executable, str(scripts / "intentos-launcher.py"),
+                    "--show", "--layout=" + (layout or "default")], close_fds=True)
+                status.set_text("已请求临时切换；默认方式未改。")
+            def current(key):
+                return QC_FIELDS[key][fields[key].get_selected()]
+            def work(job, complete):
+                if view["busy"]: return
+                view["busy"] = True
+                page.set_sensitive(False)
+                def finish(result, error):
+                    page.set_sensitive(True)
+                    view["busy"] = False
+                    if error: status.set_text(error)
+                    else: complete(result)
+                    return False
+                def run():
+                    try: GLib.idle_add(finish, job(), "")
+                    except Exception as exc: GLib.idle_add(finish, None, str(exc)[:180])
+                threading.Thread(target=run, daemon=True).start()
+            def apply(reset=False):
+                previous = dict(view["snapshot"])
+                if not QC_FIELDS.keys() <= previous.keys():
+                    status.set_text("请先刷新；旧核心不会被写入。"); return
+                # Unknown future values displayed as fallback are not an implicit edit.
+                changes = {key: current(key) for key in QC_FIELDS if
+                    previous[key] in QC_FIELDS[key] and current(key) != previous[key]}
+                if reset: changes = {"quick_chat_layout": None}
+                def saved(info):
+                    update_widgets(info)
+                    preview(info["quick_chat_layout"] if info["quick_chat_layout"] in QC_FIELDS["quick_chat_layout"] else None)
+                    status.set_text("已保存并读回；已请求切换到当前方式。")
+                work(lambda: patch_display_preferences(previous, changes), saved)
+            control(controls, "试用", lambda: preview(current("quick_chat_layout")))
+            control(controls, "结束试用", lambda: preview(None))
+            control(controls, "设为默认", apply)
+            control(controls, "恢复原有方式", lambda: apply(True))
+            card.append(controls)
+            control(card, "刷新当前设置", lambda: work(lambda: patch_display_preferences({}, {}), update_widgets))
+            card.append(status); page.append(card)
+            entry_card = self._make_card("桌面快捷键")
+            key_entry = Gtk.Entry(text=view["snapshot"].get("hotkey") or "<Super><Shift>space")
+            entry_card.append(key_entry)
+            def shortcut(action):
+                hotkey = key_entry.get_text()
+                def command():
+                    result = subprocess.run([sys.executable, str(scripts / "quick_chat_shortcut.py"), action, hotkey],
+                        capture_output=True, text=True, timeout=5, check=False)
+                    details = " ".join((result.stderr if result.returncode else result.stdout).split())[:200]
+                    if result.returncode:
+                        raise ValueError("未更改：" + (details or "快捷键不可用"))
+                    return details or "已完成"
+                work(command, status.set_text)
+            for name, action in [("检查冲突", "check"), ("启用此快捷键", "enable"), ("撤回本程序的绑定", "disable")]:
+                control(entry_card, name, lambda a=action: shortcut(a))
+            page.append(entry_card)
+            update_widgets(view["snapshot"])
+            stack.add_titled(scroll, "interaction", "随问 · 显示与唤起")
+            if self._compact and not self.smoke_mode:
+                work(lambda: patch_display_preferences({}, {}), update_widgets)
+
         def _build_page_11_maintenance(self, stack: Gtk.Stack) -> None:
             scroll, page = self._make_scrolled_page(
                 "11. 交互与维护 (Hotkeys, Debug Transcript & Config Export/Import)",
@@ -4625,6 +4796,7 @@ def run_settings_ui(
             "undo",
             "automation",
             "maintenance",
+            "interaction",
         ]
         for pname in expected_pages:
             child_page = stack.get_child_by_name(pname)
@@ -4677,7 +4849,7 @@ def run_settings_ui(
         return 0
 
     app = SettingsCenterApp(is_smoke=False)
-    return app.run(sys.argv[:1])
+    return app.run(sys.argv)
 
 
 if __name__ == "__main__":

@@ -36,6 +36,10 @@ use crate::config_center::web_and_sites::{
 use crate::core::IntentOsCore;
 use serde_json::{Value, json};
 
+// Ordinary domain patches and compare-and-set layout patches share the
+// same read/modify/write boundary. No async operation occurs under this lock.
+static DOMAIN_PATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub async fn handle_module_rpc(
     core: &IntentOsCore,
     action: &str,
@@ -69,6 +73,9 @@ pub async fn handle_module_rpc(
         }
 
         "update_domain" => {
+            let _guard = DOMAIN_PATCH
+                .lock()
+                .map_err(|_| anyhow::anyhow!("配置写入锁不可用"))?;
             let mut cfg = load_domains_config(core)?;
             let raw_key = payload
                 .get("domain_key")
@@ -76,6 +83,33 @@ pub async fn handle_module_rpc(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("update_domain 缺少 domain_key"))?;
             let data = payload.get("data").unwrap_or(&payload);
+            if let Some(expected) = payload.get("expected_quick_chat") {
+                anyhow::ensure!(
+                    normalize_domain_key(raw_key) == Some("interaction_config"),
+                    "仅支持交互配置条件更新"
+                );
+                let current = get_single_domain_value(&cfg, "interaction_config");
+                let expected = expected
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("无效的条件更新"))?;
+                let keys = data
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("无效的交互配置"))?;
+                anyhow::ensure!(
+                    !keys.is_empty() && keys.len() == expected.len(),
+                    "请重新读取偏好后再修改"
+                );
+                for (key, previous) in expected {
+                    anyhow::ensure!(
+                        matches!(
+                            key.as_str(),
+                            "quick_chat_layout" | "quick_chat_motion" | "quick_chat_blur"
+                        ) && keys.contains_key(key)
+                            && current.get(key) == Some(previous),
+                        "偏好已由另一个窗口修改，请重新打开设置"
+                    );
+                }
+            }
             let res = update_domain_in_store(core, &mut cfg, raw_key, data)?;
             let _ = core.state_db.record_audit(
                 None,
@@ -392,6 +426,64 @@ mod tests {
             std::fs::read_to_string(core.paths.config_dir.join("config.toml")).unwrap();
         assert!(cfg_toml_raw.contains("quota_gb = 12"));
         assert!(core.paths.config_dir.join("domains.json").exists());
+    }
+
+    #[tokio::test]
+    async fn quick_chat_display_patch_preserves_legacy_and_rejects_stale_edits() {
+        let (_tmp, core) = setup_test_core();
+        let patch = |data: Value| json!({"domain_key": "interaction_config", "data": data});
+        let get = || {
+            handle_module_rpc(
+                &core,
+                "get_domain",
+                json!({"domain_key": "interaction_config"}),
+            )
+        };
+        handle_module_rpc(
+            &core,
+            "update_domain",
+            patch(
+                json!({"default_surface_mode":"workspace","theme":"dark","ui_scale_percent":112}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(get().await.unwrap()["data"]["quick_chat_layout"].is_null());
+        for layout in ["launcher", "classic", "immersive", "capsule"] {
+            handle_module_rpc(
+                &core,
+                "update_domain",
+                patch(json!({"quick_chat_layout":layout})),
+            )
+            .await
+            .unwrap();
+            assert_eq!(get().await.unwrap()["data"]["quick_chat_layout"], layout);
+        }
+        for data in [
+            json!({"quick_chat_layout":"workspace"}),
+            json!({"quick_chat_blur":true}),
+            json!({"quick_chat_motion":"fast"}),
+        ] {
+            assert!(
+                handle_module_rpc(&core, "update_domain", patch(data))
+                    .await
+                    .is_err()
+            );
+        }
+        let mut p = patch(json!({"quick_chat_layout":null}));
+        p["expected_quick_chat"] = json!({"quick_chat_layout":"classic"});
+        assert!(
+            handle_module_rpc(&core, "update_domain", p.clone())
+                .await
+                .is_err()
+        );
+        p["expected_quick_chat"] = json!({"quick_chat_layout":"capsule"});
+        handle_module_rpc(&core, "update_domain", p).await.unwrap();
+        let state = get().await.unwrap();
+        assert!(state["data"]["quick_chat_layout"].is_null());
+        assert_eq!(state["data"]["theme"], "dark");
+        assert_eq!(state["data"]["default_surface_mode"], "workspace");
+        assert_eq!(state["data"]["ui_scale_percent"], 112);
     }
 
     #[tokio::test]

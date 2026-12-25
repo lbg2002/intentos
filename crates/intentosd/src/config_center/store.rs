@@ -422,6 +422,26 @@ pub fn update_domain_in_store(
             cfg.automation_config = next;
         }
         "interaction_config" => {
+            // Check only the submitted keys: preserve unknown future values on
+            // unrelated edits, but never silently accept unsupported UI writes.
+            for (key, allowed) in [
+                (
+                    "quick_chat_layout",
+                    &["launcher", "classic", "immersive", "capsule"][..],
+                ),
+                ("quick_chat_blur", &["auto", "off"][..]),
+                ("quick_chat_motion", &["system", "reduced"][..]),
+            ] {
+                if let Some(value) = data.get(key) {
+                    if key == "quick_chat_layout" && value.is_null() {
+                        continue;
+                    }
+                    anyhow::ensure!(
+                        value.as_str().is_some_and(|s| allowed.contains(&s)),
+                        "不支持的随问偏好: {key}"
+                    );
+                }
+            }
             let mut cur_val = serde_json::to_value(&cfg.interaction_config)?;
             merge_json_value(&mut cur_val, data);
             let mut next: InteractionDomainConfig = serde_json::from_value(cur_val)?;

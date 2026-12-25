@@ -840,6 +840,13 @@ pub struct InteractionDomainConfig {
     pub hotkey: String,
     #[serde(default = "default_surface_mode")]
     pub default_surface_mode: String,
+    /// None preserves the pre-integration floating/workspace behavior.
+    #[serde(default)]
+    pub quick_chat_layout: Option<String>,
+    #[serde(default = "default_quick_chat_blur")]
+    pub quick_chat_blur: String,
+    #[serde(default = "default_theme")]
+    pub quick_chat_motion: String,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default = "default_ui_scale")]
@@ -854,6 +861,9 @@ pub struct InteractionDomainConfig {
 
 fn default_hotkey() -> String {
     "<Super><Shift>space".to_string()
+}
+fn default_quick_chat_blur() -> String {
+    "auto".to_string()
 }
 fn default_surface_mode() -> String {
     "floating".to_string()
@@ -876,6 +886,9 @@ impl Default for InteractionDomainConfig {
         Self {
             hotkey: default_hotkey(),
             default_surface_mode: default_surface_mode(),
+            quick_chat_layout: None,
+            quick_chat_blur: default_quick_chat_blur(),
+            quick_chat_motion: default_theme(),
             theme: default_theme(),
             ui_scale_percent: 100,
             auto_hide_on_focus_loss: true,
