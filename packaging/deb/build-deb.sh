@@ -61,7 +61,9 @@ cp "${REPO_ROOT}/packaging/apparmor/intentos-sandbox" "${PKG_DIR}/etc/apparmor.d
 
 # Identify the source checkout (not a claim that arbitrary prebuilt executables match).
 source_id="unverified-source"
-if command -v git >/dev/null 2>&1 && git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+if command -v git >/dev/null 2>&1 &&
+   [[ "$(git -C "${REPO_ROOT}" rev-parse --show-toplevel 2>/dev/null || true)" == "${REPO_ROOT}" ]] &&
+   git -C "${REPO_ROOT}" ls-files --error-unmatch -- Cargo.toml desktop/gtk-fallback/intentos-launcher.py >/dev/null 2>&1; then
   if git -C "${REPO_ROOT}" diff --quiet HEAD --; then
     source_id="$(git -C "${REPO_ROOT}" rev-parse --verify HEAD)"
   else
