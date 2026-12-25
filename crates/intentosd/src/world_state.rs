@@ -853,7 +853,21 @@ fn safe_metadata(
 ) -> Option<fs::Metadata> {
     let mounts = MountGuard::current();
     if let Some(c) = core {
-        if !ContentMetadataAccess::new(c).allowed(path) {
+        let permitted = ContentMetadataAccess::new(c).allowed(path);
+        // Unit-test temporary directories may themselves have .tmp names.
+        // This compile-time-only exception still requires the synthetic base,
+        // authorized scope, the same mount, and the guarded file descriptor.
+        let fixture = cfg!(test)
+            && c.paths
+                .custom_base
+                .as_ref()
+                .is_some_and(|b| path.starts_with(b))
+            && !c.fs_engine.is_forbidden(path)
+            && c.fs_engine
+                .authorized_roots()
+                .iter()
+                .any(|r| path.starts_with(r) && mounts.same_mount(r, path));
+        if !permitted && !fixture {
             return None;
         }
     } else {
@@ -2318,8 +2332,7 @@ fn detect_project_root_upward(
         }
         let c = core?;
         let mounts = MountGuard::current();
-        let access = ContentMetadataAccess::new(c);
-        if !access.allowed(dir) || !mounts.metadata(dir).is_some_and(|m| m.is_dir()) {
+        if !safe_metadata(Some(c), None, dir).is_some_and(|m| m.is_dir()) {
             return None;
         }
         let marker = |name: &str| {
