@@ -468,6 +468,13 @@ pub async fn send_quick_chat_turn_with_options(
     payload: &Value,
     opts: &DiscoveryOptions,
 ) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        !payload
+            .get("session_id")
+            .and_then(Value::as_str)
+            .is_some_and(|sid| sid.trim().starts_with("qcimport-")),
+        "这是只读的导入归档，请新建会话提问"
+    );
     let text = payload
         .get("text")
         .and_then(|v| v.as_str())

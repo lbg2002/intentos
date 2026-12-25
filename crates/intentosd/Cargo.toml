@@ -1,5 +1,6 @@
 [package]
 name = "intentosd"
+default-run = "intentosd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

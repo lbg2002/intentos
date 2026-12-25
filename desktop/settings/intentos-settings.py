@@ -4682,6 +4682,68 @@ def run_settings_ui(
             for name, action in [("检查冲突", "check"), ("启用此快捷键", "enable"), ("撤回本程序的绑定", "disable")]:
                 control(entry_card, name, lambda a=action: shortcut(a))
             page.append(entry_card)
+            def browse():
+                # No archive/socket read before this explicit click. Only the
+                # isolated archive list is requested, never all personal history.
+                win = Gtk.Window(title="随问 · 已导入归档", transient_for=self.win, modal=True)
+                win.set_default_size(630, 510)
+                body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                    margin_top=12, margin_bottom=12, margin_start=14, margin_end=14)
+                win.set_child(body)
+                scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+                items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                scroll.set_child(items); body.append(scroll)
+                nav = Gtk.Box(spacing=8); body.append(nav)
+                state = {"id": None, "offset": 0, "serial": 0}
+                def load(sid=None, offset=0):
+                    state.update(id=sid, offset=offset, serial=state["serial"]+1)
+                    serial = state["serial"]
+                    self._clear_box(nav); self._clear_box(items)
+                    items.append(Gtk.Label(label="读取中…", xalign=0))
+                    def display(data, err):
+                        if serial != state["serial"] or not win.get_visible(): return False
+                        self._clear_box(items)
+                        if err:
+                            items.append(Gtk.Label(label=err, xalign=0, wrap=True))
+                        elif sid is None:
+                            sessions = data.get("sessions") or []
+                            if not sessions: items.append(Gtk.Label(label="尚无导入的会话。", xalign=0))
+                            for sess in sessions:
+                                if str(sess.get("session_id", "")).startswith("qcimport-"):
+                                    control(items, str(sess.get("title", "")) + "  ·  " + str(sess.get("message_count", 0)),
+                                        lambda key=sess["session_id"]: load(key))
+                        else:
+                            for message in data.get("messages", []):
+                                prefix=("我" if message.get("role")=="user" else "随问") + "  ·  " + str(message.get("created_at", "")) + "\n"
+                                text=str(message.get("content", ""))
+                                label=Gtk.Label(label=prefix+text[:4096],xalign=0,wrap=True,selectable=True,use_markup=False)
+                                items.append(label)
+                                if len(text)>4096:
+                                    chunks=(len(text)+4095)//4096
+                                    jump=Gtk.Button(label=f"长消息：第 1 / {chunks} 段 · 查看下段")
+                                    def step(btn, body=text, head=prefix, target=label, total=chunks):
+                                        n=(getattr(btn,"_segment",0)+1)%total
+                                        btn._segment=n
+                                        target.set_text(head+body[n*4096:(n+1)*4096])
+                                        btn.set_label(f"长消息：第 {n+1} / {total} 段 · 查看下段")
+                                    jump.connect("clicked",step); items.append(jump)
+                        if sid: control(nav, "归档列表", load)
+                        step = 10 if sid else 50
+                        if offset: control(nav, "上一页", lambda: load(sid, max(0,offset-step)))
+                        if data.get("more") or (sid and offset+step < data.get("session", {}).get("message_count",0)):
+                            control(nav, "下一页", lambda: load(sid, offset+step))
+                        return False
+                    def read():
+                        try:
+                            res = call_module_rpc("memory_hub", "get_session" if sid else "list_quick_chat_archives",
+                                {"session_id":sid,"offset":offset,"limit":10} if sid else {"offset":offset},timeout=4)
+                            if not res.get("ok"): raise ValueError("无法读取归档")
+                            GLib.idle_add(display,res.get("result",{}),"")
+                        except Exception: GLib.idle_add(display,{},"核心不可用或不支持隔离归档。")
+                    threading.Thread(target=read,daemon=True).start()
+                win.connect("close-request",lambda *_: state.update(serial=state["serial"]+1) or False)
+                win.present(); load()
+            control(page,"查看已导入归档",browse)
             update_widgets(view["snapshot"])
             stack.add_titled(scroll, "interaction", "随问 · 显示与唤起")
             if self._compact and not self.smoke_mode:

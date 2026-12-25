@@ -91,6 +91,10 @@ pub fn create_session(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .unwrap_or_else(|| format!("ses_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    anyhow::ensure!(
+        !sid.starts_with("qcimport-"),
+        "导入的历史仅供查看，请新建会话"
+    );
     let clean_title = title
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -123,7 +127,7 @@ pub fn get_session_record(
         .query_row(
             "SELECT session_id, title, summary, message_count, last_message_preview,
                     pinned, created_at, updated_at, updated_epoch
-             FROM chat_sessions WHERE session_id = ?1",
+             FROM qc_history_sessions WHERE session_id = ?1",
             params![session_id],
             row_to_session,
         )
@@ -159,7 +163,7 @@ pub fn list_sessions(
         let mut stmt = conn.prepare(
             "SELECT session_id, title, summary, message_count, last_message_preview,
                     pinned, created_at, updated_at, updated_epoch
-             FROM chat_sessions
+             FROM qc_history_sessions
              WHERE LOWER(title) LIKE ?1 OR LOWER(last_message_preview) LIKE ?1
              ORDER BY pinned DESC, updated_epoch DESC LIMIT ?2",
         )?;
@@ -170,7 +174,7 @@ pub fn list_sessions(
         let mut stmt = conn.prepare(
             "SELECT session_id, title, summary, message_count, last_message_preview,
                     pinned, created_at, updated_at, updated_epoch
-             FROM chat_sessions
+             FROM qc_history_sessions
              ORDER BY pinned DESC, updated_epoch DESC LIMIT ?1",
         )?;
         for row in stmt.query_map(params![cap], row_to_session)? {
@@ -186,6 +190,15 @@ pub fn get_session_detail(
     session_id: &str,
     message_limit: usize,
 ) -> anyhow::Result<Option<SessionDetail>> {
+    get_session_detail_page(db, session_id, message_limit, 0)
+}
+
+pub fn get_session_detail_page(
+    db: &MemoryHubDb,
+    session_id: &str,
+    message_limit: usize,
+    offset: usize,
+) -> anyhow::Result<Option<SessionDetail>> {
     let Some(session) = get_session_record(db, session_id)? else {
         return Ok(None);
     };
@@ -196,12 +209,12 @@ pub fn get_session_detail(
         let mut stmt = conn.prepare(
             "SELECT id, session_id, role, content, thinking, trace_dots_json,
                     tool_steps_json, mentioned_entities_json, created_at, created_epoch
-             FROM chat_messages
+             FROM qc_history_messages
              WHERE session_id = ?1
-             ORDER BY created_epoch ASC, rowid ASC
-             LIMIT ?2",
+             ORDER BY created_epoch ASC, seq ASC
+             LIMIT ?2 OFFSET ?3",
         )?;
-        let rows = stmt.query_map(params![session_id, cap], |r| {
+        let rows = stmt.query_map(params![session_id, cap, offset.min(100000) as i64], |r| {
             let td_s: String = r.get(5)?;
             let ts_s: String = r.get(6)?;
             let me_s: String = r.get(7)?;
@@ -232,6 +245,10 @@ pub fn get_session_detail(
 
 /// Delete a persistent chat session and its messages (`chat_messages` + `chat_messages_fts`).
 pub fn delete_session(db: &MemoryHubDb, session_id: &str) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        !session_id.starts_with("qcimport-"),
+        "请通过迁移批次撤回只读归档"
+    );
     let mut conn = db.conn.lock().unwrap();
     let tx = conn.transaction()?;
     tx.execute(
@@ -275,6 +292,7 @@ pub(super) fn record_turn_once(
     if input.incognito
         || fallback_sid.starts_with("incog_")
         || fallback_sid.starts_with("ephemeral_ro_")
+        || fallback_sid.starts_with("qcimport-")
     {
         return Ok(RecordTurnOutcome {
             recorded: false,
@@ -596,7 +614,7 @@ pub fn search_past_chats(
              FROM chat_messages_fts f
              JOIN chat_messages m ON m.id = f.msg_id
              LEFT JOIN chat_sessions s ON s.session_id = m.session_id
-             WHERE chat_messages_fts MATCH ?1
+             WHERE chat_messages_fts MATCH ?1 AND m.session_id NOT GLOB 'qcimport-*'
              LIMIT 60",
         ) && let Ok(rows) = stmt.query_map(params![fts_expr], |r| {
             Ok((
@@ -642,7 +660,7 @@ pub fn search_past_chats(
         "SELECT m.id, m.session_id, COALESCE(s.title, '对话'), m.role, m.content, m.created_at, m.created_epoch
          FROM chat_messages m
          LEFT JOIN chat_sessions s ON s.session_id = m.session_id
-         WHERE LOWER(m.content) LIKE ?1
+         WHERE LOWER(m.content) LIKE ?1 AND m.session_id NOT GLOB 'qcimport-*'
          ORDER BY m.created_epoch DESC
          LIMIT 80",
     )?;

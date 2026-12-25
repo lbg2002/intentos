@@ -243,12 +243,25 @@ pub async fn handle_module_rpc(
     payload: Value,
 ) -> anyhow::Result<Value> {
     let policy = parse_policy_from_json(&payload);
+    // Opening the archive schema may initialize a writable SQLite handle.
+    // Don't open it at all from an incognito/ephemeral RPC.
+    let archive_request = action == "list_quick_chat_archives"
+        || (action == "get_session"
+            && payload
+                .get("session_id")
+                .or_else(|| payload.get("id"))
+                .and_then(Value::as_str)
+                .is_some_and(|sid| sid.trim().starts_with("qcimport-")));
+    if archive_request && !policy.allows_memory_write() {
+        return Ok(json!({"incognito_isolated":true,"sessions":[],"messages":[],"more":false}));
+    }
     if !policy.allows_memory_read()
         && matches!(
             action,
             "get_memory_dashboard"
                 | "get_session"
                 | "list_sessions"
+                | "list_quick_chat_archives"
                 | "inspect_document"
                 | "get_context_compression_config"
                 | "preview_session_compression"
@@ -605,6 +618,34 @@ pub async fn handle_module_rpc(
             }))
         }
 
+        "list_quick_chat_archives" => {
+            let db = MemoryHubDb::open_for_core(core)?;
+            let conn = db
+                .conn
+                .lock()
+                .map_err(|_| anyhow::anyhow!("归档数据库不可用"))?;
+            let offset = payload
+                .get("offset")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(100000);
+            let mut stmt = conn.prepare(
+                "SELECT session_id,title,message_count FROM qc_archive_sessions
+                 ORDER BY updated_epoch DESC,session_id ASC LIMIT 51 OFFSET ?1",
+            )?;
+            let mut items = Vec::new();
+            for row in stmt.query_map([offset], |r| {
+                Ok(json!({
+                    "session_id": r.get::<_,String>(0)?, "title": r.get::<_,String>(1)?,
+                    "message_count":r.get::<_,i64>(2)?
+                }))
+            })? {
+                items.push(row?);
+            }
+            let more = items.len() > 50;
+            items.truncate(50);
+            Ok(json!({"sessions":items,"more":more}))
+        }
         "list_sessions" => {
             let db = MemoryHubDb::open_for_core(core)?;
             let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(30) as usize;
@@ -621,7 +662,8 @@ pub async fn handle_module_rpc(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("get_session 缺少 session_id 参数"))?;
             let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
-            match get_session_detail(&db, session_id, limit)? {
+            let offset = payload.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            match session_rag::get_session_detail_page(&db, session_id, limit, offset)? {
                 Some(detail) => Ok(serde_json::to_value(detail)?),
                 None => anyhow::bail!("未找到会话: {}", session_id),
             }
@@ -692,6 +734,58 @@ mod tests {
             .to_path_buf();
         let core = IntentOsCore::initialize(Some(tmp.path()), repo_root).expect("init core");
         (tmp, core)
+    }
+
+    #[tokio::test]
+    async fn quick_chat_archive_is_readable_but_never_recalled_or_submitted() {
+        let (_tmp, core) = make_test_core();
+        for name in ["strict_isolated", "ephemeral_read_only"] {
+            let hidden = handle_module_rpc(
+                &core,
+                "list_quick_chat_archives",
+                json!({"privacy_policy":name}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(hidden["incognito_isolated"], true);
+        }
+        let db = MemoryHubDb::open_for_core(&core).unwrap();
+        let sid = "qcimport-synthetic";
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("INSERT INTO qc_archive_sessions(session_id,title,message_count,created_at,updated_at,updated_epoch) VALUES(?1,'fixture',2,'2026','2026',1)", [sid]).unwrap();
+            for n in [1, 2] {
+                conn.execute("INSERT INTO qc_archive_messages(id,session_id,role,content,created_at,created_epoch) VALUES(?1,?2,'user','archive sentinel','2026',1)", rusqlite::params![n.to_string(),sid]).unwrap();
+            }
+        }
+        let list = handle_module_rpc(&core, "list_quick_chat_archives", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(list["sessions"][0]["session_id"], sid);
+        let page = handle_module_rpc(
+            &core,
+            "get_session",
+            json!({"session_id":sid,"limit":1,"offset":1}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["messages"][0]["id"], "2");
+        assert!(
+            search_past_chats(&db, "archive sentinel", None, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(hydrate_session_qa_turns(&core, None, sid, false).is_empty());
+        assert!(create_session(&db, Some(sid), None).is_err());
+        assert!(delete_session(&db, sid).is_err());
+        let error = crate::backend_bridge::handle_module_rpc(
+            &core,
+            "send_quick_chat_turn",
+            json!({"session_id":sid,"text":"never send"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("只读"));
     }
 
     #[test]
