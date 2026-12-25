@@ -14,7 +14,7 @@ root = Path("/source")
 sys.path.insert(0, str(root / "desktop/settings"))
 from gi import require_version
 require_version("Gtk", "4.0")
-from gi.repository import GLib
+from gi.repository import GLib, Gtk
 src = runpy.run_path(str(root / "desktop/settings/intentos-settings.py"), run_name="local_doc_ui_fixture")
 g = src["run_settings_ui"].__globals__
 ui = g["call_ui_rpc"]
@@ -71,6 +71,15 @@ def proof(app, win, stack):
         assert st["phase"]=="idle" and not view()
     assert st["phase"]=="idle" and not view()
     # No authorization implied by prior directory permission.
+    w["choose"].emit("clicked")
+    spin(lambda:st["chooser"] is not None)
+    chooser=st["chooser"]
+    # The desktop portal delegates actual selection to a separate process.
+    # Isolate that UI and test cancel; inject the synthetic path into the same
+    # post-selection function for verified consent controls / real core reads.
+    chooser.emit("response", Gtk.ResponseType.CANCEL)
+    spin(lambda:st["chooser"] is None)
+    assert st["phase"]=="idle" and not view()
     select(md); assert w["confirm_area"].get_visible() and not view()
     old=st["token"]
     w["reject"].emit("clicked"); assert st["phase"]=="idle" and not view()
