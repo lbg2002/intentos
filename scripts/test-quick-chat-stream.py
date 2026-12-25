@@ -36,6 +36,7 @@ class Streams(unittest.TestCase):
             calls.append((action,payload,kwargs["timeout"]))
             if action=="send_quick_chat_turn":
                 if mode[0]=="error":return {"ok":False,"error":"explicit failure"}
+                if mode[0]=="structured_failure":return {"ok":True,"result":{"ok":False,"task_status":"failed","reply_markdown":"visible structured error"}}
                 raise TimeoutError("synthetic disconnected response")
             saved={"turn_id":"T","session_id":"S" if mode[0]=="receipt" else "FOREIGN","reply_markdown":"saved reply"}
             return {"ok":True,"result":{"turn_id":"T","task_status":"completed","result":saved}}
@@ -52,8 +53,11 @@ class Streams(unittest.TestCase):
             calls.clear();mode[0]="error"
             r=m.execute_chat_turn_sync("synthetic","S",None,False,"default","T")
             self.assertEqual(r["task_status"],"failed")
-            self.assertIn("explicit failure",r["reply_markdown"])
-            calls.clear()
+            self.assertIn("核心拒绝",r["reply_markdown"]);self.assertNotIn("explicit failure",r["reply_markdown"])
+            calls.clear();mode[0]="structured_failure"
+            r=m.execute_chat_turn_sync("synthetic","S",None,False,"default","T")
+            self.assertFalse(r["ok"]);self.assertEqual(r["task_status"],"failed")
+            calls.clear();mode[0]="error"
             r=m.execute_chat_turn_sync("private","S",None,True,"default","T")
             self.assertEqual(len(calls),1)
             self.assertFalse(r["ok"])

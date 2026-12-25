@@ -850,13 +850,14 @@ def execute_chat_turn_sync(
                 or r.get("message")
                 or ("🛡️ 该操作涉及敏感路径或系统控制权限，请在下方审批卡片中确认。" if pa_obj else "未返回可显示的正文。")
             )
+            phase = r.get("task_status") or r.get("status") or "completed"
             return {
-                "ok": True,
+                "ok": r.get("ok") is not False and phase not in {"failed","error","recovery_required","cancelled","aborted"},
                 "turn_id": r.get("turn_id") or turn_id,
                 "session_id": r.get("session_id") or session_id,
                 "backend_used": r.get("backend_used") or r.get("backend") or "auto",
                 "model_used": r.get("model_used") or r.get("model") or "",
-                "task_status": r.get("task_status") or r.get("status") or "completed",
+                "task_status": phase,
                 "completed_steps": r.get("completed_steps") if isinstance(r.get("completed_steps"), list) else [],
                 "unresolved_goals": r.get("unresolved_goals") if isinstance(r.get("unresolved_goals"), list) else [],
                 "recovery_required": bool(r.get("recovery_required")),
@@ -878,7 +879,10 @@ def execute_chat_turn_sync(
             if normalized is not None:
                 return normalized
         elif bridge_res.get("error"):
-            error=str(bridge_res["error"])[:500]
+            raw=str(bridge_res["error"]).lower()
+            error=("后端未配置或不可用" if any(x in raw for x in ("backend","provider","模型","供应商","后端"))
+                   else "连接或响应超时" if any(x in raw for x in ("timeout","超时","connect","连接"))
+                   else "核心拒绝或未能完成请求")
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     # One bounded read of the exact original turn/session. No prompt replay.
@@ -891,7 +895,7 @@ def execute_chat_turn_sync(
             if snap.get("ok") and isinstance(receipt,dict) and receipt.get("turn_id")==turn_id:
                 status=receipt.get("task_status")
                 saved=receipt.get("result")
-                if isinstance(saved,dict) and (saved.get("session_id") in (None,session_id)) and saved.get("turn_id") in (None,turn_id):
+                if isinstance(saved,dict) and (saved.get("session_id")==session_id) and saved.get("turn_id")==turn_id:
                     normalized=normalize_result(saved)
                     if normalized is not None:return normalized
         except (OSError,ValueError,TypeError,AttributeError):

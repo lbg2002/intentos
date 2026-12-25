@@ -8,6 +8,8 @@ from gi import require_version
 require_version("Gtk","4.0")
 from gi.repository import Gtk,GLib,Gdk
 from quick_chat_search import Catalog
+from quick_chat_surface import display_context
+from types import SimpleNamespace
 from quick_chat_notifications import TurnNotifications
 mod=runpy.run_path(str(src/"intentos-launcher.py"),run_name="qc_visible_turn")
 globals_=mod["run_gtk_app"].__globals__
@@ -44,6 +46,16 @@ def capture(win,name):
     if node:win.get_renderer().render_texture(node).save_to_png(str(Path(os.environ["QC_SHOTS"])/name))
 def exercise(app,win):
     surface=app.quick_surface
+    display=Gdk.Display.get_default()
+    current_context=display_context(display)
+    assert current_context, display.get_name()
+    def fake_display(typ,name):
+        return SimpleNamespace(__gtype__=SimpleNamespace(name=typ),get_name=lambda:name)
+    for bad in ("localhost:0","192.0.2.1:1",":1/abc",":1\n"):
+        assert display_context(fake_display("GdkX11Display",bad)) is None
+    for bad in ("/tmp/wayland-0","../wayland-0","..","wayland/1"):
+        assert display_context(fake_display("GdkWaylandDisplay",bad)) is None
+    assert display_context(fake_display("GdkWaylandDisplay","wayland-1"))=={"wayland":"wayland-1","x11":None}
     app.quick_notifications=TurnNotifications(app,lambda *args:notices.append(args))
     app._refresh_memory_hints_async=lambda:None
     app.security_posture={"security_mode":"balanced","read_only":False}
@@ -83,6 +95,10 @@ def exercise(app,win):
     wait(lambda:surface.flight is None and surface.verification is None)
     assert sum(x[0]=="quick_chat_launch" for x in calls)==1
     assert sum(x[0]=="quick_chat_launch_status" for x in calls)==1
+    sent=next(d for m,d,*_ in calls if m=="quick_chat_launch")
+    read=next(d for m,d,*_ in calls if m=="quick_chat_launch_status")
+    assert sent["display_context"]==current_context and set(read)=={"epoch","request_id"}
+    assert "XAUTHORITY" not in str(sent) and "DBUS_SESSION_BUS_ADDRESS" not in str(sent)
     assert not surface.notice.get_visible()  # successful system-notification substitute, no duplicate blue bar
     assert len(notices)==1 and "fixture" not in str(notices)
     old_delivery=app.quick_notifications._deliver

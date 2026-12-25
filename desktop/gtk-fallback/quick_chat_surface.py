@@ -28,6 +28,24 @@ _LAYOUT_LABELS = (
 )
 
 
+def display_context(display):
+    """Only the actual GTK display, with a local display identifier.
+    Never transport credentials, D-Bus addresses, arbitrary paths or tokens.
+    """
+    if display is None:
+        return None
+    try:
+        typ=display.__gtype__.name
+        name=display.get_name()
+    except (AttributeError,TypeError):
+        return None
+    if typ=="GdkWaylandDisplay" and isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}",name):
+        return {"wayland":name,"x11":None}
+    if typ=="GdkX11Display" and isinstance(name,str) and re.fullmatch(r":[0-9]{1,5}(?:\.[0-9]{1,2})?",name):
+        return {"wayland":None,"x11":name}
+    return None
+
+
 class QuickSurface:
     def __init__(self, app, rpc, settings, card, header, bar):
         self.a, self.rpc, self.open_settings = app, rpc, settings
@@ -963,6 +981,9 @@ class QuickSurface:
             self.launch_hint("当前权限仅可搜索 · 未请求启动", "launch_failed",uuid.uuid4().hex)
             return
         req = {"request_id": uuid.uuid4().hex, "epoch": self.catalog.epoch, "desktop_id": hit.desktop_id}
+        context=display_context(Gdk.Display.get_default())
+        if context is not None:
+            req["display_context"]=context
         self.dispatch(req, False)
 
     def _remove_notice_timer(self, attr):
@@ -1015,7 +1036,7 @@ class QuickSurface:
 
         def worker():
             try:
-                params = {k: v for k, v in req.items() if not read or k != "desktop_id"}
+                params = {k: req[k] for k in ("epoch","request_id")} if read else dict(req)
                 rep = self.rpc("quick_chat_launch_status" if read else "quick_chat_launch", params, timeout=4)
                 result = rep.get("result") or {}
                 st = result.get("status", "unknown")
