@@ -8,6 +8,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"desktop/gtk-fallback"
 os.environ["GSETTINGS_BACKEND"]="memory"
 import quick_chat_activation as act
 import quick_chat_shortcut as shortcut
+import quick_chat_fast as fast
 
 
 class Activation(unittest.TestCase):
@@ -16,6 +17,11 @@ class Activation(unittest.TestCase):
         self.assertEqual(act.parse(["--show","--layout=launcher"],public=True).layout, "launcher")
         with self.assertRaises(SystemExit):
             act.parse(["--send","sensitive-text"],public=True)
+    def test_pure_warm_path(self):
+        self.assertEqual(fast.pure_request(["--show","--layout=launcher"]), "show:launcher")
+        self.assertEqual(fast.pure_request(["--toggle"]), "toggle:")
+        for args in ([],["--show","draft"],["--clipboard-ask"],["--approve"],["--toggle","--layout=bogus"],["--show","--layout=classic","sensitive"]):
+            self.assertIsNone(fast.pure_request(args))
     def test_private_payload(self):
         with tempfile.TemporaryDirectory() as d:
             os.environ["XDG_RUNTIME_DIR"]=d

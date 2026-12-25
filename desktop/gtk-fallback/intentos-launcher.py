@@ -18,6 +18,16 @@ powered by `intentosd` over `${XDG_RUNTIME_DIR}/intentos/ui.sock`:
 
 from __future__ import annotations
 
+# A second process handling a pure show/toggle need not initialize GTK,
+# import markdown/backends, discover devices, or read a single user record.
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] in ("--show","--toggle"):
+        from quick_chat_fast import forward
+        forwarded = forward(sys.argv[1:])
+        if forwarded is not None:
+            sys.exit(forwarded)
+
 import html
 import json
 import os
@@ -1290,6 +1300,26 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 self._refresh_backends_async(force_remote=False)
                 self._refresh_security_posture_async()
                 # Memory, live model and speech discovery start only on explicit use.
+
+        def do_startup(self):
+            Gtk.Application.do_startup(self)
+            action=Gio.SimpleAction.new("qc-display", GLib.VariantType.new("s"))
+            def display_only(_action, value):
+                if self.screen_locked:
+                    return
+                # Display intentions only: no bodies, clipboard, session, action
+                # arguments, approvals or filesystem references are accepted.
+                raw=value.get_string()
+                if len(raw)>32 or ":" not in raw:
+                    return
+                kind,layout=raw.split(":",1)
+                if kind not in ("show","toggle") or layout not in ("","default",*activation.LAYOUTS):
+                    return
+                flags=["--"+kind] + (["--layout="+layout] if layout else [])
+                self.startup_request=(activation.parse(flags,public=True),"")
+                self.activate()
+            action.connect("activate",display_only)
+            self.add_action(action)
 
         def do_command_line(self, cmd):
             try:

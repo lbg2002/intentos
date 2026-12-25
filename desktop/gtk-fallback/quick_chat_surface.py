@@ -129,7 +129,9 @@ class QuickSurface:
 
     def prefs(self,req_layout,module_rpc):
         self.pref_ticket+=1
-        self.restore_default=req_layout in (None,"default")
+        # An already-open draft/turn keeps its chosen presentation on a hot
+        # toggle. Only first launch or an explicit settings "default" reloads it.
+        self.restore_default=req_layout=="default" or (req_layout is None and self.pref_ticket==1)
         if not self.restore_default:
             self.apply(req_layout)
         if not self.pref_busy and (req_layout=="default" or time.monotonic()-self.pref_time>60):
