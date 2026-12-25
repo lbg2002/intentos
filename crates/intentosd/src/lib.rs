@@ -18,6 +18,7 @@ pub mod ipc;
 pub mod memory_hub;
 pub mod meta_tools;
 pub mod policy;
+mod quick_chat;
 pub mod resource;
 pub mod router;
 pub mod runtime;

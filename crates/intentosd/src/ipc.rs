@@ -90,11 +90,14 @@ async fn handle_ui_connection(
         }
         let resp = match serde_json::from_str::<UiRpcEnvelope>(&line) {
             Ok(env) => core.handle_trusted_ui_rpc(env.id, env.request).await,
-            Err(e) => UiRpcResponse {
-                id: "invalid".into(),
-                ok: false,
-                result: None,
-                error: Some(format!("JSON-RPC parse error: {}", e)),
+            Err(e) => match crate::quick_chat::private_request(&core, &line).await {
+                Some(resp) => resp,
+                None => UiRpcResponse {
+                    id: "invalid".into(),
+                    ok: false,
+                    result: None,
+                    error: Some(format!("JSON-RPC parse error: {}", e)),
+                },
             },
         };
         let encoded = serde_json::to_string(&resp)?;

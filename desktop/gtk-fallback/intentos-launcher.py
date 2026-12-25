@@ -816,6 +816,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         return 0
 
     import quick_chat_activation as activation
+    from quick_chat_surface import QuickSurface
 
     class FloatingQuickChatApp(Gtk.Application):
         def __init__(self) -> None:
@@ -1138,12 +1139,13 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.send_btn.add_css_class("intentos-send-btn")
             self.send_btn.set_valign(Gtk.Align.END)
             self.send_btn.set_tooltip_text("发送 (Enter)")
-            self.send_btn.connect("clicked", self.on_send_or_stop_clicked)
+            self.send_btn.connect("clicked", self._submit_input)
             input_shell.append(self.send_btn)
 
             bottom_area.append(input_shell)
             card.append(bottom_area)
 
+            self.quick_surface = QuickSurface(self, call_ui_rpc, launch_settings_window, card, drag_handle, input_shell)
             tv_key = Gtk.EventControllerKey()
             tv_key.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
             tv_key.connect("key-pressed", self.on_input_key_pressed)
@@ -1155,6 +1157,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
             if start_workers:
                 self._refresh_backends_async(force_remote=False)
+                self._refresh_security_posture_async()
                 # Memory, live model and speech discovery start only on explicit use.
 
         def do_command_line(self, cmd):
@@ -1176,6 +1179,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _hide_window(self):
             self.activation_epoch += 1
+            self.quick_surface.hide_choices()
             self.win.set_visible(False)
             return True
 
@@ -1203,10 +1207,15 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             if req.toggle:
                 self.last_toggle = time.monotonic()
             self.activation_epoch += 1
+            if req.layout == "launcher" or req.layout == "classic":
+                self.quick_surface.apply(req.layout)
             # GTK delegates positioning/focus to the compositor. No delayed refocus or resize loop.
             if not self.win.get_visible() or not self.win.is_active():
                 self.win.set_focus(self.input_view)
                 self.win.present()
+            if self.quick_surface.compact:
+                self.quick_surface.ensure_catalog()
+                self.quick_surface.draft_changed()
             if req.clipboard_ask:
                 self._capture_clipboard_context()
             if draft and not self._get_input_text().strip() and not self.composing:
@@ -3049,6 +3058,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         def on_input_buffer_changed(self, _buf: Gtk.TextBuffer) -> None:
             txt = self._get_input_text()
             self.placeholder_lbl.set_visible(len(txt) == 0)
+            if hasattr(self,"quick_surface"):
+                self.quick_surface.draft_changed()
             if self.suppress_buffer_signal:
                 return
             self.history_cursor = -1
@@ -3096,17 +3107,24 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.mem_btn.set_active(False)
             self.input_view.grab_focus()
 
+        def _submit_input(self, btn):
+            if self.composing or self.quick_surface.submit():
+                return
+            self.on_send_or_stop_clicked(btn)
+
         def on_input_key_pressed(self, _ctrl: Any, keyval: int, _keycode: int, state: Any) -> bool:
             ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
             shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
 
             if self.composing:
                 return False
+            if self.quick_surface.key(keyval):
+                return True
             if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
                 if shift:
                     return False
                 if not self.turn_busy:
-                    self.on_send_or_stop_clicked(None)
+                    self._submit_input(None)
                 return True
 
             if keyval == Gdk.KEY_Tab and self.mention_bar.get_visible():
@@ -3158,6 +3176,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 if self.voice_recording:
                     self._cancel_voice_recording()
                     return True
+                if self.quick_surface.candidates.get_visible():
+                    self.quick_surface.hide_choices()
+                    return True
                 if self.mention_bar.get_visible():
                     self.mention_bar.set_visible(False)
                     return True
@@ -3195,6 +3216,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _set_busy_state(self, busy: bool) -> None:
             self.turn_busy = busy
+            if hasattr(self, "quick_surface"):
+                self.quick_surface.sync_shape()
             if busy:
                 self.send_btn.set_label("■")
                 self.send_btn.remove_css_class("intentos-send-btn")

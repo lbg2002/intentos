@@ -48,6 +48,7 @@ pub struct PassthroughResponse {
 }
 
 pub struct IntentOsCore {
+    pub(crate) quick_chat: crate::quick_chat::Picker,
     pub paths: XdgPaths,
     pub app_config: AppConfig,
     pub brain_config: BrainConfig,
@@ -162,6 +163,7 @@ impl IntentOsCore {
             .unwrap_or_else(|| PathBuf::from("/tmp"));
 
         let core = Arc::new(Self {
+            quick_chat: Default::default(),
             paths,
             live_configs: Mutex::new((app_config.clone(), brain_config.clone())),
             app_config,

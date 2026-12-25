@@ -1125,6 +1125,75 @@ impl CapabilityBroker {
                 })
             }
             "app.launch" => {
+                // QC-03: selected application must never enter fuzzy matching, focus
+                // heuristics or multi-channel fallback. Broker::dispatch already checked
+                // the existing app.launch descriptor, schema, origin, taints and policy.
+                if task_id.strip_prefix("qc_launch_") == Some(request_id) {
+                    let id = args.get("app_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let target = self
+                        .core()
+                        .and_then(|c| c.quick_chat.selection(request_id, id));
+                    let (status, msg) = match target {
+                        Some(file)
+                            if file.current(id)
+                                && (std::env::var_os("WAYLAND_DISPLAY").is_some()
+                                    || std::env::var_os("DISPLAY").is_some()) =>
+                        {
+                            let mut cmd = std::process::Command::new("/usr/bin/gio");
+                            cmd.arg("launch").arg(&file.path);
+                            configure_clean_desktop_command(&mut cmd);
+                            let mut cmd = tokio::process::Command::from(cmd);
+                            cmd.kill_on_drop(true);
+                            match tokio::time::timeout(
+                                std::time::Duration::from_secs(3),
+                                cmd.status(),
+                            )
+                            .await
+                            {
+                                Ok(Ok(s)) if s.success() => (
+                                    ExecutionStatus::RequestedUnverified,
+                                    "桌面已受理，窗口是否出现待核验",
+                                ),
+                                Ok(Ok(_)) => (
+                                    ExecutionStatus::VerificationFailed,
+                                    "桌面未接受启动；不改道重发",
+                                ),
+                                Ok(Err(_)) => {
+                                    (ExecutionStatus::VerificationFailed, "未能启动桌面服务")
+                                }
+                                Err(_) => (ExecutionStatus::Timeout, "结果未知；不再次派发"),
+                            }
+                        }
+                        _ => (ExecutionStatus::Denied, "候选已失效或没有图形会话；未启动"),
+                    };
+                    return Ok(CapabilityResult {
+                        request_id: request_id.into(),
+                        capability_id: "app.launch".into(),
+                        status,
+                        exit_code: None,
+                        message: msg.into(),
+                        data: json!({"app_id":id}),
+                        stdout_preview: String::new(),
+                        stderr_preview: String::new(),
+                        truncated: false,
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        changeset_id: None,
+                        verification: VerificationReport {
+                            state: if matches!(
+                                status,
+                                ExecutionStatus::RequestedUnverified | ExecutionStatus::Timeout
+                            ) {
+                                VerificationState::RequestedUnverified
+                            } else {
+                                VerificationState::VerificationFailed
+                            },
+                            method: "one_shot_exact_desktop_entry".into(),
+                            checks: vec!["broker_policy".into(), "snapshot_file_identity".into()],
+                            details: None,
+                        },
+                        backend_mode: "gio_once".into(),
+                    });
+                }
                 let candidate_hints: Vec<&str> = ["app_id", "app_name", "app", "name", "query"]
                     .iter()
                     .filter_map(|k| args.get(*k).and_then(|v| v.as_str()).map(str::trim))
