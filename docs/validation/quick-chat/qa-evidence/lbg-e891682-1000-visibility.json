@@ -1,0 +1,81 @@
+{
+  "metric": "Gio display-only action to real GTK map/unmap, not keyboard/IME or a frame-time benchmark",
+  "requested_cycles": 1000,
+  "finished_cycles": 1000,
+  "checkpoints": [
+    {
+      "cycle": 0,
+      "stage": "visible",
+      "ticks": 34,
+      "rss_bytes": 105447424,
+      "fd": 12,
+      "threads": 6
+    },
+    {
+      "cycle": 1,
+      "stage": "visible",
+      "ticks": 34,
+      "rss_bytes": 105447424,
+      "fd": 12,
+      "threads": 6
+    },
+    {
+      "cycle": 10,
+      "stage": "visible",
+      "ticks": 37,
+      "rss_bytes": 105447424,
+      "fd": 12,
+      "threads": 6
+    },
+    {
+      "cycle": 100,
+      "stage": "visible",
+      "ticks": 72,
+      "rss_bytes": 105447424,
+      "fd": 12,
+      "threads": 5
+    },
+    {
+      "cycle": 250,
+      "stage": "visible",
+      "ticks": 131,
+      "rss_bytes": 105447424,
+      "fd": 12,
+      "threads": 5
+    },
+    {
+      "cycle": 500,
+      "stage": "visible",
+      "ticks": 234,
+      "rss_bytes": 106496000,
+      "fd": 12,
+      "threads": 5
+    },
+    {
+      "cycle": 750,
+      "stage": "visible",
+      "ticks": 332,
+      "rss_bytes": 108331008,
+      "fd": 12,
+      "threads": 5
+    },
+    {
+      "cycle": 1000,
+      "stage": "visible",
+      "ticks": 424,
+      "rss_bytes": 108593152,
+      "fd": 12,
+      "threads": 5
+    },
+    {
+      "cycle": 1000,
+      "stage": "settled_hidden",
+      "ticks": 425,
+      "rss_bytes": 108593152,
+      "fd": 12,
+      "threads": 5
+    }
+  ],
+  "failures": [],
+  "complete": true
+}
