@@ -115,6 +115,27 @@ pub struct SuspendedCheckpointRow {
     pub created_at: DateTime<Utc>,
 }
 
+fn check_memory_edit(
+    expected: &intentos_protocol::MemoryEditExpected,
+    row: Option<(String, String, String)>,
+) -> anyhow::Result<()> {
+    use intentos_protocol::MemoryEditExpected::*;
+    let valid = match (expected, row) {
+        (Absent, None) => true,
+        (
+            Existing {
+                id,
+                value,
+                updated_at,
+            },
+            Some((current_id, current_value, current_at)),
+        ) => *id == current_id && *value == current_value && *updated_at == current_at,
+        _ => false,
+    };
+    anyhow::ensure!(valid, "记忆已改变或删除，请重新读取并确认");
+    Ok(())
+}
+
 fn memory_action_digest(action: &str, subject: &str, value: &str) -> String {
     let mut h = Sha256::new();
     h.update(serde_json::json!([action, subject, value]).to_string());
@@ -669,7 +690,7 @@ impl StateDb {
         value: &str,
         task_id: Option<&str>,
     ) -> anyhow::Result<String> {
-        self.save_explicit_memory_inner(subject, value, task_id, None, false)
+        self.save_explicit_memory_inner(subject, value, task_id, None, false, None)
     }
 
     pub(crate) fn save_explicit_memory_for_turn(
@@ -686,6 +707,7 @@ impl StateDb {
             None,
             Some((turn_id, session_id, &digest)),
             false,
+            None,
         )
     }
 
@@ -695,7 +717,15 @@ impl StateDb {
         value: &str,
         task_id: Option<&str>,
     ) -> anyhow::Result<String> {
-        self.save_explicit_memory_inner(subject, value, task_id, None, true)
+        self.save_explicit_memory_inner(subject, value, task_id, None, true, None)
+    }
+    pub fn save_explicit_memory_checked(
+        &self,
+        subject: &str,
+        value: &str,
+        expected: &intentos_protocol::MemoryEditExpected,
+    ) -> anyhow::Result<String> {
+        self.save_explicit_memory_inner(subject, value, None, None, false, Some(expected))
     }
     fn save_explicit_memory_inner(
         &self,
@@ -704,6 +734,7 @@ impl StateDb {
         task_id: Option<&str>,
         receipt: Option<(&str, &str, &str)>,
         reject_tombstone: bool,
+        expected: Option<&intentos_protocol::MemoryEditExpected>,
     ) -> anyhow::Result<String> {
         anyhow::ensure!(
             !subject.trim().is_empty()
@@ -744,6 +775,14 @@ impl StateDb {
         }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        if let Some(expected) = expected {
+            let row: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT id,value,updated_at FROM memories WHERE subject=?1 AND status='active' ORDER BY updated_at DESC,id DESC LIMIT 1",
+                    [subject], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ).optional()?;
+            check_memory_edit(expected, row)?;
+        }
         if reject_tombstone {
             let mut h = Sha256::new();
             h.update(subject.as_bytes());
@@ -904,7 +943,7 @@ impl StateDb {
 
     /// Transactional memory deletion + fingerprint tombstone (§11.3, M-03).
     pub fn delete_memory(&self, id_or_subject: &str) -> anyhow::Result<bool> {
-        self.delete_memory_inner(id_or_subject, None)
+        self.delete_memory_inner(id_or_subject, None, None)
     }
 
     pub(crate) fn delete_memory_for_turn(
@@ -914,27 +953,56 @@ impl StateDb {
         sid: &str,
     ) -> anyhow::Result<bool> {
         let digest = memory_action_digest("forget", target, "");
-        self.delete_memory_inner(target, Some((turn, sid, &digest)))
+        self.delete_memory_inner(target, Some((turn, sid, &digest)), None)
+    }
+
+    pub fn delete_memory_checked(
+        &self,
+        id: &str,
+        expected: &intentos_protocol::MemoryEditExpected,
+    ) -> anyhow::Result<bool> {
+        anyhow::ensure!(
+            matches!(expected,intentos_protocol::MemoryEditExpected::Existing{id: prior,..} if prior==id),
+            "必须明确选择原记忆ID"
+        );
+        self.delete_memory_inner(id, None, Some(expected))
     }
 
     fn delete_memory_inner(
         &self,
         id_or_subject: &str,
         receipt: Option<(&str, &str, &str)>,
+        expected: Option<&intentos_protocol::MemoryEditExpected>,
     ) -> anyhow::Result<bool> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        if let Some(expected) = expected {
+            let row: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT id,value,updated_at FROM memories WHERE id=?1 AND status='active'",
+                    [id_or_subject],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            check_memory_edit(expected, row)?;
+        }
         if let Some((turn, sid, digest)) = receipt
             && lookup_memory_receipt(&tx, turn, sid, digest)?.is_some()
         {
             anyhow::bail!("该遗忘请求此前已处理；未再次删除，请发起新的明确请求");
         }
+        // The native editor selected an ID and compared that exact row. Do not
+        // broaden its target back to a user-defined subject that looks like an ID.
+        let select = if expected.is_some() {
+            "SELECT id,subject,value FROM memories WHERE id=?1 AND status='active'"
+        } else {
+            "SELECT id,subject,value FROM memories WHERE (id=?1 OR subject=?1) AND status='active'
+             ORDER BY (id=?1) DESC, updated_at DESC, id DESC LIMIT 1"
+        };
         let found: Option<(String, String, String)> = tx
-            .query_row(
-                "SELECT id, subject, value FROM memories WHERE (id = ?1 OR subject = ?1) AND status = 'active' LIMIT 1",
-                params![id_or_subject],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+            .query_row(select, params![id_or_subject], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()?;
         let Some((id, subj, val)) = found else {
             if let Some((turn, sid, digest)) = receipt {
@@ -1929,6 +1997,73 @@ mod tests {
                 .contains("sk-liveCrashSecretToken1234567890abcd")
         );
         assert!(valid_cp.checkpoint_json.contains("[REDACTED_SECRET]"));
+    }
+
+    #[test]
+    fn memory_checked_edit_refuses_stale_create_update_delete() {
+        use intentos_protocol::MemoryEditExpected as E;
+        let db = StateDb::open_in_memory().unwrap();
+        let id = db
+            .save_explicit_memory_checked("user.name", "Alpha", &E::Absent)
+            .unwrap();
+        assert!(
+            db.save_explicit_memory_checked("user.name", "Beta", &E::Absent)
+                .is_err()
+        );
+        let row = db.list_memory_entries().unwrap().remove(0);
+        let expected = E::Existing {
+            id: id.clone(),
+            value: row.value,
+            updated_at: row.updated_at,
+        };
+        db.save_explicit_memory("user.name", "Gamma", None).unwrap();
+        assert!(
+            db.save_explicit_memory_checked("user.name", "Beta", &expected)
+                .is_err()
+        );
+        assert!(db.delete_memory_checked(&id, &expected).is_err());
+        let row = db.list_memory_entries().unwrap().remove(0);
+        assert!(
+            db.delete_memory_checked(
+                &id,
+                &E::Existing {
+                    id: id.clone(),
+                    value: row.value,
+                    updated_at: row.updated_at
+                }
+            )
+            .unwrap()
+        );
+        assert!(db.get_memory_value("user.name").is_none());
+    }
+
+    #[test]
+    fn checked_delete_targets_only_selected_id() {
+        use intentos_protocol::MemoryEditExpected as E;
+        let db = StateDb::open_in_memory().unwrap();
+        let id = db
+            .save_explicit_memory("preference.target", "sample", None)
+            .unwrap();
+        db.save_explicit_memory(&id, "unrelated", None).unwrap();
+        let row = db
+            .list_memory_entries()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        assert!(
+            db.delete_memory_checked(
+                &id,
+                &E::Existing {
+                    id: id.clone(),
+                    value: row.value,
+                    updated_at: row.updated_at
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(db.get_memory_value(&id).as_deref(), Some("unrelated"));
+        assert!(db.get_memory_value("preference.target").is_none());
     }
 
     #[test]
