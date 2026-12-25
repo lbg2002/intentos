@@ -765,8 +765,35 @@ pub struct CapabilitySnapshot {
     canonical_id_by_tool_name: HashMap<String, String>,
 }
 
+/// Recent *opened* history is not the index's modification-time order.
+fn recent_open_query(text: &str) -> bool {
+    let q = text.trim().to_lowercase();
+    let temporal = [
+        "最近",
+        "昨天",
+        "今天",
+        "昨日",
+        "上周",
+        "recent",
+        "yesterday",
+        "today",
+    ]
+    .iter()
+    .any(|t| q.contains(t));
+    let file = [
+        "文件", "文档", "资料", "pdf", "docx", "照片", "file", "document",
+    ]
+    .iter()
+    .any(|t| q.contains(t));
+    let explicit_mtime = ["修改", "更新时间", "改过", "modified", "changed"]
+        .iter()
+        .any(|t| q.contains(t));
+    temporal && file && (!explicit_mtime || q.contains("打开过") || q.contains("opened"))
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ProgressiveAiosSelection {
+    recent_open: bool,
     full_memory_suite: bool,
     inspect_doc_memory: bool,
     lightweight_memory_recall: bool,
@@ -806,6 +833,7 @@ fn classify_round0_aios_relevance(
 
     if !privacy.allows_memory_read() {
         return ProgressiveAiosSelection {
+            recent_open: false,
             full_memory_suite: false,
             inspect_doc_memory: false,
             lightweight_memory_recall: false,
@@ -842,6 +870,7 @@ fn classify_round0_aios_relevance(
         || lc.contains("最近");
 
     ProgressiveAiosSelection {
+        recent_open: privacy == PrivacySessionPolicy::Standard && recent_open_query(&lc),
         full_memory_suite: full_memory_cue,
         inspect_doc_memory: doc_outline_cue,
         lightweight_memory_recall: file_recall_cue,
@@ -1016,8 +1045,10 @@ impl CapabilitySnapshot {
                 .descriptors
                 .iter()
                 .filter(|d| {
-                    privacy.allows_memory_write()
-                        || !crate::security_guard::is_memory_write_tool(&d.id)
+                    (privacy.allows_memory_write()
+                        || !crate::security_guard::is_memory_write_tool(&d.id))
+                        && (privacy == PrivacySessionPolicy::Standard
+                            || d.id != "file.recent_opened")
                 })
                 .map(|d| d.id.clone())
                 .collect();
@@ -1058,8 +1089,28 @@ impl CapabilitySnapshot {
         }
 
         let lc = user_text.trim().to_lowercase();
+        let history = recent_open_query(&lc);
+        if history {
+            selected.retain(|c| c != "file.recent" && c != "file.recent_opened");
+            if privacy == PrivacySessionPolicy::Standard
+                && self.index_by_id.contains_key("file.recent_opened")
+            {
+                selected.truncate(MAX_ROUND0_DIRECT_CAPABILITIES.saturating_sub(1));
+                selected.insert(0, "file.recent_opened".into());
+            }
+            if !lc.starts_with("打开最近") && !lc.starts_with("open the recent") {
+                selected.retain(|c| c != "file.open");
+            }
+        }
+        if privacy != PrivacySessionPolicy::Standard {
+            selected.retain(|c| c != "file.recent_opened");
+        }
         for (cue_match, cap_id) in [
-            (lc.contains("打开") || lc.starts_with("open "), "file.open"),
+            (
+                (!history && (lc.contains("打开") || lc.starts_with("open ")))
+                    || lc.starts_with("打开最近"),
+                "file.open",
+            ),
             (
                 lc.contains("搜索") || lc.contains("查找") || lc.contains("检索"),
                 "file.search",
@@ -1125,7 +1176,8 @@ impl CapabilitySnapshot {
         let aios_sel = classify_round0_aios_relevance(user_text, privacy);
 
         if privacy.allows_memory_read()
-            && (aios_sel.full_memory_suite
+            && (aios_sel.recent_open
+                || aios_sel.full_memory_suite
                 || aios_sel.inspect_doc_memory
                 || aios_sel.lightweight_memory_recall)
         {
@@ -1146,7 +1198,11 @@ impl CapabilitySnapshot {
                 {
                     continue;
                 }
-                let want = if aios_sel.full_memory_suite {
+                let want = if name == "memory_get_recently_opened_files" {
+                    aios_sel.recent_open
+                } else if aios_sel.recent_open && name == "memory_get_frequent_files" {
+                    false
+                } else if aios_sel.full_memory_suite {
                     true
                 } else if aios_sel.inspect_doc_memory {
                     matches!(
@@ -1255,7 +1311,11 @@ impl CapabilitySnapshot {
                 continue;
             }
             let want = if is_mem {
-                if aios_sel.full_memory_suite {
+                if raw_spec.name == "memory_get_recently_opened_files" {
+                    aios_sel.recent_open
+                } else if aios_sel.recent_open && raw_spec.name == "memory_get_frequent_files" {
+                    false
+                } else if aios_sel.full_memory_suite {
                     true
                 } else if aios_sel.inspect_doc_memory {
                     matches!(
@@ -1550,6 +1610,22 @@ pub fn capability_snapshot_from_refs(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recent_open_queries_are_not_mtime_queries() {
+        assert!(recent_open_query("昨天打开过的PDF有哪些"));
+        assert!(recent_open_query("最近的文件"));
+        assert!(!recent_open_query("最近修改的文件"));
+        assert!(!recent_open_query("最近安装的软件"));
+        assert!(
+            classify_round0_aios_relevance("最近打开的PDF", PrivacySessionPolicy::Standard)
+                .recent_open
+        );
+        assert!(
+            !classify_round0_aios_relevance("最近打开的PDF", PrivacySessionPolicy::StrictIsolated)
+                .recent_open
+        );
+    }
+
     use super::*;
     use intentos_capability_sdk::load_descriptors_from_dir;
     use intentos_protocol::ExecutionBackend;

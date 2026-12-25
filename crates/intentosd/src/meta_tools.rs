@@ -23,8 +23,8 @@ use crate::capability_snapshot::{
 };
 use crate::core::IntentOsCore;
 use crate::memory_hub::{
-    MemoryHubDb, ensure_lazy_synced, is_memory_tool, query_frequent_files,
-    recall_mentioned_entities, search_document_outlines, sync_document_outlines,
+    MemoryHubDb, is_memory_tool, query_frequent_files_scoped, recall_mentioned_entities,
+    search_document_outlines,
 };
 use crate::resource::{FileSearchFilter, FileSortOrder};
 use crate::runtime::SessionState;
@@ -1479,6 +1479,8 @@ fn execute_resource_resolve(
     };
     let deictic = is_deictic_reference(raw_query);
     let mut candidates: Vec<ResolvedCandidateEntry> = Vec::new();
+    let safe_meta = crate::memory_hub::recent_files::ContentMetadataAccess::new(core);
+    let mount_guard = crate::resource::scan_guard::MountGuard::current();
 
     // 1. Turn & Session active resource context (`effect_ledger.last_resource_path` / `session.last_resource_path`)
     if allow_files {
@@ -1491,7 +1493,9 @@ fn execute_resource_resolve(
         ] {
             if let Some(last_p) = maybe_last {
                 let p = Path::new(last_p);
-                if !core.fs_engine.is_forbidden(p) && p.exists() {
+                if safe_meta.allowed(p)
+                    && let Some(meta) = mount_guard.metadata(p)
+                {
                     let fname = p
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
@@ -1503,7 +1507,7 @@ fn execute_resource_resolve(
                         upsert_candidate(
                             &mut candidates,
                             format!("path:{}", last_p),
-                            if p.is_dir() { "project" } else { "file" },
+                            if meta.is_dir() { "project" } else { "file" },
                             fname,
                             last_p.to_string(),
                             conf,
@@ -1535,7 +1539,7 @@ fn execute_resource_resolve(
 
         for (rec, sc) in &file_hits {
             let p = Path::new(&rec.path);
-            if core.fs_engine.is_forbidden(p) {
+            if !safe_meta.allowed(p) {
                 continue;
             }
             let norm_conf = (sc / 115.0).clamp(0.35, 0.95);
@@ -1560,84 +1564,23 @@ fn execute_resource_resolve(
             );
         }
 
-        // Live authorized root scan fallback for freshly created files not yet synced into `IndexDb`
-        if file_hits.is_empty() {
-            let q_lc = search_q.to_lowercase();
-            let q_toks: Vec<&str> = q_lc
-                .split(|c: char| c.is_whitespace() || matches!(c, '、' | '，' | ',' | '/' | '_'))
-                .filter(|t| t.chars().count() >= 2)
-                .collect();
-            let mut scanned = 0usize;
-            for root_str in &core.app_config.authorized_directories {
-                let root = expand_tilde_path(root_str);
-                if !root.is_dir() || core.fs_engine.is_forbidden(&root) {
-                    continue;
-                }
-                for entry in walkdir::WalkDir::new(&root)
-                    .max_depth(4)
-                    .follow_links(false)
-                    .into_iter()
-                    .filter_entry(|e| {
-                        !e.path_is_symlink() && !core.fs_engine.is_forbidden(e.path())
-                    })
-                    .flatten()
-                {
-                    if scanned >= 800 {
-                        break;
-                    }
-                    scanned += 1;
-                    if !entry.file_type().is_file() {
-                        continue;
-                    }
-                    let fname = entry.file_name().to_string_lossy().to_string();
-                    let fname_lc = fname.to_lowercase();
-                    let matched_conf = if fname_lc == q_lc {
-                        Some(0.93)
-                    } else if fname_lc.contains(&q_lc) {
-                        Some(0.84)
-                    } else if !q_toks.is_empty() && q_toks.iter().any(|t| fname_lc.contains(t)) {
-                        let hit_cnt = q_toks.iter().filter(|t| fname_lc.contains(**t)).count();
-                        Some(0.62 + 0.10 * (hit_cnt as f64).min(2.0))
-                    } else {
-                        None
-                    };
-                    if let Some(conf) = matched_conf {
-                        let p_str = entry.path().to_string_lossy().to_string();
-                        let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                        upsert_candidate(
-                            &mut candidates,
-                            format!("path:{}", p_str),
-                            "file",
-                            fname,
-                            p_str,
-                            conf,
-                            "authorized_workspace_live",
-                            json!({ "size_bytes": size_bytes }),
-                        );
-                    }
-                }
-            }
-        }
+        // No live fallback: an empty authorized cached index cannot justify
+        // walking HOME, remote mounts, or silently broadening a request.
+        // The settings/index refresh action is explicit and bounded.
     }
 
     // 3. Personal Memory Hub (`memory_hub`) — STRICTLY gated on `privacy.allows_memory_read()`!
-    if privacy.allows_memory_read() && allow_files && !search_q.is_empty() {
-        let allow_sync = privacy.allows_memory_write() && privacy.allows_habit_learning();
-        if (allow_sync || MemoryHubDb::path_for_core(core).exists())
+    if privacy == PrivacySessionPolicy::Standard && allow_files && !search_q.is_empty() {
+        if MemoryHubDb::path_for_core(core).exists()
             && let Ok(mem_db) = MemoryHubDb::open_for_core(core)
         {
-            if allow_sync {
-                ensure_lazy_synced(core, &mem_db);
-                let _ = sync_document_outlines(core, &mem_db);
-            }
-
             if let Ok(outlines) = search_document_outlines(&mem_db, raw_query, None, 5) {
                 for o in outlines {
                     if o.score < 40.0 {
                         continue;
                     }
                     let p = Path::new(&o.record.path);
-                    if core.fs_engine.is_forbidden(p) {
+                    if !safe_meta.allowed(p) {
                         continue;
                     }
                     let conf = (o.score / 120.0).clamp(0.45, 0.96);
@@ -1665,7 +1608,7 @@ fn execute_resource_resolve(
             if let Ok(mentioned) = recall_mentioned_entities(&mem_db, search_q, None, sid_opt, 5) {
                 for (ent, sc) in mentioned {
                     let p = Path::new(&ent.canonical_value);
-                    if core.fs_engine.is_forbidden(p) {
+                    if !safe_meta.allowed(p) {
                         continue;
                     }
                     let conf = (sc / 110.0).clamp(0.40, 0.92);
@@ -1682,10 +1625,10 @@ fn execute_resource_resolve(
                 }
             }
 
-            if let Ok(freqs) = query_frequent_files(&mem_db, Some(search_q), None, 4) {
+            if let Ok(freqs) = query_frequent_files_scoped(core, &mem_db, Some(search_q), None, 4) {
                 for f in freqs {
                     let p = Path::new(&f.path);
-                    if core.fs_engine.is_forbidden(p) {
+                    if !safe_meta.allowed(p) {
                         continue;
                     }
                     let conf = (f.frecency_score / 100.0).clamp(0.35, 0.88);
@@ -1727,48 +1670,9 @@ fn execute_resource_resolve(
         }
     }
 
-    // 5. Project workspaces inside `authorized_directories`
-    if allow_projects && !search_q.is_empty() {
-        let q_lc = search_q.to_lowercase();
-        for root_str in &core.app_config.authorized_directories {
-            let root = expand_tilde_path(root_str);
-            if !root.is_dir() || core.fs_engine.is_forbidden(&root) {
-                continue;
-            }
-            let mut dirs_to_check = vec![root.clone()];
-            if let Ok(rd) = std::fs::read_dir(&root) {
-                for ent in rd.flatten().take(40) {
-                    let p = ent.path();
-                    if p.is_dir() && !core.fs_engine.is_forbidden(&p) {
-                        dirs_to_check.push(p);
-                    }
-                }
-            }
-            for dir in dirs_to_check {
-                let dname = dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let is_proj = dir.join(".git").exists()
-                    || dir.join("Cargo.toml").exists()
-                    || dir.join("pyproject.toml").exists()
-                    || dir.join("package.json").exists();
-                if is_proj && dname.to_lowercase().contains(&q_lc) {
-                    let p_str = dir.to_string_lossy().to_string();
-                    upsert_candidate(
-                        &mut candidates,
-                        format!("path:{}", p_str),
-                        "project",
-                        dname,
-                        p_str,
-                        0.89,
-                        "authorized_project_dir",
-                        json!({ "is_project_root": true }),
-                    );
-                }
-            }
-        }
-    }
+    // Explicit project context comes from the world-state resolver. Never
+    // probe arbitrary children, marker files, or parent directories here.
+    let _ = allow_projects;
 
     let ws_kind = crate::world_state::ResourceKind::from_hint(&kind_filter);
     let mut effective_session_buf: Option<SessionState> = session.cloned();
@@ -1857,6 +1761,10 @@ fn execute_resource_resolve(
         }
     }
 
+    candidates.retain(|c| {
+        let p = Path::new(&c.path_or_id);
+        !p.is_absolute() || safe_meta.allowed(p)
+    });
     candidates.sort_by(|a, b| {
         b.confidence
             .partial_cmp(&a.confidence)
