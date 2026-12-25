@@ -565,14 +565,14 @@ impl PrivacySessionPolicy {
     /// Resolve effective three-state policy combining optional explicit `privacy_policy`,
     /// legacy `incognito` flag, and `session_id` naming convention (`incog_*` / `ephemeral_ro_*`).
     pub fn resolve(explicit: Option<Self>, incognito: bool, session_id: Option<&str>) -> Self {
-        if incognito || session_id.is_some_and(|sid| sid.trim().starts_with("incog_")) {
-            Self::StrictIsolated
-        } else if let Some(policy) = explicit {
-            policy
-        } else if session_id.is_some_and(|sid| sid.trim().starts_with("ephemeral_ro_")) {
-            Self::EphemeralReadOnly
-        } else {
-            Self::Standard
+        // The session identity is a privacy floor. A caller-supplied policy may
+        // tighten it, never weaken an incognito or ephemeral conversation.
+        match (Self::from_session(incognito, session_id), explicit) {
+            (Self::StrictIsolated, _) | (_, Some(Self::StrictIsolated)) => Self::StrictIsolated,
+            (Self::EphemeralReadOnly, _) | (_, Some(Self::EphemeralReadOnly)) => {
+                Self::EphemeralReadOnly
+            }
+            _ => Self::Standard,
         }
     }
 
@@ -1197,6 +1197,46 @@ pub struct DaemonStatus {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_privacy_never_weakens_session_identity() {
+        use PrivacySessionPolicy::{EphemeralReadOnly, Standard, StrictIsolated};
+        let cases = [
+            (None, Standard),
+            (Some("normal"), Standard),
+            (Some("incog_fixture"), StrictIsolated),
+            (Some(" ephemeral_ro_fixture "), EphemeralReadOnly),
+        ];
+        fn level(p: PrivacySessionPolicy) -> u8 {
+            match p {
+                Standard => 0,
+                EphemeralReadOnly => 1,
+                StrictIsolated => 2,
+            }
+        }
+        for (sid, floor) in cases {
+            for explicit in [
+                None,
+                Some(Standard),
+                Some(EphemeralReadOnly),
+                Some(StrictIsolated),
+            ] {
+                for incognito in [false, true] {
+                    let actual = PrivacySessionPolicy::resolve(explicit, incognito, sid);
+                    let expected = if incognito {
+                        2
+                    } else {
+                        level(floor).max(level(explicit.unwrap_or(Standard)))
+                    };
+                    assert_eq!(level(actual), expected, "{sid:?}/{explicit:?}/{incognito}");
+                    assert_eq!(actual.allows_memory_read(), expected < 2);
+                    assert_eq!(actual.allows_memory_write(), expected == 0);
+                    assert_eq!(actual.allows_task_persistence(), expected == 0);
+                    assert_eq!(actual.allows_habit_learning(), expected == 0);
+                }
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
