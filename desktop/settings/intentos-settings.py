@@ -5108,6 +5108,9 @@ def run_settings_ui(
                 "10. 自动化与驱动 (Drive Engine & Autonomy Level)",
                 "配置全局自主性等级（L0 手动 / L1 建议 / L2 授权自动），管理定时与文件系统事件触发规则（§13.3–§13.4）。",
             )
+            if Path(__file__).with_name("private_reminders_view.py").is_file():
+                from private_reminders_view import add_reminder_panel
+                self._assistant_reminders_card=add_reminder_panel(self,Gtk,GLib,page,call_module_rpc)
             card_auto = self._make_card("全局自主性等级与事件触发器")
             autonomy_e = Gtk.Entry(text="L1_Suggest")
             card_auto.append(Gtk.Label(label="全局自主性等级 (L0_Manual / L1_Suggest / L2_Authorized_Auto):", xalign=0.0))

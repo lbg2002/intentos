@@ -263,13 +263,13 @@ def add_memory_panel(app, Gtk, GLib, page, ui):
             value=buf_text(buf)
         except ViewError as exc:status.set_text(str(exc));return
         def saved(rows):
-            draw(rows);form.set_visible(False);status.set_text("已保存并读回，内容一致。")
+            draw(rows);new.grab_focus();form.set_visible(False);status.set_text("已保存并读回，内容一致。")
         run(lambda:memory_save(ui,key,value,p,state["rows"]),saved)
     def remove():
         item=state["editing"]
         if not item or not confirm_box.get_visible():return
         def forgotten(rows):
-            draw(rows);form.set_visible(False);status.set_text("已忘记并读回，条目不再存在。")
+            draw(rows);new.grab_focus();form.set_visible(False);status.set_text("已忘记并读回，条目不再存在。")
         run(lambda:memory_forget(ui,item),forgotten)
     reload.connect("clicked",lambda *_:load())
     new.connect("clicked",lambda *_:choose())
@@ -332,7 +332,7 @@ def add_recent_panel(app,Gtk,GLib,page,rpc):
         changes={"recent_file_history_enabled":enabled.get_active(),"recent_file_history_all_local":all_local.get_active(),"recent_file_history_roots":roots}
         previous=dict(state["config"])
         def saved(cfg):
-            render(cfg);auth.set_expanded(False);status.set_text("授权已保存并读回；文件内容权限没有改变。")
+            render(cfg);q.grab_focus();auth.set_expanded(False);status.set_text("授权已保存并读回；文件内容权限没有改变。")
         run(lambda:config_write(rpc,previous,changes),saved)
     def read_records():
         if not state["config"].get("recent_file_history_enabled"):
@@ -488,7 +488,7 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
             state["config"]=cfg
             # Respect unsaved edits in the other editor.
             if "assistant_prompt" in changes:persona.set_text(cfg["assistant_prompt"])
-            if "quick_prompts" in changes:redraw_templates(validate(cfg["quick_prompts"]));form.set_visible(False)
+            if "quick_prompts" in changes:redraw_templates(validate(cfg["quick_prompts"]));new.grab_focus();form.set_visible(False)
             confirm_area.set_visible(False);status.set_text("已保存并读回。")
         run(lambda:config_write(rpc,before,changes),after)
     def save_persona():
