@@ -4,8 +4,8 @@
 //! 1) Live `/v1/models` HTTP Auto-Discovery (`gpt-6.1-sol`, `gpt-6-astra`, `claude-4-sonnet`, `glm-5.3`)
 //!    with utility/embedding model filtering (`text-embedding-3-small`) & zero secret leakage.
 //! 2) Chinese XDG `桌面` global `file.open` + `.docx` (`桌面/paper_main.docx`) 3-layer progressive
-//!    chapter outline recall (`"打开我的硕士论文第四章"`, both deterministic fallback & mock LLM tool loop
-//!    calling `memory_inspect_document` + `file_open`) + zero file-noise injection on `"打开QQ"`.
+//!    explicit local-only chapter confirmation (private UI socket; no automatic content access
+//!    by deterministic or mock LLM tool paths) + zero file-noise injection on `"打开QQ"`.
 //! 3) 4-Tier Path Sensitivity interactive approval (`TaskStatus::AwaitingApproval` -> `approve_pending`
 //!    with `SafeFsEngine::approve_path_scope`) + `incognito` zero-SQLite-write pending approvals +
 //!    hard `Deny` invariant on `~/.ssh/id_ed25519` & `/etc/shadow`.
@@ -300,7 +300,6 @@ async fn wave3_e2e_live_v1_models_auto_discovery_and_utility_filtering() {
 #[derive(Clone)]
 struct ChapterMockLlmState {
     calls: Arc<Mutex<Vec<Value>>>,
-    expected_docx_path: String,
 }
 
 async fn mock_chapter_llm_completions(
@@ -347,62 +346,19 @@ async fn mock_chapter_llm_completions(
         }));
     }
 
-    if tool_msgs.len() == 1 {
-        // Verify `memory_inspect_document` returned the exact `.docx` path and Chapter 4 excerpt
-        let inspect_content = tool_msgs[0]
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("{}");
-        let parsed: Value = serde_json::from_str(inspect_content).unwrap_or_else(|_| json!({}));
-        let resolved_path = parsed
-            .get("path")
-            .and_then(|v| v.as_str())
-            .or_else(|| parsed.pointer("/data/path").and_then(|v| v.as_str()))
-            .unwrap_or(&st.expected_docx_path)
-            .to_string();
-
-        let open_args = json!({ "path": resolved_path }).to_string();
-        return Json(json!({
-            "id": "chatcmpl_w3_2",
-            "choices": [{
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": null,
-                    "tool_calls": [{
-                        "id": "call_open_docx_2",
-                        "type": "function",
-                        "function": {
-                            "name": "file_open",
-                            "arguments": open_args
-                        }
-                    }]
-                },
-                "finish_reason": "tool_calls"
-            }]
-        }));
-    }
-
-    // Step 3: Summarize matched chapter heading & excerpt after `file_open` succeeded
-    Json(json!({
-        "id": "chatcmpl_w3_3",
-        "choices": [{
-            "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": format!(
-                    "已为您打开桌面上的《硕士学位论文：智能操作系统研究》（`{}`），并定位到 **第四章 系统权限与转译层实验分析**：本章对四级路径敏感度策略与 Linux openat2 隔离进行了系统性实验评估，虚假成功率为零。",
-                    st.expected_docx_path
-                )
-            },
-            "finish_reason": "stop"
-        }]
-    }))
+    // Refusal is a genuine result; do not invent a path or pretend the
+    // protected content was inspected.
+    Json(json!({"id":"chatcmpl_w3_denied","choices":[{
+        "index":0,"message":{"role":"assistant","content":"需要本机单文件确认后才能查看文档章节。"},"finish_reason":"stop"
+    }]}))
 }
 
 #[tokio::test]
 async fn wave3_e2e_chinese_desktop_docx_chapter_open_and_zero_noise_recall() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = tempfile::Builder::new()
+        .prefix("intentos-wave3-")
+        .tempdir()
+        .expect("tempdir");
     let mock_home = temp.path().join("home_zh");
     let desktop_zh = mock_home.join("桌面");
     let docs_zh = mock_home.join("文档");
@@ -517,7 +473,7 @@ async fn wave3_e2e_chinese_desktop_docx_chapter_open_and_zero_noise_recall() {
         sodam_hits
     );
 
-    // Part A: Deterministic / Offline Smart Chapter Open (`"打开我的硕士论文第四章"`)
+    // Directory authorization is metadata/open capability, not content consent.
     let det_task = core
         .submit_intent(
             IntentRequest {
@@ -533,68 +489,121 @@ async fn wave3_e2e_chinese_desktop_docx_chapter_open_and_zero_noise_recall() {
             Vec::new(),
         )
         .await
-        .expect("deterministic chapter open");
-
-    assert_eq!(det_task.status, TaskStatus::Completed);
-    let det_msg = det_task.assistant_message.as_deref().unwrap_or("");
+        .unwrap();
+    let msg = det_task.assistant_message.as_deref().unwrap_or("");
     assert!(
-        !det_msg.contains("超出授权目录范围"),
-        "Chinese `桌面/paper_main.docx` must NEVER fail with out-of-scope error: {}",
-        det_msg
-    );
-    assert!(
-        det_msg.contains(&thesis_str),
-        "expected resolved path `{}` in assistant_message: {}",
-        thesis_str,
-        det_msg
-    );
-    assert!(
-        det_msg.contains("第四章 系统权限与转译层实验分析"),
-        "expected Chapter 4 heading in assistant_message: {}",
-        det_msg
-    );
-    assert!(
-        det_msg.contains("openat2") && det_msg.contains("虚假成功率为零"),
-        "expected Chapter 4 paragraph excerpt in assistant_message: {}",
-        det_msg
+        !msg.contains("虚假成功率为零")
+            && !msg.contains("第四章 系统权限与转译层实验分析")
+            && !msg.contains(&thesis_str)
     );
     assert!(
         det_task
             .steps
             .iter()
-            .any(|s| s.capability_id == "memory_inspect_document")
-    );
-    assert!(
-        det_task
-            .steps
-            .iter()
-            .any(|s| s.capability_id == "file.open" && s.arguments_summary.contains(&thesis_str))
+            .all(|s| s.capability_id != "file.open")
     );
 
-    // Part B: Mock LLM Tool Loop (`memory_inspect_document` -> `file_open`) via L2 `submit_intent`
+    // A real UNIX socket call (not the model or generic web/ModuleRpc path).
+    let sock = core.paths.ui_socket_path();
+    intentosd::ipc::start_ui_socket_server(core.clone(), &sock).unwrap();
+    async fn private_rpc(sock: &Path, method: &str, params: Value) -> Value {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let mut connection = tokio::net::UnixStream::connect(sock).await.unwrap();
+        let request = json!({"id":"wave3-document-consent","method":method,"params":params});
+        connection
+            .write_all(format!("{}\n", request).as_bytes())
+            .await
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(connection)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert!(response["ok"] == true, "{response}");
+        response["result"].clone()
+    }
+    let prep = private_rpc(
+        &sock,
+        "prepare_selected_document_local",
+        json!({"path":thesis_str}),
+    )
+    .await;
+    assert_eq!(prep["status"], "confirmation_required");
+    assert!(!prep.to_string().contains("虚假成功率为零"));
+    let token = prep["token"].as_str().unwrap();
+    let canceled = private_rpc(
+        &sock,
+        "inspect_selected_document_local",
+        json!({"token":token,"confirmed":false,"section":"第四章"}),
+    )
+    .await;
+    assert_eq!(canceled["status"], "cancelled");
+    assert_eq!(
+        private_rpc(
+            &sock,
+            "inspect_selected_document_local",
+            json!({"token":token,"confirmed":true})
+        )
+        .await["status"],
+        "expired_or_used"
+    );
+    let prep = private_rpc(
+        &sock,
+        "prepare_selected_document_local",
+        json!({"path":thesis_str}),
+    )
+    .await;
+    assert_eq!(prep["status"], "confirmation_required");
+    let token = prep["token"].as_str().unwrap();
+    let confirmed = private_rpc(
+        &sock,
+        "inspect_selected_document_local",
+        json!({"token":token,"confirmed":true,"section":"第四章 系统权限与转译层实验分析"}),
+    )
+    .await;
+    assert_eq!(confirmed["ok"], true, "{confirmed}");
+    let preview = confirmed["preview"].as_str().unwrap();
+    assert!(
+        preview.contains("第四章 系统权限与转译层实验分析")
+            && preview.contains("openat2")
+            && preview.contains("虚假成功率为零"),
+        "{confirmed}"
+    );
+    assert!(!preview.contains("超市采购清单"));
+    assert_eq!(
+        private_rpc(
+            &sock,
+            "inspect_selected_document_local",
+            json!({"token":token,"confirmed":true})
+        )
+        .await["status"],
+        "expired_or_used"
+    );
+
+    // Even AFTER a successful local view the remote provider must not receive
+    // the file body, outline, path or local ticket; a tool call cannot bypass it.
     let llm_calls = Arc::new(Mutex::new(Vec::new()));
     let llm_state = ChapterMockLlmState {
         calls: llm_calls.clone(),
-        expected_docx_path: thesis_str.clone(),
     };
-    let llm_app = Router::new()
+    let app = Router::new()
         .route("/v1/chat/completions", post(mock_chapter_llm_completions))
         .with_state(llm_state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let _ = axum::serve(listener, llm_app).await;
+        let _ = axum::serve(listener, app).await;
     });
     core.gateway
-        .set_mock_upstream_url(Some(format!("http://{}/v1", addr)));
-
+        .set_mock_upstream_url(Some(format!("http://{addr}/v1")));
     let l2_task = core
         .submit_intent(
             IntentRequest {
                 protocol_version: 1,
-                text: "打开我的硕士论文第四章".into(),
+                text: "请从我的硕士论文定位第四章并总结".into(),
                 session_id: Some("ses_thesis_l2".into()),
-                force_agent: false,
+                force_agent: true,
                 selected_candidate_id: None,
                 cwd: None,
                 incognito: false,
@@ -603,53 +612,29 @@ async fn wave3_e2e_chinese_desktop_docx_chapter_open_and_zero_noise_recall() {
             Vec::new(),
         )
         .await
-        .expect("L2 mock LLM chapter open");
-
-    assert_eq!(l2_task.status, TaskStatus::Completed);
-    let l2_msg = l2_task.assistant_message.as_deref().unwrap_or("");
-    assert!(
-        !l2_msg.contains("超出授权目录范围"),
-        "L2 `file_open` on `桌面/paper_main.docx` must succeed without scope error: {}",
-        l2_msg
-    );
-    assert!(l2_msg.contains("第四章 系统权限与转译层实验分析"));
-    assert!(l2_msg.contains("虚假成功率为零"));
-    assert!(
-        l2_task
-            .steps
-            .iter()
-            .any(|s| s.capability_id == "memory_inspect_document")
-    );
-    assert!(
-        l2_task
-            .steps
-            .iter()
-            .any(|s| s.capability_id == "file.open" && s.arguments_summary.contains(&thesis_str))
-    );
-
-    // Verify the system prompt sent to the LLM included the compact Layer-0 semantic card AND both tools
+        .unwrap();
+    assert!(l2_task.steps.iter().all(|s| s.capability_id != "file.open"));
     let recorded = llm_calls.lock().unwrap();
     assert!(
-        recorded.len() >= 3,
-        "expected 3 LLM turns (inspect -> open -> summary)"
+        recorded.len() >= 2,
+        "expected inspection request and actual refusal continuation: {recorded:?}"
     );
-    let first_sys = recorded[0]["messages"][0]["content"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        first_sys.contains("硕士学位论文：智能操作系统研究")
-            && first_sys.contains("paper_main.docx"),
-        "expected Layer-0 semantic outline card in [Personal OS Memory] prompt, got:\n{}",
-        first_sys
-    );
-    let offered_tools: Vec<&str> = recorded[0]["tools"]
-        .as_array()
-        .expect("tools array")
-        .iter()
-        .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
-        .collect();
-    assert!(offered_tools.contains(&"memory_inspect_document"));
-    assert!(offered_tools.contains(&"file_open"));
+    for req in recorded.iter() {
+        let body = req.to_string();
+        for forbidden in [
+            "硕士学位论文：智能操作系统研究",
+            "第四章 系统权限与转译层实验分析",
+            "虚假成功率为零",
+            "超市采购清单",
+            thesis_str.as_str(),
+            token,
+        ] {
+            assert!(
+                !body.contains(forbidden),
+                "protected single-file content/metadata reached model: {forbidden}"
+            );
+        }
+    }
 }
 
 // =============================================================================
