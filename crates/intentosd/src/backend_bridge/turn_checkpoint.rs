@@ -3067,7 +3067,7 @@ pub fn load_and_verify_persisted_checkpoint(
 ///
 /// Strictly re-verifies `session_id`, `approval_digest` (`digest`), optional `nonce`,
 /// non-expired `expires_at`, `target_scope`, and `PolicyEngine` scope before executing!
-pub async fn resume_persisted_checkpoint_across_restart(
+pub(super) async fn resume_persisted_checkpoint_across_restart(
     core: &IntentOsCore,
     payload: &Value,
     opts: &DiscoveryOptions,
