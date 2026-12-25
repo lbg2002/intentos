@@ -79,6 +79,19 @@ impl FileIdentity {
             ns: m.ctime_nsec(),
         })
     }
+    fn read_verified(&self) -> Option<String> {
+        crate::resource::scan_guard::MountGuard::current().read_regular_verified(
+            &self.path,
+            1024 * 1024,
+            |m| {
+                m.dev() == self.dev
+                    && m.ino() == self.ino
+                    && m.len() == self.len
+                    && m.ctime() == self.sec
+                    && m.ctime_nsec() == self.ns
+            },
+        )
+    }
     pub(crate) fn current(&self, id: &str) -> bool {
         Self::read(&self.path, id).as_ref() == Some(self)
     }
@@ -537,8 +550,7 @@ async fn launch(core: &Arc<IntentOsCore>, p: Launch) -> Result<Value> {
         return Ok(denied);
     }
     let evidence = if let Some((file, display)) = core.quick_chat.selected_file(&p)
-        && file.current(&p.desktop_id)
-        && let Ok(raw) = std::fs::read_to_string(&file.path)
+        && let Some(raw) = file.read_verified()
         && let Some(class) = startup_wm_class(&raw)
     {
         window_ids(&class, &display)
@@ -640,6 +652,36 @@ mod tests {
         let epoch = Uuid::parse_str(view["epoch"].as_str().unwrap()).unwrap();
         (t, db, picker, f, epoch)
     }
+    #[test]
+    fn startup_class_evidence_reads_pinned_identity_only() {
+        let (_t, _db, _picker, file, _epoch) = setup();
+        let id = FileIdentity::read(&file, "safe.desktop").unwrap();
+        assert!(id.read_verified().unwrap().contains("Name=Fixture"));
+        let saved = file.with_extension("old");
+        std::fs::rename(&file, &saved).unwrap();
+        std::fs::write(&file, "[Desktop Entry]\nStartupWMClass=Other\n").unwrap();
+        assert!(
+            id.read_verified().is_none(),
+            "replacement identity rejected"
+        );
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&saved, &file).unwrap();
+        assert!(
+            id.read_verified().is_none(),
+            "symlink rejected, even to original inode"
+        );
+        std::fs::remove_file(&file).unwrap();
+        // Standard fixture-only FIFO; guard must return without waiting for a writer.
+        assert!(
+            std::process::Command::new("/usr/bin/mkfifo")
+                .arg(&file)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(id.read_verified().is_none(), "non-regular object rejected");
+    }
+
     #[test]
     fn display_context_rejects_paths_remote_names_and_unowned_absent_socket() {
         let bad = DisplayContext {

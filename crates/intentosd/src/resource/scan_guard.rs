@@ -171,6 +171,37 @@ impl MountGuard {
         let fd = self.open(p, OFlags::PATH)?;
         fs::File::from(fd).metadata().ok()
     }
+    /// Read a bounded ordinary local file through one checked descriptor.
+    /// Verify the saved identity before and after reading (no path reopen).
+    pub(crate) fn read_regular_verified(
+        &self,
+        path: &Path,
+        limit: usize,
+        identity: impl Fn(&fs::Metadata) -> bool,
+    ) -> Option<String> {
+        use std::io::Read;
+        let fd = self.open(path, OFlags::RDONLY | OFlags::NONBLOCK)?;
+        let mut file = fs::File::from(fd);
+        let before = file.metadata().ok()?;
+        if !before.is_file() || before.len() > limit as u64 || !identity(&before) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let after = file.metadata().ok()?;
+        if bytes.len() > limit
+            || bytes.len() as u64 != before.len()
+            || !after.is_file()
+            || !identity(&after)
+        {
+            return None;
+        }
+        String::from_utf8(bytes).ok()
+    }
+
     pub(super) fn same_mount(&self, root: &Path, path: &Path) -> bool {
         matches!((self.mount(root),self.mount(path)),(Some(a),Some(b)) if a.id==b.id)
     }
