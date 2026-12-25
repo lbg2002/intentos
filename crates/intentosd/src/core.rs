@@ -197,6 +197,14 @@ impl IntentOsCore {
             passthrough_cwd: Mutex::new(init_cwd),
             started_at: Instant::now(),
         });
+        // Existing Ubuntu installs used umask 0002. Migrate their owned
+        // legacy config atomically, never carrying newly protected grants from
+        // an insecure old file. Missing/invalid policy cannot grant access.
+        if crate::config_center::store::migrate_legacy_domains(&core).is_err() {
+            tracing::warn!(
+                "Local memory configuration unavailable; protected features remain closed"
+            );
+        }
         core.broker.bind_core(Arc::downgrade(&core));
         core.agent.bind_core(Arc::downgrade(&core));
         Ok(core)
@@ -277,6 +285,25 @@ impl IntentOsCore {
                 UiRpcRequest::DeleteMemory { id } => {
                     let deleted = self.state_db.delete_memory(&id)?;
                     Ok(json!({ "id": id, "deleted": deleted }))
+                }
+                UiRpcRequest::UpsertMemoryChecked {
+                    subject,
+                    value,
+                    expected_memory,
+                } => {
+                    let mem_id = self.state_db.save_explicit_memory_checked(
+                        &subject,
+                        &value,
+                        &expected_memory,
+                    )?;
+                    Ok(json!({"id":mem_id,"subject":subject,"value":value}))
+                }
+                UiRpcRequest::DeleteMemoryChecked {
+                    id,
+                    expected_memory,
+                } => {
+                    let deleted = self.state_db.delete_memory_checked(&id, &expected_memory)?;
+                    Ok(json!({"id":id,"deleted":deleted}))
                 }
                 UiRpcRequest::ListScenes => Ok(json!(self.settings.list_all_scenes())),
                 UiRpcRequest::SaveScene { name } => {

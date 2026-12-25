@@ -1081,6 +1081,19 @@ pub struct MemoryEntry {
     pub updated_at: String,
 }
 
+/// Prior state reviewed by the user's trusted memory editor. Missing is not
+/// interchangeable with an existing row, and delete requires Existing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemoryEditExpected {
+    Absent,
+    Existing {
+        id: String,
+        value: String,
+        updated_at: String,
+    },
+}
+
 /// Private UI Channel JSON-RPC messages (§15.3).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
@@ -1121,6 +1134,15 @@ pub enum UiRpcRequest {
     },
     DeleteMemory {
         id: String,
+    },
+    UpsertMemoryChecked {
+        subject: String,
+        value: String,
+        expected_memory: MemoryEditExpected,
+    },
+    DeleteMemoryChecked {
+        id: String,
+        expected_memory: MemoryEditExpected,
     },
     ListScenes,
     SaveScene {

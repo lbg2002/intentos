@@ -121,6 +121,74 @@ fn write_domains_private(core: &IntentOsCore, value: &Value) -> anyhow::Result<(
     result
 }
 
+/// Older releases wrote domains.json under the user's umask (often 0664).
+/// Upgrade only an ordinary file owned by the current user/private group in a
+/// proven local directory. Existing legacy options are preserved, but new
+/// personal-data egress grants and prompts from an insecure file are discarded.
+pub(crate) fn migrate_legacy_domains(core: &IntentOsCore) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let path = domains_json_path(&core.paths);
+    let mounts = crate::resource::scan_guard::MountGuard::current();
+    if !mounts.same_mount(&core.paths.config_dir, &path) {
+        anyhow::bail!("本地配置挂载未核验");
+    }
+    let Some(before) = mounts.metadata(&path) else {
+        return Ok(());
+    };
+    if before.mode() & 0o022 == 0 {
+        return Ok(());
+    }
+    let uid = rustix::process::geteuid().as_raw();
+    let gid = rustix::process::getegid().as_raw();
+    let parent = mounts
+        .metadata(&core.paths.config_dir)
+        .ok_or_else(|| anyhow::anyhow!("配置目录未核验"))?;
+    anyhow::ensure!(
+        before.is_file()
+            && before.uid() == uid
+            && before.gid() == gid
+            && before.mode() & 0o002 == 0
+            && parent.is_dir()
+            && parent.uid() == uid
+            && parent.gid() == gid
+            && parent.mode() & 0o002 == 0,
+        "旧记忆配置不属于已核验用户目录"
+    );
+    let _lock = DOMAINS_WRITE
+        .lock()
+        .map_err(|_| anyhow::anyhow!("配置写入锁不可用"))?;
+    let raw = mounts
+        .read_regular_verified(&path, 2 * 1024 * 1024, |m| {
+            m.uid() == uid
+                && m.gid() == gid
+                && m.mode() == before.mode()
+                && m.dev() == before.dev()
+                && m.ino() == before.ino()
+                && m.ctime() == before.ctime()
+                && m.ctime_nsec() == before.ctime_nsec()
+                && m.mtime() == before.mtime()
+                && m.mtime_nsec() == before.mtime_nsec()
+        })
+        .ok_or_else(|| anyhow::anyhow!("旧配置读取未核验"))?;
+    let mut data: Value = serde_json::from_str(&raw)?;
+    anyhow::ensure!(data.is_object(), "旧配置格式无效");
+    if let Some(mem) = data.get_mut("memory_config").and_then(Value::as_object_mut) {
+        for key in [
+            "assistant_prompt",
+            "quick_prompts",
+            "share_explicit_memories",
+            "recent_file_history_enabled",
+            "recent_file_history_all_local",
+            "recent_file_history_roots",
+            "memories",
+        ] {
+            mem.remove(key);
+        }
+    }
+    write_domains_private(core, &data)?;
+    Ok(())
+}
+
 fn save_memory_domain(core: &IntentOsCore, cfg: &mut FullDomainsConfig) -> anyhow::Result<()> {
     let _lock = DOMAINS_WRITE
         .lock()
@@ -212,7 +280,6 @@ fn file_size_or_zero(path: &Path) -> u64 {
 /// and `${config_dir}/brain.toml`, and enrich with live `IntentOsCore` telemetry.
 pub fn load_domains_config(core: &IntentOsCore) -> anyhow::Result<FullDomainsConfig> {
     core.paths.ensure_dirs()?;
-    let d_path = domains_json_path(&core.paths);
     let c_path = config_toml_path(&core.paths);
     let b_path = brain_toml_path(&core.paths);
 
@@ -234,17 +301,12 @@ pub fn load_domains_config(core: &IntentOsCore) -> anyhow::Result<FullDomainsCon
         core.brain_config.clone()
     };
 
-    let mut cfg: FullDomainsConfig = if d_path.exists() {
-        let raw = std::fs::read_to_string(&d_path)?;
-        serde_json::from_str(&raw).unwrap_or_else(|_| {
-            let mut def = FullDomainsConfig::default();
-            def.merge_from_core_configs(&disk_app, &disk_brain);
-            def
-        })
+    let mut cfg: FullDomainsConfig = if let Some(raw) = read_domains_value(core)? {
+        serde_json::from_value(raw)?
     } else {
         let mut def = FullDomainsConfig::default();
         def.merge_from_core_configs(&disk_app, &disk_brain);
-        // Persist initial `domains.json` so all 3 files exist
+        // Persist initial domains.json so all three exist.
         let _ = save_domains_config(core, &mut def);
         def
     };
