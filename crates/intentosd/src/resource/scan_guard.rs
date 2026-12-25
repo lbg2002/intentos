@@ -343,6 +343,14 @@ mod tests {
             "1 0 8:1 / / rw - ext4 /dev/fake rw\n2 1 0:1 / /tmp rw - fuse.rclone none rw\n3 2 0:2 / /tmp rw - tmpfs tmpfs rw",
         );
         assert!(remote.mount(Path::new("/tmp/example")).is_none());
+        let unknown = MountGuard::parse(
+            "1 0 8:1 / / rw - ext4 /dev/fake rw\n2 1 0:1 / /tmp rw - unknown none rw\n3 2 0:2 / /tmp rw - tmpfs tmpfs rw",
+        );
+        assert!(unknown.mount(Path::new("/tmp/example")).is_none());
+        let cycle = MountGuard::parse(
+            "1 0 8:1 / / rw - ext4 /dev/fake rw\n2 3 0:1 / /tmp rw - tmpfs tmpfs rw\n3 2 0:2 / /tmp rw - tmpfs tmpfs rw",
+        );
+        assert!(cycle.mount(Path::new("/tmp/example")).is_none());
     }
     #[test]
     fn no_symlink_ancestors_and_bounded_dirs() {
