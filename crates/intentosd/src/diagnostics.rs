@@ -550,8 +550,15 @@ pub fn inspect_dependency(
     } else if target.starts_with('/') {
         // 2. Direct binary or script path
         candidate_exec = Some(target_path.to_path_buf());
+    } else if args.get("app").and_then(Value::as_str) != Some(target)
+        && !target.ends_with(".desktop")
+        && let Some(bin) = resolve_trusted_executable(target)
+    {
+        // An exact program name must not silently resolve to a fuzzy desktop label.
+        // This common path also avoids enumerating the desktop catalogue at all.
+        candidate_exec = Some(bin);
     } else {
-        // 3. Search extra_desktop_dirs first, then installed `.desktop` apps, then trusted system binaries
+        // Explicit app / desktop lookup, or a target with no exact trusted program.
         for dir in &extra_dirs {
             let direct_dt = if target.ends_with(".desktop") {
                 dir.join(target)
@@ -3061,6 +3068,37 @@ mod tests {
             "SensitiveDataGuard must scrub cmdline API keys: {}",
             sim.top_rss_processes[0].cmdline_preview
         );
+    }
+
+    #[test]
+    fn dependency_exact_program_does_not_select_same_named_desktop_launcher() {
+        let tmp = TempDir::new().unwrap();
+        let fixture = tmp.path().join("ls.desktop");
+        std::fs::write(&fixture,
+            "[Desktop Entry]\nType=Application\nName=Fixture launcher\nExec=/intentos-test-absent/not-installed\n").unwrap();
+        let command = inspect_dependency(
+            None,
+            &json!({
+                "target":"ls", "extra_desktop_dirs":[tmp.path()]
+            }),
+        )
+        .unwrap();
+        let expected = resolve_trusted_executable("ls")
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        assert_eq!(command.canonical_executable.as_deref(), expected.to_str());
+        assert_eq!(command.binary_kind, "elf");
+        assert!(command.desktop_file.is_none());
+        let launcher = inspect_dependency(
+            None,
+            &json!({
+                "app":"ls", "extra_desktop_dirs":[tmp.path()]
+            }),
+        )
+        .unwrap();
+        assert_eq!(launcher.desktop_file.as_deref(), fixture.to_str());
+        assert!(!launcher.exists && !launcher.healthy);
     }
 
     #[test]
