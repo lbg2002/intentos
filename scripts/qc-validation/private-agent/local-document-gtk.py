@@ -85,7 +85,8 @@ def proof(app, win, stack):
     assert st["headings"], view()
     i=next(i for i,s in enumerate(st["headings"]) if "Beta" in s)
     w["sections"].set_selected(i); w["read_section"].emit("clicked")
-    spin(lambda:st["phase"]=="reviewing")
+    spin(lambda:st["phase"] in ("reviewing","idle"))
+    assert st["phase"] == "reviewing", (st["phase"], w["status"].get_text())
     assert not view() and st["section"] and "Beta" in st["section"]
     grant(); assert "BETA_LOCAL_BODY" in view() and "ALPHA_LOCAL_BODY" not in view()
     clear()

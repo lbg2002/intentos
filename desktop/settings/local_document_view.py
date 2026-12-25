@@ -191,6 +191,7 @@ def add_local_document_panel(app, Gtk, GLib, page, ui):
             prepare(state["path"], state["headings"][i])
 
     choose.connect("clicked", selecting)
+    read_section.connect("clicked", section_read)
     approve.connect("clicked", confirm)
     reject.connect("clicked", lambda *_: reset("已取消本次授权；未确认读取。"))
     clear.connect("clicked", lambda *_: reset("预览已清空，未发送新的读取确认。"))
