@@ -25,8 +25,10 @@ class Hit:
 
 
 class Catalog:
-    def __init__(self, raw):
+    def __init__(self, raw, default_browser=None):
         self.epoch = raw.get("epoch")
+        ttl = raw.get("valid_ms", 0)
+        self.valid_seconds = min(ttl / 1000, 120) if type(ttl) is int and ttl > 0 else 0
         apps = raw.get("apps")
         if not self.epoch or not isinstance(apps, list):
             raise ValueError("应用目录不可用")
@@ -42,7 +44,11 @@ class Catalog:
             aliases = obj.get("aliases", [])
             aliases = aliases if isinstance(aliases, list) else re.split(r"[,;|]", str(aliases))
             exact = tuple(norm(s) for s in (title, ident.removesuffix(".desktop"), *aliases) if s)
-            self.rows.append(Hit(ident,title,str(obj.get("source") or ident), tuple(dict.fromkeys((*exact, *(norm(obj.get(k)) for k in ("generic_name","pinyin_full","pinyin_init") if obj.get(k))))), exact))
+            source = str(obj.get("source") or ident)
+            if ident == default_browser:
+                exact = (*exact, "浏览器", "默认浏览器", "default browser")
+                source += " · 系统默认浏览器"
+            self.rows.append(Hit(ident,title,source, tuple(dict.fromkeys((*exact, *(norm(obj.get(k)) for k in ("generic_name","pinyin_full","pinyin_init") if obj.get(k))))), exact))
 
     def find(self, query, limit=6):
         q = norm(strip_open(query))
@@ -52,7 +58,8 @@ class Catalog:
         for row in self.rows:
             rank = min((0 if q in row.exact else 1 if q == t else 2 if t.startswith(q) else 3 if q in t else 9 for t in row.terms),default=9)
             if rank < 9:
-                scored.append((rank, len(row.title), row.title.casefold(), row.desktop_id, row))
+                priority = -1 if q in ("浏览器","默认浏览器","default browser") and "系统默认浏览器" in row.source else 0
+                scored.append((priority,rank,len(row.title),row.title.casefold(),row.desktop_id,row))
         return [x[-1] for x in sorted(scored)[:limit]]
 
 

@@ -880,7 +880,7 @@ def execute_chat_turn_sync(
     }
 
 
-def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui: bool = False) -> int:
+def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui: bool = False, inspect_ui=None) -> int:
     if smoke_ui and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         print(json.dumps({"ok": True, "skipped": "no DISPLAY or WAYLAND_DISPLAY"}, ensure_ascii=False))
         return 0
@@ -922,6 +922,12 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.layout = "classic"
             self.activation_epoch = 0
             self.screen_locked = False
+            try:
+                from quick_chat_notifications import TurnNotifications
+            except ModuleNotFoundError:
+                self.quick_notifications = None
+            else:
+                self.quick_notifications = TurnNotifications(self)
             self.last_toggle = 0.0
             self.composing = False
             self.startup_request = None
@@ -1025,6 +1031,13 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             drag_handle = Gtk.WindowHandle()
             top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             top_bar.add_css_class("intentos-top-bar")
+            # Keep all legacy actions reachable on a 480px classic window.
+            overflow_btn = Gtk.MenuButton(icon_name="view-more-symbolic")
+            overflow_btn.set_tooltip_text("更多经典工具")
+            overflow_pop = Gtk.Popover()
+            overflow = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            overflow_pop.set_child(overflow)
+            overflow_btn.set_popover(overflow_pop)
 
             brand_lbl = Gtk.Label(label="✦ IntentOS", xalign=0.0)
             brand_lbl.add_css_class("intentos-brand-mark")
@@ -1055,7 +1068,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             clip_btn.add_css_class("intentos-icon-btn")
             clip_btn.set_tooltip_text("剪贴板/选区随问 (附加当前复制或选中的文本)")
             clip_btn.connect("clicked", lambda _b: self._capture_clipboard_context())
-            top_bar.append(clip_btn)
+            clip_btn.set_label("附加剪贴板")
+            overflow.append(clip_btn)
 
             self.mem_btn = Gtk.ToggleButton(label="🧠")
             self.mem_btn.add_css_class("intentos-icon-btn")
@@ -1067,7 +1081,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.incog_btn.add_css_class("intentos-icon-btn")
             self.incog_btn.set_tooltip_text("隐私会话开关 (开启后不记录会话与文件记忆)")
             self.incog_btn.connect("toggled", self.on_incog_toggled)
-            top_bar.append(self.incog_btn)
+            self.incog_btn.set_label("无痕会话")
+            overflow.append(self.incog_btn)
 
             new_btn = Gtk.Button(label="+")
             new_btn.add_css_class("intentos-icon-btn")
@@ -1079,24 +1094,28 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.pin_btn.add_css_class("intentos-icon-btn")
             self.pin_btn.set_tooltip_text("置顶悬浮窗 (Always on Top)")
             self.pin_btn.connect("toggled", self.on_pin_toggled)
-            top_bar.append(self.pin_btn)
+            self.pin_btn.set_label("窗口置顶")
+            overflow.append(self.pin_btn)
 
             theme_btn = Gtk.Button(label="◑")
             theme_btn.add_css_class("intentos-icon-btn")
             theme_btn.set_tooltip_text("切换深色/浅色高对比主题 (同步 GTK 主题偏好)")
             theme_btn.connect("clicked", self.on_theme_clicked)
-            top_bar.append(theme_btn)
+            theme_btn.set_label("切换主题")
+            overflow.append(theme_btn)
 
             cfg_btn = Gtk.Button(label="⚙")
             cfg_btn.add_css_class("intentos-icon-btn")
             cfg_btn.set_tooltip_text("打开 IntentOS 11 页设置中心")
             cfg_btn.connect("clicked", lambda _b: launch_settings_window())
-            top_bar.append(cfg_btn)
+            cfg_btn.set_label("设置")
+            overflow.append(cfg_btn)
 
             close_btn = Gtk.Button(label="✕")
             close_btn.add_css_class("intentos-icon-btn")
             close_btn.set_tooltip_text("收起悬浮窗 (Esc)")
             close_btn.connect("clicked", lambda _b: win.close())
+            top_bar.append(overflow_btn)
             top_bar.append(close_btn)
 
             drag_handle.set_child(top_bar)
@@ -1207,7 +1226,15 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.input_view.add_css_class("intentos-chat-textview")
             self.input_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             self.input_view.set_accepts_tab(False)
-            self.input_view.connect("preedit-changed", lambda _view, text: setattr(self, "composing", bool(text)))
+            def preedit(_view, text):
+                self.composing = bool(text)
+                panel = getattr(self, "quick_surface", None)
+                if panel:
+                    panel.hide_choices()
+                    if not self.composing:
+                        if panel.pending_layout: panel.apply(panel.pending_layout)
+                        elif self.win.get_visible(): panel.draft_changed()
+            self.input_view.connect("preedit-changed", preedit)
 
             in_scroll = Gtk.ScrolledWindow()
             in_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -1305,8 +1332,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             if req.toggle:
                 self.last_toggle = time.monotonic()
             self.activation_epoch += 1
-            if req.layout == "launcher" or req.layout == "classic":
-                self.quick_surface.apply(req.layout)
+            self.quick_surface.prefs(req.layout, call_module_rpc)
             # GTK delegates positioning/focus to the compositor. No delayed refocus or resize loop.
             if not self.win.get_visible() or not self.win.is_active():
                 self.win.set_focus(self.input_view)
@@ -2340,10 +2366,15 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _capture_clipboard_context(self) -> None:
             display = Gdk.Display.get_default()
+            epoch, sid = self.activation_epoch, self.session_id
+            def apply_if_current(text):
+                if self.win.get_visible() and not self.screen_locked and epoch == self.activation_epoch and sid == self.session_id and text.strip():
+                    self._set_clipboard_context(text[:32768])
+                return False
+            def fallback():
+                threading.Thread(target=lambda: GLib.idle_add(apply_if_current, read_system_clipboard_fallback()),daemon=True).start()
             if display is None:
-                fallback_txt = read_system_clipboard_fallback()
-                if fallback_txt:
-                    self._set_clipboard_context(fallback_txt)
+                fallback()
                 return
 
             primary = display.get_primary_clipboard()
@@ -2355,10 +2386,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     txt = cb_obj.read_text_finish(res) or ""
                 except Exception:
                     txt = ""
-                if not txt.strip():
-                    txt = read_system_clipboard_fallback()
                 if txt.strip():
-                    self._set_clipboard_context(txt)
+                    apply_if_current(txt)
+                else:
+                    fallback()
 
             def _on_primary_read(p_obj: Any, res: Any) -> None:
                 txt = ""
@@ -2367,7 +2398,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 except Exception:
                     txt = ""
                 if txt.strip():
-                    self._set_clipboard_context(txt)
+                    apply_if_current(txt)
                 else:
                     clipboard.read_text_async(None, _on_clipboard_read)
 
@@ -2555,6 +2586,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     md_box.append(lbl)
 
         def _append_assistant_turn(self, turn_data: dict[str, Any], orig_prompt: str) -> None:
+            if self.layout == "capsule" and (turn_data.get("pending_approval") or len(str(turn_data.get("reply_markdown") or "")) > 160):
+                self.quick_surface.apply(self.quick_surface.full_mode, transient=True)
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
             bub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             bub.add_css_class("intentos-bubble-assistant")
@@ -3226,7 +3259,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     self._abort_active_turn()
                 return True
             if ctrl and keyval == Gdk.KEY_comma:
-                launch_settings_window("interaction")
+                self.quick_surface.show_settings()
                 return True
             if keyval == Gdk.KEY_Escape:
                 if self.voice_recording:
@@ -3246,6 +3279,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     return True
                 if self.mem_btn.get_active():
                     self.mem_btn.set_active(False)
+                    return True
+                if self.quick_surface.escape():
                     return True
                 if self.layout == "classic" and self.turn_busy:
                     self._abort_active_turn()
@@ -3697,6 +3732,16 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     pass
 
             threading.Thread(target=_worker, daemon=True).start()
+
+    if inspect_ui is not None:
+        app = FloatingQuickChatApp()
+        app._load_css()
+        win = Gtk.Window()
+        app.build_ui_onto_window(win,start_workers=False)
+        try:
+            return inspect_ui(app,win)
+        finally:
+            win.destroy()
 
     if smoke_ui:
         app = FloatingQuickChatApp()

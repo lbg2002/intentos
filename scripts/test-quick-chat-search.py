@@ -10,4 +10,7 @@ assert arithmetic("128 × 36")== (True,"4608")
 assert arithmetic("(0.1 + 0.2) × 10")== (True,"3")
 for q in ["1/0","3**20","+("*90,"(1+)"]: assert arithmetic(q)== (True,None)
 for q in ["__import__('os')","exit()","打开终端"]: assert arithmetic(q)== (False,None)
+browsers={"epoch":"e","apps":[{"desktop_id":"localized.desktop","name":"浏览器"},{"desktop_id":"default.desktop","name":"Web"}]}
+assert Catalog(browsers,"default.desktop").find("打开浏览器")[0].desktop_id=="default.desktop"
+assert [h.desktop_id for h in Catalog(browsers,"absent.desktop").find("默认浏览器")]==[]
 print("PASS bounded search / ambiguous and question routing / safe arithmetic")

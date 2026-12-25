@@ -1228,3 +1228,6 @@ button.intentos-stop-btn:hover {
 .qc-surface .intentos-send-btn { border: none; box-shadow: none; }
 .qc-choices label { font-size: 11.5pt; }
 .qc-choices .dim-label { opacity: .82; font-size: 10pt; }
+window.qc-immersive, window.qc-immersive.background { background: #14151c; }
+window.qc-immersive.intentos-light-theme, window.qc-immersive.intentos-light-theme.background { background: #f2f3f7; }
+.qc-immersive .qc-surface { margin-top: 22px; margin-bottom: 22px; }
