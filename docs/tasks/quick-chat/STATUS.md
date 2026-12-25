@@ -16,7 +16,7 @@
 | QC-07 后端和输入 | 00、04 | 对照 ZCode、Codex、DSH 和原有后端，覆盖模型选择、上下文、快捷提示、附件、语音、剪贴板、无痕 | Q09、Q12、Q14 | timplemented_unverified |
 | QC-08 数据迁移 | 00、02 | 先只读预览，后选择性导入、冲突、断点恢复和撤回，记录未知字段 | Q15 | timplemented_unverified |
 | QC-09 联动与低功耗 | 03、05、06 | 无扩展路径、通知、灵动岛、模糊按能力降级，性能对照和泄漏排查 | Q13、Q16 | timplemented_unverified |
-| QC-10 打包和切换 | 01–09 适用项 | 独立安装、兼容组件、任意目录启动、更新、卸载、回滚、文档和全量回归 | Q01–Q17 | todo |
+| QC-10 打包和切换 | 01–09 适用项 | 独立安装、兼容组件、任意目录启动、更新、卸载、回滚、文档和全量回归 | Q01–Q17 | timplemented_unverified |
 
 ## 分批交付
 
@@ -66,3 +66,5 @@ QC-00 对应 A01 和 SC-01。QC-01/10 与 A02、SC-02 共用安装证据。QC-03
 - QC-08：已提交候选实现/保留清单及本包证据（`docs/validation/quick-chat/`：QC-08-migration.md）；不据此升级原有 SC 或默认启用。
 
 - QC-09：已提交候选实现/保留清单及本包证据（`docs/validation/quick-chat/`：qa-performance.md）；不据此升级原有 SC 或默认启用。
+
+- QC-10：已提交候选实现/保留清单及本包证据（`docs/validation/quick-chat/`：qa-install.md）；不据此升级原有 SC 或默认启用。
