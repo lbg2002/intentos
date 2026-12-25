@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Offline update security contracts using synthetic metadata/package bytes only."""
 import hashlib
+import io
+import tarfile
 import importlib.util
 import json
 from pathlib import Path
@@ -76,6 +78,42 @@ class Security(unittest.TestCase):
             stop=threading.Event();stop.set()
             with self.assertRaises(u.UpdateError):u._download_checked(c,stop,**kwargs)
             self.assertEqual(set(cache.iterdir()),before)
+
+    def test_user_candidate_floor_and_verified_user_tar(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            ver="0.2.0"; arch="amd64"
+            stem=f"intentos_{ver}_{arch}_user"; name=stem+".tar.gz"
+            p=root/name
+            def fixture(path,unsafe=False):
+                with tarfile.open(path,"w:gz") as stream:
+                    for rel,data in {
+                        "bin/intentosd":b"fixture", "bin/intentosctl":b"fixture",
+                        "desktop/settings/intentos-settings.py":b"#fixture", "scripts/install-user.py":b"#fixture",
+                        "intentos-release.json":json.dumps(dict(version_base=ver,version=ver,channel="release",arch=arch,source_commit="a"*40)).encode(),
+                    }.items():
+                        entry=tarfile.TarInfo(stem+"/"+rel);entry.size=len(data);stream.addfile(entry,io.BytesIO(data))
+                    if unsafe:
+                        entry=tarfile.TarInfo(stem+"/wrong");entry.type=tarfile.SYMTYPE;entry.linkname="elsewhere";stream.addfile(entry)
+            fixture(p);payload=p.read_bytes();h=hashlib.sha256(payload).hexdigest();sm=f"{h}  {name}\n".encode()
+            m=json.loads(json.dumps(GOOD))
+            m["assets"][0].update(name=name,browser_download_url=f"{u.PAGE}/download/v{ver}/{name}",size=len(payload),digest="sha256:"+h)
+            m["assets"][1].update(size=len(sm),digest="sha256:"+hashlib.sha256(sm).hexdigest())
+            def get(url,*a,**kw):
+                if url==u.API:return json.dumps(m).encode()
+                if url.endswith("/SHA256SUMS"):return sm
+                if url.endswith("/"+name):
+                    kw["sink"].write(payload);return h
+                raise AssertionError(url)
+            inst=dict(mode="user",version="0.1.0",arch=arch,channel="candidate")
+            c=u._check(get(u.API),inst,fetch=get);self.assertEqual(c["status"],"available")
+            self.assertEqual(u._check(get(u.API),dict(inst,version="0.2.0"),fetch=get)["status"],"current")
+            self.assertEqual(u._check(get(u.API),dict(inst,version=None),fetch=get)["status"],"unversioned")
+            dest=u._download_checked(c,installed=inst,fetch=get,cache=root/"cache",inspect=lambda path:None)
+            self.assertEqual(dest.read_bytes(),payload)
+            fixture(p,unsafe=True)
+            with self.assertRaises(u.UpdateError):u._inspect_user_archive(p,ver,arch)
+            with self.assertRaises(u.UpdateError):u._inspect_user_archive(dest,ver,"arm64")
 
     def test_exact_download_origin(self):
         for bad in ("https://api.github.com.evil.invalid/repos/lbg2002/intentos/releases/latest","https://github.com/lbg2002/intentos/releases/download/v0.2.0/unknown.deb","https://github.com/lbg2002/intentos/releases/download/v0.2.0/"+NAME+"?next=https://evil.invalid/"):

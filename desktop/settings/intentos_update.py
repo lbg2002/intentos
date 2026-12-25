@@ -1,6 +1,7 @@
 """Opt-in official releases, verified download only. No program execution/installation."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -55,7 +57,20 @@ def installed_state():
     if has_user and deb:
         return dict(mode="mixed", version=None, display="用户安装与 DEB 并存；请先确认所用渠道", arch=arch)
     if has_user and source.is_relative_to(user.resolve()):
-        return dict(mode="user", version=None, display="用户安装 · 候选/源码 (无正式发行版本标识)", arch=arch)
+        marker=user.resolve()/"intentos-release.json"
+        try:
+            if marker.is_symlink() or marker.stat().st_size>4096:
+                raise ValueError()
+            meta=json.loads(marker.read_text())
+            if not _semver(meta.get("version_base")) or meta.get("arch")!=arch or not re.fullmatch("[a-f0-9]{40}",meta.get("source_commit","")) or meta.get("channel") not in ("candidate","release"):
+                raise ValueError()
+            expected=meta["version_base"] if meta["channel"]=="release" else f"{meta['version_base']}+qc.{meta['source_commit'][:12]}"
+            if meta.get("version")!=expected:
+                raise ValueError()
+            return dict(mode="user",version=meta["version_base"],display="用户安装 · "+expected+" · "+meta["source_commit"][:12],arch=arch,channel=meta["channel"])
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            return dict(mode="user", version=None, display="用户安装 · 未知构建版本", arch=arch)
+
     if deb and source.is_relative_to(Path("/usr/share/intentos")) and fields[2]==arch:
         return dict(mode="deb", version=fields[1], display=f"DEB · {fields[1]}", arch=arch)
     return dict(mode="unknown", version=None, display="开发/未知安装 · 未知正式版本", arch=arch)
@@ -79,7 +94,7 @@ def _cdn_url(url):
 
 def _fetch(url, limit, cancel=None, *, expected=None, sink=None, progress=None):
     """Allow no redirect for metadata; a single HTTPS release-asset CDN redirect otherwise."""
-    if url != API and not re.fullmatch(r"https://github\.com/lbg2002/intentos/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/(?:SHA256SUMS|intentos_[0-9]+\.[0-9]+\.[0-9]+_(?:amd64|arm64)\.deb)", url):
+    if url != API and not re.fullmatch(r"https://github\.com/lbg2002/intentos/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/(?:SHA256SUMS|intentos_[0-9]+\.[0-9]+\.[0-9]+_(?:amd64|arm64)(?:\.deb|_user\.tar\.gz))", url):
         raise UpdateError("拒绝非固定官方发行地址")
     opener = urllib.request.build_opener(_NoRedirect)
     start = time.monotonic()
@@ -178,7 +193,7 @@ def _check(data, installed, *, cancel=None, fetch=_fetch):
     ver=tag[1:]
     out=dict(status="unversioned",message="暂无可验证的当前正式版本或安装渠道；不下载或降级。",version=ver,page=f"{PAGE}/tag/{tag}",asset=None)
     current=_semver(installed.get("version"))
-    if installed.get("mode")!="deb" or not current or installed.get("arch") not in ARCHES.values():
+    if installed.get("mode") not in ("deb","user") or not current or installed.get("arch") not in ARCHES.values():
         return out
     if _semver(ver)<=current:
         out.update(status="current",message="没有更高的正式版本；不安装旧版或同版。")
@@ -186,7 +201,7 @@ def _check(data, installed, *, cancel=None, fetch=_fetch):
     assets=m.get("assets")
     if not isinstance(assets,list):
         raise UpdateError("发行资产列表不受支持")
-    name=f"intentos_{ver}_{installed['arch']}.deb"
+    name=f"intentos_{ver}_{installed['arch']}"+(".deb" if installed["mode"]=="deb" else "_user.tar.gz")
     package=_asset(assets,name,tag,MAX_PACKAGE)
     sums=_asset(assets,"SHA256SUMS",tag,MAX_SUMS)
     sum_bytes=fetch(sums["url"],MAX_SUMS,cancel,expected=sums["size"])
@@ -203,7 +218,7 @@ def _check(data, installed, *, cancel=None, fetch=_fetch):
             matches.append(match[1].lower())
     if len(matches)!=1 or (package["digest"] and matches[0]!=package["digest"]):
         raise UpdateError("官方资产 SHA256 不唯一或来源不一致")
-    out.update(status="available",message="发现正式更新。经 SHA256 校验后可下载 DEB；安装需先结束所有任务、关闭程序，并由系统安装器主动确认。",asset=name,_package=package,_sha256=matches[0])
+    out.update(status="available",message="发现正式更新。可校验下载本安装渠道的包。安装需先结束所有任务和待审批、关闭程序，手动完成；不会自动安装。",asset=name,_package=package,_sha256=matches[0])
     return out
 
 
@@ -232,7 +247,9 @@ def _download_checked(checked,cancel=None,progress=None,*,installed,fetch,cache,
         if digest!=fresh["_sha256"] or tmp.stat().st_size!=pkg["size"]:
             raise UpdateError("文件 SHA256 或大小校验失败；未保留下载")
         _cancel(cancel)
-        if tuple(inspect(tmp))!=("intentos",fresh["version"],installed["arch"]):
+        if installed["mode"]=="user":
+            _inspect_user_archive(tmp,fresh["version"],installed["arch"],cancel)
+        elif tuple(inspect(tmp))!=("intentos",fresh["version"],installed["arch"]):
             raise UpdateError("DEB 包名、版本或架构与本机不匹配")
         _cancel(cancel)
         # No replacement of a prior verified artifact; independent 0700 directory.
@@ -240,6 +257,48 @@ def _download_checked(checked,cancel=None,progress=None,*,installed,fetch,cache,
         os.replace(tmp,dest)
     return dest
 
+
+class _BoundedArchive:
+    def __init__(self, raw, cancel):
+        self.raw, self.cancel, self.total = raw,cancel,0
+        self.start=time.monotonic()
+
+    def read(self, size):
+        _cancel(self.cancel)
+        if size<0 or size>1024*1024 or self.total+size>384*1024*1024 or time.monotonic()-self.start>30:
+            raise UpdateError("用户包解压检查超限")
+        data=self.raw.read(size)
+        self.total+=len(data)
+        return data
+
+
+def _inspect_user_archive(path,version,arch,cancel=None):
+    """Read-only archive inspection: no extraction, links, special entries or execution."""
+    required={"bin/intentosd","bin/intentosctl","desktop/settings/intentos-settings.py","scripts/install-user.py","intentos-release.json"}
+    seen=set()
+    meta=None
+    root=f"intentos_{version}_{arch}_user"
+    try:
+        with gzip.open(path,"rb") as stream, tarfile.open(fileobj=_BoundedArchive(stream,cancel),mode="r|") as tar:
+            for entry in tar:
+                _cancel(cancel)
+                parts=entry.name.rstrip("/").split("/")
+                if parts[0]!=root or any(p in ("",".","..") or chr(92) in p for p in parts) or len(parts)>25 or len(entry.name)>300:
+                    raise UpdateError("用户包路径不安全")
+                name="/".join(parts[1:])
+                if not (entry.isdir() or entry.isfile()) or entry.size>128*1024*1024 or entry.mode&0o7000 or name in seen or len(seen)>=15000:
+                    raise UpdateError("用户包含重复、异常权限或非普通条目")
+                seen.add(name)
+                if name=="intentos-release.json":
+                    if not entry.isfile() or entry.size>4096:
+                        raise UpdateError("用户包版本信息异常")
+                    meta=json.loads(tar.extractfile(entry).read())
+                if name in required and not entry.isfile():
+                    raise UpdateError("缺少必要的普通程序文件")
+        if not required.issubset(seen) or not isinstance(meta,dict) or meta.get("channel")!="release" or meta.get("version_base")!=version or meta.get("version")!=version or meta.get("arch")!=arch or not re.fullmatch("[a-f0-9]{40}",meta.get("source_commit","")):
+            raise UpdateError("用户包版本、架构或布局无法验证")
+    except (OSError,tarfile.TarError,ValueError,TypeError,RecursionError) as exc:
+        raise UpdateError("用户包结构无法验证") from exc
 
 def _inspect_deb(path):
     try:

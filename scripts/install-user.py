@@ -1,5 +1,5 @@
 """IntentOS user installer. A versioned payload plus owned entry points, without root."""
-import argparse, fcntl, hashlib, json, os, shlex, shutil, subprocess, tempfile
+import argparse, fcntl, hashlib, json, os, re, shlex, shutil, subprocess, tempfile
 from pathlib import Path
 
 def sha(p):
@@ -111,6 +111,20 @@ def main():
             (pay/"bin"/n).chmod(0o755)
         for rel in ("modules/builtin","skills/builtin","agent/pi-adapter","desktop/gtk-fallback","desktop/settings"):
             shutil.copytree(repo/rel,pay/rel,ignore=shutil.ignore_patterns("__pycache__", "*.pyc","node_modules"))
+        # Keep exact build provenance with the versioned payload. A candidate is
+        # never represented as an official release, but has a strict upgrade floor.
+        release_meta = repo/"intentos-release.json"
+        if release_meta.is_file():
+            if release_meta.is_symlink() or release_meta.stat().st_size>4096:
+                p.error("unsafe release identity")
+            meta = json.loads(release_meta.read_text())
+            arch = {"x86_64":"amd64","aarch64":"arm64"}.get(os.uname().machine)
+            v=meta.get("version_base","")
+            commit=meta.get("source_commit","")
+            channel=meta.get("channel")
+            if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)",v) or not re.fullmatch("[a-f0-9]{40}",commit) or meta.get("arch")!=arch or channel not in ("candidate","release") or meta.get("version")!=(v if channel=="release" else f"{v}+qc.{commit[:12]}"):
+                p.error("invalid release identity")
+            atomic_text(pay/"intentos-release.json",json.dumps(meta),0o644)
         (pay/"scripts").mkdir()
         shutil.copy2(repo/"scripts/intentos_asr_runner.py",pay/"scripts")
         icons = ((repo/"docs/tasks/quick-chat/examples/ring.svg").read_text())
