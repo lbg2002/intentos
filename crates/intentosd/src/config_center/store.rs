@@ -49,6 +49,14 @@ fn read_domains_value(core: &IntentOsCore) -> anyhow::Result<Option<Value>> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     const MAX: u64 = 2 * 1024 * 1024;
     let path = domains_json_path(&core.paths);
+    let mounts = crate::resource::scan_guard::MountGuard::current();
+    anyhow::ensure!(
+        mounts.same_mount(&core.paths.config_dir, &path)
+            && mounts
+                .metadata(&core.paths.config_dir)
+                .is_some_and(|m| m.is_dir()),
+        "记忆配置目录不在已核验本地挂载"
+    );
     let file = match std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
