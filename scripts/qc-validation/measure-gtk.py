@@ -57,13 +57,21 @@ def main():
         return {"n":len(rows),"failures":len(rows)-len(good),"editable":sum(x.get("editable_logical_focus",False) for x in rows),
                 "p50_ms":good[math.ceil(.50*len(good))-1] if good else None,"p95_ms":good[math.ceil(.95*len(good))-1] if good else None,"max_ms":max(good,default=None),"samples":rows}
     cold=[];hot=[]
+    def checkpoint(complete=False):
+        report={"metric":"entry process to GTK after-paint observed in primary; not physical shortcut; no backend execution",
+                "requested_cold":a.count,"requested_hot":a.hot,"complete":complete,
+                "cold":summary(cold),"hot":summary(hot)}
+        temp=a.out.with_name(a.out.name+".partial")
+        temp.write_text(json.dumps(report,indent=2)+"\n")
+        os.replace(temp,a.out)
+    checkpoint()
     with tempfile.TemporaryDirectory() as td:
         for i in range(a.count):
             proto=Path(td)/str(i)
             start=time.monotonic_ns()
             proc=subprocess.Popen([sys.executable,__file__,"__observe__",a.launcher,proto,*args],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             try:
-                cold.append(wait_frame(proto,proc,start,0))
+                cold.append(wait_frame(proto,proc,start,0));checkpoint()
                 if i==a.count-1 and a.hot and a.layout and "ms" in cold[-1]:
                     for j in range(a.hot):
                         try:
@@ -73,7 +81,7 @@ def main():
                             # Genuine second instance must forward the explicit display intent.
                             start=time.monotonic_ns()
                             show=subprocess.Popen(cmd+["--show"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-                            try: hot.append(wait_frame(proto,proc,start,j+1))
+                            try: hot.append(wait_frame(proto,proc,start,j+1));checkpoint()
                             finally:
                                 try:show.wait(timeout=1)
                                 except subprocess.TimeoutExpired:show.kill();show.wait()
@@ -85,6 +93,5 @@ def main():
                 if proc.poll() is None:proc.terminate()
                 try:proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:proc.kill();proc.wait()
-    a.out.write_text(json.dumps({"metric":"entry process to GTK after-paint observed in primary; not physical shortcut; no backend execution",
-                                 "requested_hot":a.hot,"cold":summary(cold),"hot":summary(hot)},indent=2)+"\n")
+    checkpoint(len(cold)==a.count and len(hot)==a.hot)
 if __name__=="__main__":main()
