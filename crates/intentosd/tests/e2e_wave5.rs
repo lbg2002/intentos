@@ -1120,22 +1120,16 @@ async fn wave5_test3_nonlinear_time_decay_context_compression_strips_tools_and_c
         "Prior <think> reasoning leaked into multi-turn LLM prompt!"
     );
 
-    // Last `verbatim_recent_turns` (turns 27, 28, 29) Q&A pairs MUST be preserved verbatim (including Rust code block)!
+    // The local, owner-facing compression preview still preserves verbatim recent
+    // code and the summary; imported archive turns are not provider continuations.
+    let local_dump = serde_json::to_string(&preview["compressed_turns"]).unwrap();
     for recent_idx in [27usize, 28, 29] {
         let expected_fn = format!("pub fn build_pool_config_{:02}()", recent_idx);
-        assert!(
-            full_prompt_dump.contains(&expected_fn),
-            "Verbatim recent turn {} code block '{}' missing from LLM prompt!",
-            recent_idx,
-            expected_fn
-        );
+        assert!(local_dump.contains(&expected_fn), "missing local code: {expected_fn}");
+        assert!(!full_prompt_dump.contains(&expected_fn), "local archive sent upstream");
     }
-
-    // Ancient summary anchor MUST be present!
-    assert!(
-        full_prompt_dump.contains("早期会话非线性时间衰减摘要"),
-        "Ancient turns summary anchor must be injected into LLM history!"
-    );
+    assert!(preview["ancient_summary_anchor"].as_str().unwrap_or("").contains("早期会话非线性时间衰减摘要"));
+    assert!(!full_prompt_dump.contains("早期会话非线性时间衰减摘要"), "local summary sent upstream");
 }
 
 // =============================================================================
