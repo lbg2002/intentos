@@ -141,6 +141,63 @@ impl MountGuard {
     pub(super) fn same_mount(&self, root: &Path, path: &Path) -> bool {
         matches!((self.mount(root),self.mount(path)),(Some(a),Some(b)) if a.id==b.id)
     }
+    /// Enumerate installed desktop files through the same pinned directory/file
+    /// descriptors. Never open a FIFO or follow a symlink after a metadata check.
+    pub(super) fn desktop_entries(
+        &self,
+        dirs: &[PathBuf],
+        mut visit: impl FnMut(&Path, &str),
+    ) -> bool {
+        use std::io::Read;
+        let deadline = Instant::now() + Duration::from_millis(700);
+        let mut seen = 0;
+        for dir in dirs {
+            let Some(fd) = self.open(dir, OFlags::RDONLY | OFlags::DIRECTORY) else {
+                continue;
+            };
+            let Ok(entries) = Dir::read_from(&fd) else {
+                continue;
+            };
+            for entry in entries {
+                if seen >= 4096 || Instant::now() >= deadline {
+                    return false;
+                }
+                seen += 1;
+                let Ok(entry) = entry else { continue };
+                let name = OsStr::from_bytes(entry.file_name().to_bytes());
+                let p = dir.join(name);
+                if p.extension() != Some(OsStr::new("desktop")) || !self.same_mount(dir, &p) {
+                    continue;
+                }
+                let Ok(filefd) = openat2(
+                    &fd,
+                    name,
+                    OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                    Mode::empty(),
+                    ResolveFlags::BENEATH
+                        | ResolveFlags::NO_XDEV
+                        | ResolveFlags::NO_SYMLINKS
+                        | ResolveFlags::NO_MAGICLINKS,
+                ) else {
+                    continue;
+                };
+                let f = fs::File::from(filefd);
+                let Ok(meta) = f.metadata() else { continue };
+                if !meta.is_file() || meta.len() > 262144 {
+                    continue;
+                }
+                let mut bytes = Vec::new();
+                if f.take(262145).read_to_end(&mut bytes).is_ok()
+                    && bytes.len() <= 262144
+                    && let Ok(text) = std::str::from_utf8(&bytes)
+                {
+                    visit(&p, text);
+                }
+            }
+        }
+        true
+    }
+
     /// Bounded by visited entries (including directories and rejections), not only files.
     /// Stops once the time/entry budget expires; returns only safely resolved metadata.
     pub(super) fn walk(

@@ -333,7 +333,7 @@ impl ResourceEngine {
 
     fn cached_path_allowed(&self, mounts: &MountGuard, p: &Path) -> bool {
         self.index_path_allowed(p)
-            && self.fs_engine.authorized_roots().iter().any(|root| {
+            && self.scoped_roots().iter().any(|root| {
                 p.strip_prefix(root).is_ok_and(|rel| {
                     !rel.components().any(|component| {
                         let name = component.as_os_str().to_string_lossy();
@@ -685,48 +685,36 @@ impl ResourceEngine {
         }
 
         let mounts = MountGuard::current();
-        for dir in &app_dirs {
-            if !mounts.metadata(dir).is_some_and(|m| m.is_dir()) {
-                continue;
-            }
-            if let Ok(rd) = fs::read_dir(dir) {
-                for entry in rd.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|s| s.to_str()) != Some("desktop")
-                        || !mounts.metadata(&path).is_some_and(|m| m.is_file())
-                    {
-                        continue;
+        let complete = mounts.desktop_entries(&app_dirs, |path, content| {
+            let Some(app_id) = path.file_name().map(|s| s.to_string_lossy().to_string()) else {
+                return;
+            };
+            match parse_desktop_content(path, content, &alias_table) {
+                Some(mut rec) => {
+                    if let Some(prev) = discovered.get(&app_id) {
+                        if rec.generic_name.is_empty() && !prev.generic_name.is_empty() {
+                            rec.generic_name = prev.generic_name.clone();
+                        }
+                        if rec.keywords.is_empty() && !prev.keywords.is_empty() {
+                            rec.keywords = prev.keywords.clone();
+                        }
+                        let combined_py =
+                            format!("{} {} {}", rec.name, rec.aliases, rec.generic_name);
+                        let (pf, pi) = to_pinyin_pair(&combined_py);
+                        rec.pinyin_full = pf;
+                        rec.pinyin_init = pi;
                     }
-                    let app_id = match path.file_name().map(|s| s.to_string_lossy().to_string()) {
-                        Some(id) if !id.is_empty() => id,
-                        _ => continue,
-                    };
-                    match parse_desktop_entry(&path, &alias_table) {
-                        Some(mut rec) => {
-                            if let Some(prev) = discovered.get(&app_id) {
-                                if rec.generic_name.is_empty() && !prev.generic_name.is_empty() {
-                                    rec.generic_name = prev.generic_name.clone();
-                                }
-                                if rec.keywords.is_empty() && !prev.keywords.is_empty() {
-                                    rec.keywords = prev.keywords.clone();
-                                }
-                                let combined_py =
-                                    format!("{} {} {}", rec.name, rec.aliases, rec.generic_name);
-                                let (pf, pi) = to_pinyin_pair(&combined_py);
-                                rec.pinyin_full = pf;
-                                rec.pinyin_init = pi;
-                            }
-                            discovered.insert(rec.app_id.clone(), rec);
-                        }
-                        None => {
-                            // User override in `~/.local/share/applications` with `NoDisplay=true` / `Hidden=true` hides system entry
-                            if is_explicitly_hidden_desktop_entry(&path) {
-                                discovered.remove(&app_id);
-                            }
-                        }
+                    discovered.insert(rec.app_id.clone(), rec);
+                }
+                None => {
+                    if is_explicitly_hidden_desktop_entry(content) {
+                        discovered.remove(&app_id);
                     }
                 }
             }
+        });
+        if !complete {
+            tracing::warn!("local application index reached its bounded snapshot limit");
         }
 
         // Seed standard developer desktop catalog entries if missing (for headless / minimal test hosts)
@@ -1803,10 +1791,7 @@ fn score_app_record(
     0.0
 }
 
-fn is_explicitly_hidden_desktop_entry(path: &Path) -> bool {
-    let Ok(content) = fs::read_to_string(path) else {
-        return false;
-    };
+fn is_explicitly_hidden_desktop_entry(content: &str) -> bool {
     let mut in_entry = false;
     for line in content.lines() {
         let line = line.trim();
@@ -1842,6 +1827,14 @@ fn push_unique_token(list: &mut Vec<String>, candidate: &str) {
 
 pub fn parse_desktop_entry(path: &Path, alias_table: &HashMap<&str, &str>) -> Option<AppRecord> {
     let content = fs::read_to_string(path).ok()?;
+    parse_desktop_content(path, &content, alias_table)
+}
+
+fn parse_desktop_content(
+    path: &Path,
+    content: &str,
+    alias_table: &HashMap<&str, &str>,
+) -> Option<AppRecord> {
     let app_id = path.file_name()?.to_string_lossy().to_string();
     let stem = app_id.trim_end_matches(".desktop");
     let stem_lc = stem.to_ascii_lowercase();
