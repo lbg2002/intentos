@@ -772,6 +772,41 @@ def poll_turn_events_sync(turn_id: str, since_seq: int = 0) -> dict[str, Any]:
     return {"found": False, "events": [], "next_seq": since_seq}
 
 
+def cancel_scoped_turn(turn_id, rpc=None):
+    """Never guess by session/latest; an indeterminate write is followed by a read only."""
+    if not isinstance(turn_id, str) or not turn_id.strip():
+        return "没有明确的回合，未发送停止请求"
+    rpc = rpc or call_module_rpc
+    try:
+        ack = rpc("backend_bridge", "cancel_turn", {"turn_id": turn_id}, timeout=4.0)
+        data = ack.get("result") or {}
+        if ack.get("ok") and data.get("turn_id") == turn_id:
+            if data.get("status") in {"cancelled", "already_cancelled"}:
+                return "核心已接收停止；等待最终状态"
+            if data.get("status") == "already_completed":
+                return "该回合已经结束"
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        result = rpc("backend_bridge", "poll_turn_events", {"turn_id": turn_id, "wait_ms": 0}, timeout=3.0)
+        data = result.get("result") or {}
+        if result.get("ok") and data.get("turn_id") == turn_id and data.get("done"):
+            return "回合已结束：" + str(data.get("task_status") or "终态待核验")
+    except (OSError, ValueError, TypeError):
+        pass
+    return "停止结果待核验；没有重发，不影响其他任务"
+
+
+def bound_approval_payload(pa, mode, session_id):
+    if mode not in {"once", "deny", "session"}:
+        raise ValueError("未知审批决定")
+    if not all(isinstance(pa.get(k), str) and pa[k].strip() for k in ("approval_id", "nonce", "digest")):
+        raise ValueError("缺少绑定当前操作的审批凭证；请在任务中心核验")
+    result = {k: pa[k] for k in ("approval_id", "nonce", "digest")}
+    result.update(decision=mode, session_id=session_id)
+    return result
+
+
 def execute_chat_turn_sync(
     text: str,
     session_id: str | None,
@@ -2744,6 +2779,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 cap_name = pa_item.get("capability_id") or pa_item.get("intent_action") or "受控系统操作"
                 alive_pids = pa_item.get("alive_pids") or (pa_item.get("arguments") or {}).get("alive_pids")
                 meta_parts = [f"能力: {cap_name}", f"目标({scope_kind}): {human_target}"]
+                if pa_item.get("expires_at"):
+                    meta_parts.append("有效至: " + str(pa_item["expires_at"]))
                 if alive_pids:
                     meta_parts.append(f"PID: {alive_pids}")
                 meta_line = Gtk.Label(label=" · ".join(meta_parts), xalign=0.0)
@@ -2779,6 +2816,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
                 ui_bundle: dict[str, Any] = {
                     "pa": pa_item,
+                    "view_session": self.session_id,
+                    "session_id": turn_data.get("session_id") or self.session_id,
+                    "submitted": False,
                     "app_card": app_card,
                     "a_title": a_title,
                     "badge": badge,
@@ -2801,7 +2841,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 self._last_approval_ui_bundle = ui_bundle
 
                 def _resolve_approval(mode: str, start_rpc: bool = True) -> None:
-                    # 1. Instant unmistakable click feedback on UI thread!
+                    if ui_bundle["submitted"] or self.session_id != ui_bundle["view_session"]:
+                        return
+                    ui_bundle["submitted"] = True
+                    # Feedback never grants an operation by itself.
                     b_once.set_sensitive(False)
                     b_scope.set_sensitive(False)
                     b_deny.set_sensitive(False)
@@ -2858,6 +2901,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             fallback_cs_id: str | None = None,
             approved_ok: bool = True,
         ) -> bool:
+            if ui_bundle.get("view_session", self.session_id) != self.session_id:
+                return False
             app_card: Gtk.Box = ui_bundle["app_card"]
             a_title: Gtk.Label = ui_bundle["a_title"]
             badge: Gtk.Label = ui_bundle["badge"]
@@ -2877,7 +2922,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 a_desc.set_visible(False)
 
             app_card.remove_css_class("intentos-inline-approval")
-            is_denied = mode == "deny" or (
+            is_denied = (approved_ok and mode == "deny") or (
                 isinstance(resumed_turn, dict) and resumed_turn.get("approval_resolved") == "denied"
             )
             if is_denied or not approved_ok:
@@ -2977,8 +3022,6 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             mode: str,
         ) -> None:
             pa = ui_bundle["pa"]
-            scope_kind, scope_val, _ = extract_approval_scope(pa)
-
             def _worker() -> None:
                 resumed_turn: dict[str, Any] | None = None
                 msg = ""
@@ -2986,98 +3029,14 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 cs_id: str | None = None
                 approved_ok = False
                 try:
-                    if pa.get("approval_id"):
-                        decision_val = "deny" if mode == "deny" else ("session" if mode == "session" else "once")
-                        resume_payload: dict[str, Any] = {
-                            "approval_id": str(pa.get("approval_id") or ""),
-                            "nonce": str(pa.get("nonce") or ""),
-                            "digest": str(pa.get("digest") or ""),
-                            "decision": decision_val,
-                            "scope_kind": scope_kind,
-                            "scope_value": scope_val,
-                            "ttl_minutes": 60,
-                        }
-                        res = call_module_rpc(
-                            "backend_bridge",
-                            "resume_approved_turn",
-                            resume_payload,
-                            timeout=45.0,
-                        )
-                        if res.get("ok") and isinstance(res.get("result"), dict):
-                            resumed_turn = res["result"]
-                            approved_ok = True
-                        else:
-                            err_str = str(res.get("error") or "")
-                            if "unknown action" in err_str.lower():
-                                # Graceful legacy fallback ONLY if backend lacks resume_approved_turn
-                                if mode == "deny":
-                                    call_ui_rpc("deny", {"approval_id": pa["approval_id"]}, timeout=10.0)
-                                    approved_ok = True
-                                    verified_md = "已拒绝执行该敏感操作。"
-                                    msg = "✕ 已拒绝执行"
-                                else:
-                                    if mode == "session":
-                                        try:
-                                            call_module_rpc(
-                                                "execution_hub",
-                                                "grant_session_scope",
-                                                {
-                                                    "scope_kind": scope_kind,
-                                                    "scope_value": scope_val,
-                                                    "ttl_minutes": 60,
-                                                },
-                                                timeout=8.0,
-                                            )
-                                        except Exception:
-                                            pass
-                                    leg = call_ui_rpc(
-                                        "approve",
-                                        {
-                                            "approval_id": pa["approval_id"],
-                                            "nonce": pa.get("nonce", ""),
-                                            "digest": pa.get("digest", ""),
-                                        },
-                                        timeout=25.0,
-                                    )
-                                    if leg.get("ok") and isinstance(leg.get("result"), dict):
-                                        lr = leg["result"]
-                                        approved_ok = True
-                                        verified_md = str(lr.get("assistant_message") or "✓ 已批准并验证执行完成")
-                                        msg = f"✓ {verified_md}"
-                                        csets = lr.get("changeset_ids") or []
-                                        if csets:
-                                            cs_id = str(csets[-1])
-                                    else:
-                                        msg = f"✗ 审批失败: {leg.get('error')}"
-                            else:
-                                msg = f"✗ 审批续接失败: {err_str}"
-                    elif pa.get("app_hint") or pa.get("intent_action"):
-                        if mode == "deny":
-                            approved_ok = True
-                            verified_md = "已按您的指令取消该软件控制操作。"
-                            msg = "✕ 已拒绝执行"
-                        else:
-                            res = call_module_rpc(
-                                "app_adapter",
-                                "translate_and_execute",
-                                {
-                                    "app_hint": pa.get("app_hint", ""),
-                                    "intent_action": pa.get("intent_action", ""),
-                                    "params": pa.get("params") or {},
-                                    "approved": True,
-                                },
-                                timeout=20.0,
-                            )
-                            if res.get("ok") and isinstance(res.get("result"), dict):
-                                approved_ok = True
-                                verified_md = str(res["result"].get("summary") or "✓ 已批准执行")
-                                msg = f"✓ {verified_md}"
-                                cs_id = res["result"].get("changeset_id")
-                            else:
-                                msg = f"✗ 执行失败: {res.get('error') or '未知错误'}"
+                    payload = bound_approval_payload(pa, mode, ui_bundle["session_id"])
+                    res = call_module_rpc("backend_bridge", "resume_approved_turn", payload, timeout=45.0)
+                    rr = res.get("result")
+                    if (res.get("ok") and isinstance(rr, dict)
+                            and rr.get("approval_resolved") == ("denied" if mode == "deny" else "approved")):
+                        resumed_turn, approved_ok = rr, True
                     else:
-                        approved_ok = True
-                        msg = "✕ 已拒绝执行" if mode == "deny" else "✓ 已确认执行"
+                        msg = "审批结果待核验，未改道执行：" + str(res.get("error") or "缺少服务端确认")
                 except Exception as exc:
                     msg = f"✗ 错误: {exc}"
 
@@ -3315,11 +3274,13 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.turn_busy = busy
             if hasattr(self, "quick_surface"):
                 self.quick_surface.sync_shape()
+            self._stopping_id = None
+            self.send_btn.set_sensitive(True)
             if busy:
                 self.send_btn.set_label("■")
                 self.send_btn.remove_css_class("intentos-send-btn")
                 self.send_btn.add_css_class("intentos-stop-btn")
-                self.send_btn.set_tooltip_text("中止当前回合 (Esc)")
+                self.send_btn.set_tooltip_text("停止当前回合 (Ctrl+.)")
                 self._set_status_dot("busy")
             else:
                 self.send_btn.set_label("➤")
@@ -3329,25 +3290,21 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 self._set_status_dot("idle")
 
         def _abort_active_turn(self) -> None:
-            self.active_turn_token += 1
-            self._set_busy_state(False)
-            sid = self.session_id
             tid = getattr(self, "active_turn_id", None)
-            self.active_turn_id = None
-
-            def _cancel_worker() -> None:
-                try:
-                    payload: dict[str, Any] = {"session_id": sid}
-                    if tid:
-                        payload["turn_id"] = tid
-                    call_module_rpc("backend_bridge", "cancel_turn", payload, timeout=4.0)
-                except Exception:
-                    try:
-                        call_ui_rpc("stop_all", None, timeout=4.0)
-                    except Exception:
-                        pass
-
-            threading.Thread(target=_cancel_worker, daemon=True).start()
+            if not self.turn_busy or not tid or getattr(self, "_stopping_id", None) == tid:
+                return
+            self._stopping_id = tid
+            self.send_btn.set_sensitive(False)
+            self.send_btn.set_tooltip_text("正在停止此回合…")
+            def worker():
+                label = cancel_scoped_turn(tid)
+                def finish():
+                    if getattr(self, "_stopping_id", None) == tid:
+                        self.send_btn.set_tooltip_text(label)
+                        self.status_dot.set_tooltip_text(label)
+                    return False
+                GLib.idle_add(finish)
+            threading.Thread(target=worker, daemon=True).start()
 
         def on_send_or_stop_clicked(self, _btn: Any) -> None:
             if self.turn_busy:
@@ -3446,14 +3403,13 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     }
                 finally:
                     stop_poll.set()
-                    if getattr(self, "active_turn_id", None) == client_turn_id:
-                        self.active_turn_id = None
 
                 def _finish() -> bool:
                     if placeholder_row.get_parent() is not None:
                         self.chat_stream.remove(placeholder_row)
                     if token != self.active_turn_token:
                         return False
+                    self.active_turn_id = None
                     self._set_busy_state(False)
                     if not incog and turn_res.get("session_id"):
                         self.session_id = str(turn_res["session_id"])

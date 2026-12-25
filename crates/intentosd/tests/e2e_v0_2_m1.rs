@@ -352,6 +352,7 @@ esac
         &core,
         &json!({
             "approval_id": pa["approval_id"],
+            "session_id": cli_paused["session_id"], "nonce": pa["nonce"], "digest": pa["digest"],
             "decision": "once",
         }),
         &opts_cli,
@@ -1473,6 +1474,7 @@ async fn h07_budget_persists_across_multiple_approvals_without_reset_and_pauses_
         &core,
         &json!({
             "approval_id": paused_1["pending_approval"]["approval_id"],
+            "session_id": paused_1["session_id"], "nonce": paused_1["pending_approval"]["nonce"], "digest": paused_1["pending_approval"]["digest"],
             "decision": "once"
         }),
         &opts,
@@ -1497,6 +1499,7 @@ async fn h07_budget_persists_across_multiple_approvals_without_reset_and_pauses_
         &core,
         &json!({
             "approval_id": paused_2["pending_approval"]["approval_id"],
+            "session_id": paused_2["session_id"], "nonce": paused_2["pending_approval"]["nonce"], "digest": paused_2["pending_approval"]["digest"],
             "decision": "once"
         }),
         &opts,

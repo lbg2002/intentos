@@ -2174,9 +2174,7 @@ pub(crate) fn complete_turn(turn_id: &str, result: Value, cache_for_replay: bool
 
 pub fn cancel_turn(core: &IntentOsCore, payload: &Value) -> Value {
     let target_turn_id = payload.get("turn_id").and_then(|v| v.as_str());
-    let target_session_id = payload.get("session_id").and_then(|v| v.as_str());
     let now = Instant::now();
-
     if let Some(tid) = target_turn_id.map(str::trim).filter(|s| !s.is_empty()) {
         let mut task_to_cancel: Option<String> = None;
         let response = {
@@ -2241,66 +2239,8 @@ pub fn cancel_turn(core: &IntentOsCore, payload: &Value) -> Value {
         return response;
     }
 
-    // Cancel by `session_id` or latest active turn
-    let mut task_to_cancel: Option<String> = None;
-    let cancelled_info = {
-        let mut reg = turn_registry().lock().unwrap();
-        reg.evict_expired(now);
-        let target_key =
-            if let Some(sid) = target_session_id.map(str::trim).filter(|s| !s.is_empty()) {
-                reg.active
-                    .iter()
-                    .find(|(_, e)| {
-                        e.handle.session_id.as_deref() == Some(sid)
-                            || e.handle.identity.session_id == sid
-                    })
-                    .map(|(k, _)| k.clone())
-            } else {
-                reg.active
-                    .iter()
-                    .max_by_key(|(_, e)| e.handle.started_at)
-                    .map(|(k, _)| k.clone())
-            };
-
-        if let Some(tid) = target_key
-            && let Some(active_entry) = reg.active.remove(&tid)
-        {
-            let first_cancel = active_entry.handle.cancel();
-            reg.retain_event_bus(&active_entry.handle, now);
-            task_to_cancel = active_entry.handle.task_id.lock().unwrap().clone();
-            reg.push_cancelled_entry(CancelledTurnEntry {
-                turn_id: tid.clone(),
-                instance_seq: Some(active_entry.instance_seq),
-                identity: Some(active_entry.handle.identity.clone()),
-                cancelled_at: now,
-            });
-            Some((tid, first_cancel))
-        } else {
-            None
-        }
-    };
-
-    if let Some(ref task_id) = task_to_cancel {
-        core.gateway.cancel_task_leases(task_id);
-    }
-
-    if let Some((tid, first_cancel)) = cancelled_info {
-        json!({
-            "ok": true,
-            "turn_id": tid,
-            "status": if first_cancel { "cancelled" } else { "already_cancelled" },
-            "was_running": first_cancel,
-            "idempotent": !first_cancel,
-        })
-    } else {
-        json!({
-            "ok": true,
-            "turn_id": Value::Null,
-            "status": "idle",
-            "was_running": false,
-            "idempotent": true,
-        })
-    }
+    // There may be several tasks in a session: neither "latest" nor a session is an identity.
+    json!({"ok": false, "status": "missing_target"})
 }
 
 pub(crate) fn build_cancelled_turn_response(
@@ -2686,6 +2626,93 @@ fn suspended_approval_turns() -> &'static Mutex<HashMap<String, SuspendedTurnChe
     SUSPENDED_APPROVAL_TURNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Read only the identity needed for adjudication; invalid requests must not consume a checkpoint.
+pub fn pending_binding(id: &str) -> Option<(String, PendingApproval)> {
+    suspended_approval_turns()
+        .lock()
+        .unwrap()
+        .get(id)
+        .map(|c| (c.session.session_id.clone(), c.pending_approval.clone()))
+}
+
+pub fn validate_quick_approval(
+    pa: &PendingApproval,
+    sid: &str,
+    payload: &Value,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        matches!(
+            payload
+                .get("decision")
+                .or_else(|| payload.get("mode"))
+                .and_then(Value::as_str),
+            Some("once" | "approve" | "deny" | "reject" | "cancel" | "scope" | "session")
+        ),
+        "需要明确的审批决定"
+    );
+    anyhow::ensure!(
+        !sid.is_empty() && payload["session_id"].as_str() == Some(sid),
+        "session_id 不匹配"
+    );
+    anyhow::ensure!(
+        payload["digest"].as_str() == Some(pa.digest.as_str()) && !pa.digest.is_empty(),
+        "approval_digest 不匹配"
+    );
+    anyhow::ensure!(
+        payload["nonce"].as_str() == Some(pa.nonce.as_str()) && !pa.nonce.is_empty(),
+        "审批 nonce 不匹配"
+    );
+    anyhow::ensure!(pa.expires_at >= Utc::now(), "审批已过期");
+    anyhow::ensure!(
+        pa.digest == PendingApproval::compute_digest(&pa.capability_id, &pa.arguments),
+        "审批原始参数已变化"
+    );
+    let kind = payload["scope_kind"].as_str();
+    let value = payload["scope_value"].as_str();
+    if kind.is_some() || value.is_some() {
+        anyhow::ensure!(
+            kind.is_some()
+                && value.is_some()
+                && extract_approval_grant_target(kind, value, Some(pa))
+                    == extract_approval_grant_target(None, None, Some(pa)),
+            "审批作用域不匹配"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod qc_approval_gate_tests {
+    use super::*;
+    #[test]
+    fn requires_original_session_scope_credentials_and_live_expiry() {
+        let args = json!({});
+        let mut pa = PendingApproval {
+            approval_id: "a".into(),
+            task_id: "t".into(),
+            capability_id: "mock.read".into(),
+            arguments: args.clone(),
+            summary: String::new(),
+            diff_preview: String::new(),
+            effects: vec![],
+            reversible: false,
+            nonce: "nonce".into(),
+            digest: PendingApproval::compute_digest("mock.read", &args),
+            created_at: Utc::now(),
+            expires_at: Utc::now() + chrono::Duration::minutes(1),
+        };
+        let valid = json!({"decision":"once","session_id":"s","nonce":pa.nonce,"digest":pa.digest});
+        assert!(validate_quick_approval(&pa, "s", &valid).is_ok());
+        for key in ["decision", "session_id", "nonce", "digest", "scope_value"] {
+            let mut bad = valid.clone();
+            bad[key] = json!("different");
+            assert!(validate_quick_approval(&pa, "s", &bad).is_err());
+        }
+        pa.expires_at = Utc::now() - chrono::Duration::seconds(1);
+        assert!(validate_quick_approval(&pa, "s", &valid).is_err());
+    }
+}
+
 fn insert_in_memory_suspended_checkpoint(cp: SuspendedTurnCheckpoint) {
     let mut map = suspended_approval_turns().lock().unwrap();
     let now = Instant::now();
@@ -3024,7 +3051,7 @@ pub async fn resume_persisted_checkpoint_across_restart(
         .get("decision")
         .or_else(|| payload.get("mode"))
         .and_then(|v| v.as_str())
-        .unwrap_or("once")
+        .ok_or_else(|| anyhow::anyhow!("需要明确的审批决定"))?
         .trim()
         .to_ascii_lowercase();
     let decision = match raw_decision.as_str() {
@@ -3075,6 +3102,15 @@ pub async fn resume_persisted_checkpoint_across_restart(
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     );
 
+    {
+        let row = core
+            .state_db
+            .get_suspended_checkpoint_row(&approval_id)?
+            .ok_or_else(|| anyhow::anyhow!("持久化审批检查点不存在或已被消费"))?;
+        let dto: PersistedCheckpointDto = serde_json::from_str(&row.checkpoint_json)?;
+        let cp = dto.into_checkpoint();
+        validate_quick_approval(&cp.pending_approval, &row.session_id, payload)?;
+    }
     if decision == "deny" {
         let row = core
             .state_db
@@ -4626,7 +4662,7 @@ mod tests {
             &json!({
                 "approval_id": approval_id,
                 "session_id": "ses_h03_restart_owner",
-                "digest": valid_digest,
+                "digest": valid_digest, "nonce": valid_nonce,
                 "decision": "session",
                 "scope_kind": "directory",
                 "scope_value": "/etc"
@@ -4671,7 +4707,7 @@ mod tests {
                 &json!({
                     "approval_id": "apr_poisoned_ssh",
                     "session_id": "ses_h03_restart_owner",
-                    "digest": forbidden_digest,
+                    "digest": forbidden_digest, "nonce": valid_nonce,
                     "decision": "once"
                 }),
                 &offline_opts,

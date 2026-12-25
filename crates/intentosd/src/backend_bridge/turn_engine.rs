@@ -1293,7 +1293,7 @@ pub async fn resume_approved_turn_with_options(
         .get("decision")
         .or_else(|| payload.get("mode"))
         .and_then(|v| v.as_str())
-        .unwrap_or("once")
+        .ok_or_else(|| anyhow::anyhow!("需要明确的审批决定"))?
         .trim()
         .to_ascii_lowercase();
     let decision = match raw_decision.as_str() {
@@ -1319,22 +1319,29 @@ pub async fn resume_approved_turn_with_options(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let req_scope_kind = payload
-        .get("scope_kind")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let req_scope_value = payload
-        .get("scope_value")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let ttl_minutes = payload
         .get("ttl_minutes")
         .and_then(|v| v.as_i64())
         .unwrap_or(60)
         .clamp(1, 24 * 60);
 
+    use crate::backend_bridge::turn_checkpoint::{pending_binding, validate_quick_approval};
+    if let Some((sid, pa)) = pending_binding(&approval_id) {
+        validate_quick_approval(&pa, &sid, payload)?;
+    } else if let Some(pa) = core.policy.peek_pending_approval(&approval_id) {
+        let sid = core
+            .state_db
+            .get_task(&pa.task_id)?
+            .and_then(|t| t.session_id)
+            .unwrap_or_default();
+        validate_quick_approval(&pa, &sid, payload)?;
+    } else if core
+        .state_db
+        .get_suspended_checkpoint_row(&approval_id)?
+        .is_none()
+    {
+        anyhow::bail!("审批不存在或已被消费；拒绝重放");
+    }
     let mut checkpoint = take_suspended_checkpoint(&approval_id);
     let policy_pa = core.policy.peek_pending_approval(&approval_id);
     if checkpoint.is_none()
@@ -1379,23 +1386,17 @@ pub async fn resume_approved_turn_with_options(
         cp.effect_ledger.budget_tracker.start_active_execution();
     }
 
-    let eff_nonce = req_nonce
-        .or_else(|| pa_ref.as_ref().map(|p| p.nonce.clone()))
-        .unwrap_or_default();
-    let eff_digest = req_digest
-        .or_else(|| pa_ref.as_ref().map(|p| p.digest.clone()))
-        .unwrap_or_default();
-
-    if matches!(decision, "session" | "scope")
-        && let Some((sk, sv)) =
-            extract_approval_grant_target(req_scope_kind, req_scope_value, pa_ref.as_ref())
-    {
-        let _ = core.policy.add_session_grant(&sk, &sv, ttl_minutes);
-    }
-
+    let eff_nonce = req_nonce.ok_or_else(|| anyhow::anyhow!("缺少审批 nonce"))?;
+    let eff_digest = req_digest.ok_or_else(|| anyhow::anyhow!("缺少审批摘要"))?;
     let mut approved_task = core
         .approve_task(&approval_id, &eff_nonce, &eff_digest)
         .await?;
+
+    if matches!(decision, "session" | "scope")
+        && let Some((sk, sv)) = extract_approval_grant_target(None, None, pa_ref.as_ref())
+    {
+        let _ = core.policy.add_session_grant(&sk, &sv, ttl_minutes);
+    }
 
     if let Some(sid) = checkpoint
         .as_ref()

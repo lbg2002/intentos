@@ -2387,6 +2387,7 @@ class QuickChatDialogApp {
           typeof bridgeRes.result.assistant_message === 'string')
       ) {
         const r = bridgeRes.result;
+          turnObj.approvalSessionId = r.session_id || this.currentSessionId;
         this.activeTurnId = r.turn_id || clientTurnId;
         if (!this.incognitoMode && r.session_id) {
           this.currentSessionId = r.session_id;
@@ -2460,7 +2461,7 @@ class QuickChatDialogApp {
 
     try {
       // 1. Primary Wave 5 Seamless In-Session Continuation: `backend_bridge::resume_approved_turn`
-      if (pa.approval_id) {
+      if (pa.approval_id && pa.nonce && pa.digest) {
         const resumeRes = await moduleRpc(
           'backend_bridge',
           'resume_approved_turn',
@@ -2470,22 +2471,16 @@ class QuickChatDialogApp {
             nonce: pa.nonce || '',
             digest: pa.digest || '',
             decision: mode,
-            scope_kind: meta.scopeKind,
-            scope_value: meta.scopeValue,
+            session_id: turn.approvalSessionId || turn.sessionId || this.currentSessionId,
             ttl_minutes: 60,
           }
         );
-
-        const isUnknownAction =
-          resumeRes &&
-          !resumeRes.ok &&
-          String(resumeRes.error || '').toLowerCase().includes('unknown action');
 
         if (
           resumeRes &&
           resumeRes.ok &&
           resumeRes.result &&
-          resumeRes.result.status !== 'stub'
+          resumeRes.result.approval_resolved === (mode === 'deny' ? 'denied' : 'approved')
         ) {
           const r = resumeRes.result;
           turn.taskStatus = r.recovery_required ? 'recovery_required' : r.task_status || r.status;
@@ -2571,203 +2566,10 @@ class QuickChatDialogApp {
           return;
         }
 
-        if (!isUnknownAction) {
-          turn.taskStatus = 'recovery_required';
-          dot.resolved_mode = mode;
-          dot.resolved_status = `⚠ 授权续跑异常: ${resumeRes?.error || '结果待核验'}`;
-          turn.approvalResolvedBanner = {
-            mode,
-            title: `⚠️ 授权执行未能完成`,
-            detail: String(resumeRes?.error || '请核验原任务'),
-            changesetId: null,
-          };
-          await this.populateAssistantBubble(asstBubble, mdBody, turn, turnIdx, false);
-          this.setBusyState(false, false);
-          return;
-        }
       }
-
-      // 2. Fallback Path (when `!pa.approval_id` e.g. custom adapter / PID close, or legacy daemon without `resume_approved_turn`)
-      if (mode === 'deny') {
-        if (pa.approval_id) {
-          const r = await rpc('deny', { approval_id: pa.approval_id });
-          if (r.ok && r.result) {
-            turn.task = r.result;
-            turn.replyMarkdown =
-              r.result.assistant_message || '已拒绝执行该敏感操作，未产生任何修改。';
-          } else {
-            turn.replyMarkdown = '已拒绝执行该敏感操作。';
-          }
-        } else {
-          turn.replyMarkdown = '已拒绝执行该受控操作。';
-        }
-        dot.resolved_mode = 'deny';
-        dot.resolved_status = '✕ 已拒绝执行';
-        turn.approvalResolvedBanner = {
-          mode: 'deny',
-          title: '🛡️ 已拒绝执行该敏感操作',
-          detail: '未执行受控操作',
-          changesetId: null,
-        };
-        await this.populateAssistantBubble(asstBubble, mdBody, turn, turnIdx, false);
-        this.setBusyState(false, false);
-        return;
-      }
-
-      if (mode === 'session') {
-        const capId = pa.capability_id || dot.capability_id || '*';
-        this.sessionScopedGrants.add(`${meta.scopeKind}:${meta.scopeValue}`);
-        await moduleRpc(
-          'execution_hub',
-          'grant_session_scope',
-          {
-            scope_kind: meta.scopeKind,
-            scope_value: meta.scopeValue,
-            ttl_minutes: 60,
-          },
-          async () => null
-        );
-        if (turn.task && turn.task.id) {
-          await moduleRpc(
-            'execution_hub',
-            'create_grant_envelope',
-            {
-              task_id: turn.task.id,
-              capabilities: [capId],
-              resource_scope: [meta.scopeValue || pa.scope || '*'],
-              max_effect: 'write.reversible',
-              max_operations: 50,
-            },
-            async () => null
-          );
-        }
-        await this.refreshSecurityPosture();
-      }
-
-      if (pa.approval_id) {
-        const r = await rpc('approve', {
-          approval_id: pa.approval_id,
-          nonce: pa.nonce,
-          digest: pa.digest,
-        });
-        if (r.ok && r.result) {
-          const updatedTask = r.result;
-          turn.task = updatedTask;
-          this.syncVisualEffects(updatedTask);
-
-          dot.resolved_mode = mode;
-          dot.resolved_status =
-            mode === 'session'
-              ? `✓ 已在本会话放行 [${meta.scopeKind}] ${meta.scopeValue} 并批准执行`
-              : '✓ 已批准本次并完成核验执行';
-
-          const preservedPriorDots = (turn.traceDots || []).filter(
-            (d) => d === dot || d.kind === 'thinking' || d.kind === 'memory'
-          );
-          const taskStepDots = buildTraceDotsFromTask(updatedTask).filter(
-            (d) => d.kind !== 'thinking'
-          );
-          turn.traceDots = [...preservedPriorDots, ...taskStepDots];
-          this.captureLatestChangeset(turn.traceDots, updatedTask);
-
-          const verifiedSummary =
-            updatedTask.assistant_message ||
-            updatedTask.result_summary ||
-            '已完成授权执行并通过状态校验。';
-          const latestCsId =
-            Array.isArray(updatedTask.changeset_ids) && updatedTask.changeset_ids.length > 0
-              ? updatedTask.changeset_ids[updatedTask.changeset_ids.length - 1]
-              : null;
-
-          turn.approvalResolvedBanner = {
-            mode,
-            title:
-              mode === 'session'
-                ? '🛡️ 已放行本会话范围 · 已继续会话'
-                : '🛡️ 敏感权限已批准 · 已继续会话',
-            detail: meta.targetPath || meta.scopeValue || '',
-            changesetId: latestCsId,
-            undone: false,
-          };
-
-          turn.replyMarkdown = latestCsId
-            ? `✅ **已批准执行并通过验证**：${verifiedSummary}\n\n> ↶ 已生成可逆备份变更集 \`${latestCsId}\`，可点击上方 **[↶ 撤销]** 或按 \`Ctrl+Z\` 一键还原。`
-            : `✅ **已批准执行并通过验证**：${verifiedSummary}`;
-
-          if (latestCsId) {
-            this.showToast(`✓ 已执行可逆变更 (${latestCsId})`);
-          }
-        } else {
-          dot.resolved_status = `⚠ 授权执行失败: ${(r && r.error) || '未知错误'}`;
-        }
-      } else if (Array.isArray(pa.alive_pids) && pa.alive_pids.length > 0) {
-        const targetApp = pa.app_name || pa.app_id || pa.app_hint || meta.targetApp;
-        const closeRes = await moduleRpc('app_adapter', 'close_app_verified', {
-          app_query: targetApp,
-          force_kill_approved: true,
-        });
-        if (closeRes && closeRes.ok && closeRes.result) {
-          dot.resolved_mode = mode;
-          dot.resolved_status =
-            mode === 'session' ? '✓ 已放行并完成进程退出核验' : '✓ 已批准并完成进程退出核验';
-          turn.approvalResolvedBanner = {
-            mode,
-            title:
-              mode === 'session'
-                ? '🛡️ 已放行本会话范围 · 已继续会话'
-                : '🛡️ 敏感权限已批准 · 已继续会话',
-            detail: targetApp,
-            changesetId: null,
-          };
-          turn.traceDots.push({
-            kind: 'adapter',
-            title: `进程核验关闭: ${targetApp}`,
-            channel: 'process_lifecycle',
-            detail: closeRes.result.summary || '目标进程已全部退出',
-            verification: 'passed',
-          });
-          turn.replyMarkdown = `✅ **进程关闭已验证**：${closeRes.result.summary || '目标应用进程已退出'}`;
-        } else {
-          dot.resolved_status = `⚠ 强制关闭异常: ${(closeRes && closeRes.error) || '未知错误'}`;
-        }
-      } else if (pa.app_hint || pa.intent_action || meta.targetApp) {
-        const adRes = await moduleRpc('app_adapter', 'translate_and_execute', {
-          app_hint: pa.app_hint || meta.targetApp || '',
-          intent_action: pa.intent_action || pa.action || '',
-          params: pa.arguments || pa.params || {},
-          approved: true,
-        });
-        if (adRes.ok && adRes.result) {
-          dot.resolved_mode = mode;
-          dot.resolved_status =
-            mode === 'session' ? '✓ 已本会话放行并执行' : '✓ 已批准本次执行';
-          turn.approvalResolvedBanner = {
-            mode,
-            title:
-              mode === 'session'
-                ? '🛡️ 已放行本会话范围 · 已继续会话'
-                : '🛡️ 敏感权限已批准 · 已继续会话',
-            detail: adRes.result.app_id || pa.app_hint || meta.targetApp || '',
-            changesetId: adRes.result.changeset_id || null,
-          };
-          turn.traceDots.push({
-            kind: 'adapter',
-            title: `转译执行: ${adRes.result.app_id || pa.app_hint || meta.targetApp}`,
-            channel: adRes.result.channel_used || 'gui_atspi',
-            detail: adRes.result.summary || '已完成授权转译动作',
-            changeset_id: adRes.result.changeset_id || null,
-          });
-          this.captureLatestChangeset(turn.traceDots, turn.task);
-          turn.replyMarkdown = adRes.result.summary || '已完成授权软件转译操作。';
-        }
-      } else {
-        dot.resolved_mode = mode;
-        dot.resolved_status =
-          mode === 'session' ? '✓ 已在本会话放行该范围' : '✓ 已批准本次执行';
-      }
-
+      turn.taskStatus = 'recovery_required';
+      dot.resolved_status = '审批结果待核验；没有改道或重发';
       await this.populateAssistantBubble(asstBubble, mdBody, turn, turnIdx, false);
-      this.setBusyState(false, false);
     } finally {
       this.inputEl?.focus();
       if (this.isBusy) {

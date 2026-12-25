@@ -321,6 +321,7 @@ async fn wave5_test1_approval_resumes_llm_turn_with_tool_data_and_enters_session
         "resume_approved_turn",
         json!({
             "approval_id": approval_id,
+            "session_id": turn1["session_id"],
             "nonce": nonce,
             "digest": digest,
             "decision": "session",

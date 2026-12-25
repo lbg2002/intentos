@@ -3478,6 +3478,7 @@ mod tests {
             &core,
             &json!({
                 "approval_id": approval_id,
+                "session_id": paused_res["session_id"], "nonce": paused_res["pending_approval"]["nonce"], "digest": paused_res["pending_approval"]["digest"],
                 "decision": "once"
             }),
             &opts,

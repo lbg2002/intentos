@@ -1309,6 +1309,7 @@ mod tests {
             "resume_approved_turn",
             json!({
                 "approval_id": deny_pa["approval_id"],
+                "session_id": sid_deny, "nonce": deny_pa["nonce"], "digest": deny_pa["digest"],
                 "decision": "deny",
                 "home_dir": mock_home.to_string_lossy(),
             }),
@@ -1344,11 +1345,38 @@ mod tests {
         assert_eq!(pa1["capability_id"], "file.search");
 
         // Resume with `decision: "session"` (even omitting nonce/digest & scope_value to verify trusted auto-fallback!)
+        // Invalid attempts must leave the same approval usable, without creating a grant.
+        let bound = json!({"approval_id":pa1["approval_id"],"nonce":pa1["nonce"],
+            "digest":pa1["digest"],"session_id":sid_ok,"decision":"once"});
+        for (key, value) in [
+            ("session_id", "other"),
+            ("nonce", "different"),
+            ("digest", "different"),
+            ("scope_value", "different"),
+        ] {
+            let mut bad = bound.clone();
+            bad[key] = json!(value);
+            assert!(
+                handle_module_rpc(&core, "resume_approved_turn", bad)
+                    .await
+                    .is_err()
+            );
+        }
+        for key in ["nonce", "digest", "decision"] {
+            let mut bad = bound.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            assert!(
+                handle_module_rpc(&core, "resume_approved_turn", bad)
+                    .await
+                    .is_err()
+            );
+        }
         let resumed = handle_module_rpc(
             &core,
             "resume_approved_turn",
             json!({
                 "approval_id": pa1["approval_id"],
+                "session_id": sid_ok, "nonce": pa1["nonce"], "digest": pa1["digest"],
                 "decision": "session",
                 "ttl_minutes": 60,
                 "home_dir": mock_home.to_string_lossy(),
@@ -1360,6 +1388,11 @@ mod tests {
 
         assert_eq!(resumed["status"], "completed");
         assert_eq!(resumed["approval_resolved"], "approved");
+        assert!(
+            handle_module_rpc(&core, "resume_approved_turn", bound)
+                .await
+                .is_err()
+        );
         assert_eq!(resumed["session_id"], sid_ok);
         assert!(resumed["pending_approval"].is_null());
         let reply_md = resumed["reply_markdown"].as_str().unwrap_or("");
@@ -1980,6 +2013,7 @@ esac
             &core,
             &json!({
                 "approval_id": pa["approval_id"],
+                "session_id": paused["session_id"], "nonce": pa["nonce"], "digest": pa["digest"],
                 "decision": "once",
             }),
             &opts,
