@@ -149,6 +149,10 @@ impl MountGuard {
             ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
         )
         .ok()?;
+        let id = rustix::fs::statx(&anchor, "", rustix::fs::AtFlags::EMPTY_PATH, rustix::fs::StatxFlags::MNT_ID).ok()?;
+        if id.stx_mask & rustix::fs::StatxFlags::MNT_ID.bits() == 0 || id.stx_mnt_id != m.id {
+            return None;
+        }
         let rel = p.strip_prefix(&m.path).ok()?;
         let rel = if rel.as_os_str().is_empty() {
             Path::new(".")
@@ -179,6 +183,11 @@ impl MountGuard {
         limit: usize,
         identity: impl Fn(&fs::Metadata) -> bool,
     ) -> Option<String> {
+        String::from_utf8(self.read_regular_bytes_verified(path, limit, identity)?).ok()
+    }
+    pub(crate) fn read_regular_bytes_verified(
+        &self, path:&Path, limit:usize, identity:impl Fn(&fs::Metadata)->bool
+    ) -> Option<Vec<u8>> {
         use std::io::Read;
         let fd = self.open(path, OFlags::RDONLY | OFlags::NONBLOCK)?;
         let mut file = fs::File::from(fd);
@@ -199,7 +208,7 @@ impl MountGuard {
         {
             return None;
         }
-        String::from_utf8(bytes).ok()
+        Some(bytes)
     }
 
     /// A lexical mountinfo check only; never resolves or touches the target.

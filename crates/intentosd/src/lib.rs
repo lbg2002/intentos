@@ -25,6 +25,7 @@ pub mod router;
 pub mod runtime;
 pub mod security_guard;
 pub mod settings;
+pub(crate) mod selected_document;
 pub mod speech_hub;
 pub mod terminal_agent;
 pub mod web_shell;

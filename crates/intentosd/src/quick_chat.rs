@@ -479,6 +479,10 @@ struct Empty {}
 enum Request {
     #[serde(rename = "quick_chat_catalog")]
     Catalog(Empty),
+    #[serde(rename = "prepare_selected_document_local")]
+    PrepareDocument(crate::selected_document::Prepare),
+    #[serde(rename = "inspect_selected_document_local")]
+    InspectDocument(crate::selected_document::Inspect),
     #[serde(rename = "quick_chat_launch")]
     Launch(Launch),
     #[serde(rename = "quick_chat_launch_status")]
@@ -506,6 +510,8 @@ pub(crate) async fn private_request(core: &Arc<IntentOsCore>, raw: &str) -> Opti
             .map_err(anyhow::Error::from)
             .and_then(|v| v)
         }
+        Request::PrepareDocument(p) => Ok(crate::selected_document::prepare(core.clone(),p).await),
+        Request::InspectDocument(p) => Ok(crate::selected_document::inspect(core.clone(),p).await),
         Request::Status(p) => Ok(core.quick_chat.status(&p)),
         Request::Launch(p) => launch(core, p).await,
     };

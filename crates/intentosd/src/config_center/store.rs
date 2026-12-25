@@ -91,6 +91,27 @@ fn read_domains_value(core: &IntentOsCore) -> anyhow::Result<Option<Value>> {
     Ok(Some(value))
 }
 
+/// Per-preview sensitive roots must parse successfully. A malformed owner policy is not consent.
+pub(crate) fn preview_policy_allows(core: &IntentOsCore, path: &std::path::Path) -> bool {
+    let Ok(value) = read_domains_value(core) else { return false };
+    let Some(value) = value else { return true };
+    if !value.is_object() { return false }
+    for key in ["resources_config", "brain"] {
+        if let Some(group)=value.get(key) {
+            if !group.is_object() { return false }
+            if let Some(raw)=group.get("sensitive_directories"){
+                let Some(roots)=raw.as_array() else { return false };
+                for entry in roots {
+                    let Some(s)=entry.as_str() else { return false };
+                    let root=std::path::Path::new(s);
+                    if !root.is_absolute() || root.components().any(|c| matches!(c,std::path::Component::ParentDir)) || path.starts_with(root) { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
 pub fn read_memory_config(core: &IntentOsCore) -> anyhow::Result<MemoryDomainConfig> {
     let result = match read_domains_value(core)?.and_then(|v| v.get("memory_config").cloned()) {
         Some(data) => serde_json::from_value::<MemoryDomainConfig>(data)?,

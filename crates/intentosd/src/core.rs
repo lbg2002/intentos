@@ -49,6 +49,7 @@ pub struct PassthroughResponse {
 
 pub struct IntentOsCore {
     pub(crate) quick_chat: crate::quick_chat::Picker,
+    pub(crate) document_tickets: crate::selected_document::Tickets,
     pub(crate) outbound_history: crate::backend_bridge::outbound_history::OutboundHistory,
     pub paths: XdgPaths,
     pub app_config: AppConfig,
@@ -175,6 +176,7 @@ impl IntentOsCore {
 
         let core = Arc::new(Self {
             quick_chat: Default::default(),
+            document_tickets: Default::default(),
             outbound_history: Default::default(),
             paths,
             live_configs: Mutex::new((app_config.clone(), brain_config.clone())),
@@ -327,6 +329,7 @@ impl IntentOsCore {
                         .filter(|d| !d.is_empty())
                         .collect();
                     let mut guard = self.live_configs.lock().unwrap();
+                    self.document_tickets.clear();
                     guard.0.authorized_directories = cleaned.clone();
                     let cfg_toml = toml::to_string_pretty(&guard.0)?;
                     drop(guard);
