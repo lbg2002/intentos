@@ -133,6 +133,7 @@ pub fn backend_display_name(backend: &str) -> &'static str {
     match backend {
         "zcode" => "ZCode",
         "codex" => "Codex",
+        "dsh" => "DeepSeek Harness",
         "pi" => "Pi",
         "openai" => "OpenAI API",
         _ => "Auto",
@@ -312,6 +313,7 @@ pub struct DiscoveredBackend {
 pub struct CatalogBackends {
     pub zcode: DiscoveredBackend,
     pub codex: DiscoveredBackend,
+    pub dsh: DiscoveredBackend,
     pub pi: DiscoveredBackend,
     pub openai: DiscoveredBackend,
 }
@@ -321,6 +323,7 @@ impl CatalogBackends {
         match id {
             "zcode" => Some(&self.zcode),
             "codex" => Some(&self.codex),
+            "dsh" => Some(&self.dsh),
             "pi" => Some(&self.pi),
             "openai" => Some(&self.openai),
             _ => None,
@@ -1565,6 +1568,61 @@ pub fn discover_codex_backend(
     }
 }
 
+/// Metadata lookup only: do not read configuration, credentials or execute --dump-config.
+pub(super) fn discover_dsh_backend(dirs: &[PathBuf]) -> DiscoveredBackend {
+    let bin = find_binary_in_dirs("dsh", dirs);
+    let runner = bin.as_ref().and_then(|b| {
+        let canonical = b.canonicalize().ok()?;
+        if !canonical.ends_with("node_modules/@deepseek-ai/dsh/lib/bin.js") {
+            return None;
+        }
+        let bundled = b.parent()?.join("node");
+        is_executable_file(&bundled).then(|| bundled.to_string_lossy().into_owned())
+    });
+    let installed = bin.is_some();
+    let ready = installed
+        && super::providers_cli::quick_chat_sandbox_ready(
+            &intentos_sandbox::probe_sandbox_support(),
+        );
+    let models: Vec<String> = ["deepseek-flash", "deepseek-v4-pro"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    DiscoveredBackend {
+        id: "dsh".into(),
+        name: "DeepSeek Harness".into(),
+        label: if !installed {
+            "DSH 未安装"
+        } else if !ready {
+            "DSH 隔离环境不可用"
+        } else {
+            "DSH（实验·仅问答）"
+        }
+        .into(),
+        available: ready,
+        installed,
+        binary_path: bin.map(|p| p.to_string_lossy().into_owned()),
+        runner_program: runner,
+        default_provider: Some("deepseek-official".into()),
+        default_model: Some(models[0].clone()),
+        default_reasoning_effort: "default".into(),
+        models: models.clone(),
+        providers: vec![DiscoveredProvider {
+            id: "deepseek-official".into(),
+            name: "DeepSeek Official".into(),
+            kind: "dsh-cli".into(),
+            base_url: None,
+            default_model: Some(models[0].clone()),
+            models,
+            enabled: ready,
+            has_api_key: false,
+            direct_openai_compatible: false,
+            live_models_fetched: false,
+            source: "dsh-headless-static".into(),
+        }],
+    }
+}
+
 /// Discover Pi (`pi`) read-only from `pi` binary and `~/.pi/agent/models.json`.
 pub fn discover_pi_backend(
     core: &IntentOsCore,
@@ -2458,6 +2516,7 @@ fn assemble_backends_catalog(
         backend_order: vec![
             "zcode".to_string(),
             "codex".to_string(),
+            "dsh".to_string(),
             "pi".to_string(),
             "openai".to_string(),
         ],
@@ -2562,6 +2621,7 @@ pub async fn discover_backends_catalog(
     let openai = discover_openai_backend(core, opts).await;
 
     let mut backends = CatalogBackends {
+        dsh: discover_dsh_backend(&search_dirs),
         zcode,
         codex,
         pi,
@@ -2863,6 +2923,7 @@ pub async fn discover_backends_catalog_fast(
                     let pi = discover_pi_backend(core, opts, &search_dirs);
                     let (openai, main_prov, main_mod) = discover_openai_backend_local(core, opts);
                     let base_backends = CatalogBackends {
+                        dsh: discover_dsh_backend(&search_dirs),
                         zcode,
                         codex,
                         pi,

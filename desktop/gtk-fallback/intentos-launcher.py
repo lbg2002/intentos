@@ -38,6 +38,7 @@ BACKEND_ORDER: list[tuple[str, str]] = [
     ("auto", "自动"),
     ("zcode", "ZCode"),
     ("codex", "Codex"),
+    ("dsh", "DSH（只读）"),
     ("pi", "Pi"),
     ("openai", "OpenAI API"),
 ]
@@ -286,6 +287,7 @@ def normalize_backends_catalog(raw: dict[str, Any] | None) -> dict[str, Any]:
             "id": bid,
             "label": blabel,
             "available": available,
+            "availability_hint": str(binfo.get("label") or blabel),
             "models": models,  # Keep ALL live-queried /v1/models without truncation!
             "default_provider": str(binfo.get("default_provider") or (models[0][0] if models else "")),
             "default_model": str(binfo.get("default_model") or (models[0][1] if models else "")),
@@ -1490,6 +1492,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 base_lbl = dict(BACKEND_ORDER).get(bid, bid)
                 mark = " ·" if bdata.get("available") and bid not in ("auto", "openai") else ""
                 btn.set_label(f"{base_lbl}{mark}")
+                if bid == "dsh":
+                    btn.set_sensitive(bool(bdata.get("available")))
+                    btn.set_tooltip_text(bdata.get("availability_hint") or "DSH 未探测")
                 if bid == self.selected_backend:
                     btn.add_css_class("intentos-seg-btn-active")
                 else:
@@ -1501,7 +1506,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 else:
                     btn.remove_css_class("intentos-seg-btn-active")
 
-            self.openai_row.set_visible(self.selected_backend == "openai")
+            self.openai_row.set_visible(self.selected_backend in ("openai", "dsh"))
+            self.base_url_entry.set_visible(self.selected_backend == "openai")
             self._render_filtered_model_chips()
 
             b_disp = dict(BACKEND_ORDER).get(self.selected_backend, self.selected_backend)
@@ -1514,6 +1520,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.model_pill_btn.set_label(pill_txt)
 
         def _on_select_backend(self, _btn: Any, bid: str) -> None:
+            if self.turn_busy or (bid == "dsh" and not self.catalog.get("backends", {}).get(bid, {}).get("available", False)):
+                return
+            if bid != self.selected_backend:
+                self.api_key_entry.set_text("")
             self.selected_backend = bid
             binfo = self.catalog.get("backends", {}).get(bid, {})
             if binfo.get("default_provider"):
@@ -1554,22 +1564,37 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             if self.selected_backend == "openai":
                 if self.base_url_entry.get_text().strip():
                     payload["base_url"] = self.base_url_entry.get_text().strip()
-                if self.api_key_entry.get_text().strip():
-                    payload["api_key"] = self.api_key_entry.get_text().strip()
+            if self.selected_backend in ("openai", "dsh") and self.api_key_entry.get_text().strip():
+                payload["api_key"] = self.api_key_entry.get_text().strip()
 
-            def _worker() -> None:
-                ok = False
-                try:
-                    res = call_module_rpc("backend_bridge", "set_active_backend", payload, timeout=8.0)
-                    ok = bool(res.get("ok"))
-                except Exception:
-                    ok = False
-                GLib.idle_add(
-                    self.switcher_status_lbl.set_text,
-                    "✓ 已切换" if ok else "本地已记录",
-                )
-
-            threading.Thread(target=_worker, daemon=True).start()
+            # Coalesce quick clicks into the last request, with one writer; no stale save can win.
+            self._next_backend_save = payload
+            if getattr(self, "_saving_backend", False):
+                return
+            self._saving_backend = True
+            def start_next():
+                current = self._next_backend_save
+                self._next_backend_save = None
+                def worker():
+                    try:
+                        res = call_module_rpc("backend_bridge", "set_active_backend", current, timeout=8.0)
+                        ok = bool(res.get("ok") and (res.get("result") or {}).get("saved"))
+                    except (OSError, ValueError, TypeError):
+                        ok = False
+                    def finish():
+                        if self._next_backend_save is not None:
+                            start_next()
+                            return False
+                        self._saving_backend = False
+                        self.switcher_status_lbl.set_text("✓ 已保存" if ok else "未确认保存，正在核验")
+                        if ok and current.get("api_key") == self.api_key_entry.get_text():
+                            self.api_key_entry.set_text("")
+                        if not ok:
+                            self._refresh_backends_async()
+                        return False
+                    GLib.idle_add(finish)
+                threading.Thread(target=worker, daemon=True).start()
+            start_next()
 
         def _refresh_models_live(self) -> None:
             self.switcher_status_lbl.set_text("正在请求 /v1/models…")
@@ -2363,6 +2388,37 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             else:
                 self.clip_strip.set_visible(False)
             self.input_view.grab_focus()
+
+        def _qc_insert_template(self):
+            """Template selection is a draft edit, never dispatch."""
+            chooser = Gtk.Dialog(title="快捷提示", transient_for=self.win, modal=True)
+            chooser.add_button("取消", Gtk.ResponseType.CANCEL)
+            old = self.session_id
+            for n, (label, prompt) in enumerate(STARTER_PROMPTS, 1):
+                button = Gtk.Button(label=label)
+                chooser.get_content_area().append(button)
+                button.connect("clicked", lambda _b, n=n: chooser.response(n))
+            def picked(d, response):
+                d.close()
+                if old == self.session_id and 1 <= response <= len(STARTER_PROMPTS):
+                    base = self._get_input_text()
+                    self._set_input_text(base + ("\n" if base else "") + STARTER_PROMPTS[response-1][1])
+            chooser.connect("response", picked)
+            chooser.present()
+
+        def _qc_choose_hint_file(self):
+            """Reference only: never read the file or submit on completion."""
+            chooser = Gtk.FileChooserNative.new("插入文件路径（不读取内容）", self.win,
+                                                Gtk.FileChooserAction.OPEN, "插入路径", "取消")
+            old = (self.session_id,self.incognito)
+            def picked(d, response):
+                f = d.get_file() if response == Gtk.ResponseType.ACCEPT else None
+                d.destroy()
+                if f and old == (self.session_id,self.incognito) and f.get_path():
+                    draft = self._get_input_text()
+                    self._set_input_text(draft+ ("\n" if draft else "") + "参考文件路径：" + f.get_path())
+            chooser.connect("response", picked)
+            chooser.show()
 
         def _capture_clipboard_context(self) -> None:
             display = Gdk.Display.get_default()
@@ -3448,6 +3504,14 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     self._set_busy_state(False)
                     if not incog and turn_res.get("session_id"):
                         self.session_id = str(turn_res["session_id"])
+                    notifier = getattr(self, "quick_notifications", None)
+                    phase = turn_res.get("task_status")
+                    event = ("approval" if isinstance(turn_res.get("pending_approval"), dict)
+                             else "failed" if phase in {"failed", "error"}
+                             else "completed" if phase in {"succeeded", "completed"} and turn_res.get("ok")
+                             else None)
+                    if notifier and event and not incog:
+                        notifier.event(client_turn_id, event, hidden=bool(getattr(self,"win",None) and not self.win.get_visible()), private=incog)
                     self._append_assistant_turn(turn_res, text)
                     self._refresh_memory_hints_async()
                     return False

@@ -168,7 +168,12 @@ pub fn resolve_active_selection(
 ) -> ActiveBackendSelection {
     if let Some(saved) = load_persisted_backend(core) {
         let effort = normalize_reasoning_effort(Some(&saved.reasoning_effort));
-        if saved.pinned && matches!(saved.backend.as_str(), "zcode" | "codex" | "pi" | "openai") {
+        if saved.pinned
+            && matches!(
+                saved.backend.as_str(),
+                "zcode" | "codex" | "dsh" | "pi" | "openai"
+            )
+        {
             let disc_backend = backends.get(&saved.backend);
             let matched_prov = disc_backend.and_then(|b| {
                 b.providers
@@ -255,14 +260,39 @@ pub async fn set_active_backend_with_options(
 
     if !matches!(
         raw_backend.as_str(),
-        "auto" | "zcode" | "codex" | "pi" | "openai"
+        "auto" | "zcode" | "codex" | "dsh" | "pi" | "openai"
     ) {
         anyhow::bail!(
-            "不支持的后端类型 '{}'（仅支持 auto / zcode / codex / pi / openai）",
+            "不支持的后端类型 '{}'（仅支持 auto / zcode / codex / dsh / pi / openai）",
             raw_backend
         );
     }
 
+    if raw_backend == "dsh" {
+        anyhow::ensure!(
+            payload
+                .get("model")
+                .and_then(Value::as_str)
+                .is_none_or(|s| matches!(s, "" | "deepseek-flash" | "deepseek-v4-pro"))
+                && payload
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| matches!(s, "" | "deepseek-official")),
+            "DSH 未验证该模型/供应商，保留原选择"
+        );
+        let c = discover_backends_catalog_fast(core, opts).await;
+        anyhow::ensure!(
+            c.backends.dsh.available,
+            "DSH 未安装或没有合格的独立沙箱，未更换后端"
+        );
+        anyhow::ensure!(
+            payload
+                .get("base_url")
+                .and_then(Value::as_str)
+                .is_none_or(|v| v.trim().is_empty()),
+            "DSH 不接受 HTTP 地址覆盖"
+        );
+    }
     let effort = normalize_reasoning_effort(
         payload
             .get("reasoning_effort")
@@ -302,6 +332,8 @@ pub async fn set_active_backend_with_options(
     let effective_prov_for_key = req_provider.clone().unwrap_or_else(|| {
         if target_backend_for_key == "openai" {
             "default-openai".to_string()
+        } else if target_backend_for_key == "dsh" {
+            "deepseek-official".into()
         } else {
             format!("{}-default", target_backend_for_key)
         }
@@ -607,7 +639,7 @@ pub async fn send_quick_chat_turn_with_options(
         .get("backend")
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| matches!(*s, "zcode" | "codex" | "pi" | "openai"))
+        .filter(|s| matches!(*s, "zcode" | "codex" | "dsh" | "pi" | "openai"))
     {
         active.backend = b_override.to_string();
         if let Some(disc) = catalog.backends.get(b_override) {
@@ -831,6 +863,20 @@ pub async fn send_quick_chat_turn_with_options(
     let mut outcome = match execution_outcome {
         Ok(o) => o,
         Err(err) => {
+            if err
+                .downcast_ref::<super::providers_cli::QuickCliUnavailable>()
+                .is_some()
+                && !effect_ledger.has_uncertain_or_committed_side_effects()
+            {
+                let result = json!({"turn_id":turn_id,"session_id":session.session_id,"task_status":"failed","status":"failed","backend_used":active.backend,"model_used":active.model,"reply_markdown":err.to_string()});
+                turn_guard.mark_completed();
+                complete_turn_atomic(
+                    &turn_handle,
+                    result.clone(),
+                    has_explicit_turn_id && privacy.allows_replay_cache(),
+                );
+                return Ok(result);
+            }
             if effect_ledger.has_uncertain_or_committed_side_effects() {
                 let scrubbed_err =
                     SensitiveDataGuard::redact_text(&scrub_text_secrets(&err.to_string())).0;
@@ -1000,7 +1046,8 @@ async fn execute_selected_backend_or_fallback(
     }
 
     // 1. Direct Managed HTTP Tool-Calling Loop (OpenAI or Anthropic Messages API)
-    if !force_cli
+    if active.backend != "dsh"
+        && !force_cli
         && let Some(transport) = resolve_upstream_transport(
             core,
             opts,
@@ -1116,7 +1163,7 @@ async fn execute_selected_backend_or_fallback(
     }
 
     // 2. Controlled CLI Subprocess Bridge (`zcode`, `codex`, `pi`)
-    if matches!(active.backend.as_str(), "zcode" | "codex" | "pi")
+    if matches!(active.backend.as_str(), "zcode" | "codex" | "dsh" | "pi")
         && let Some(disc) = catalog.backends.get(&active.backend)
         && disc.binary_path.is_some()
     {
@@ -1165,32 +1212,25 @@ async fn execute_selected_backend_or_fallback(
                         &scrubbed_err,
                     ));
                 }
-                if effect_ledger.budget_tracker.budget_exhausted
-                    || effect_ledger.budget_tracker.try_record_retry().is_err()
-                {
-                    return Ok(build_budget_exhausted_turn_outcome(
-                        core,
-                        active,
-                        BackendExecutionMode::CliBrokerBridged,
-                        task_id,
-                        session,
-                        user_text,
-                        strict_incognito,
-                        exec_ctx.taints.clone(),
-                        exec_ctx.data_class,
-                        String::new(),
-                        effect_ledger,
-                    ));
-                }
-                tracing::warn!(
-                    "CLI backend '{}' failed before side-effects ({}), falling back to submit_intent",
+                return Err(super::providers_cli::QuickCliUnavailable(format!(
+                    "{} 无法完成该回合；没有改道或执行本机动作。{}",
                     active.backend,
-                    err
-                );
+                    SensitiveDataGuard::redact_text(&scrub_text_secrets(&err.to_string())).0
+                ))
+                .into());
             }
         }
     }
 
+    if active.backend == "dsh"
+        || (active.pinned && matches!(active.backend.as_str(), "zcode" | "codex" | "pi"))
+    {
+        return Err(super::providers_cli::QuickCliUnavailable(format!(
+            "{} 的可用通道不存在；未更换后端。",
+            active.backend
+        ))
+        .into());
+    }
     // 3. Deterministic / offline IntentOS fallback (`submit_intent`) — ONLY when zero side-effects committed!
     run_submit_intent_fallback(
         core,
