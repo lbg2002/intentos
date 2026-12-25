@@ -113,37 +113,17 @@ def detect_system_light_theme() -> bool:
         return True
     if os.environ.get("INTENTOS_DARK_THEME") == "1":
         return False
-    if shutil.which("gsettings"):
-        try:
-            res = subprocess.run(
-                ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
-                capture_output=True,
-                text=True,
-                timeout=1.2,
-                check=False,
-            )
-            scheme = (res.stdout or "").strip().lower()
-            if "prefer-dark" in scheme:
-                return False
-            if "prefer-light" in scheme:
-                return True
-        except Exception:
-            pass
-        try:
-            res_gtk = subprocess.run(
-                ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
-                capture_output=True,
-                text=True,
-                timeout=1.2,
-                check=False,
-            )
-            gtk_theme = (res_gtk.stdout or "").strip().lower()
-            if "dark" in gtk_theme:
-                return False
-            if gtk_theme:
-                return True
-        except Exception:
-            pass
+    try:
+        from gi.repository import Gio
+        schema = Gio.SettingsSchemaSource.get_default().lookup("org.gnome.desktop.interface", True)
+        if schema:
+            cfg = Gio.Settings.new_full(schema, None, None)
+            scheme = cfg.get_string("color-scheme") if schema.has_key("color-scheme") else ""
+            if scheme in ("prefer-light", "prefer-dark"):
+                return scheme == "prefer-light"
+            return "dark" not in cfg.get_string("gtk-theme").lower()
+    except Exception:
+        pass
     return False
 
 
@@ -815,7 +795,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         gi.require_version("Gtk", "4.0")
         gi.require_version("Gdk", "4.0")
         gi.require_version("Pango", "1.0")
-        from gi.repository import Gdk, GLib, Gtk, Pango  # type: ignore
+        from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # type: ignore
     except Exception as exc:
         sys_py = "/usr/bin/python3"
         if (
@@ -835,9 +815,17 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         print(json.dumps({"ok": True, "skipped": "Gtk.init_check() returned False"}, ensure_ascii=False))
         return 0
 
+    import quick_chat_activation as activation
+
     class FloatingQuickChatApp(Gtk.Application):
         def __init__(self) -> None:
-            super().__init__(application_id="org.intentos.Launcher")
+            super().__init__(application_id="org.intentos.Launcher", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+            self.layout = "classic"
+            self.activation_epoch = 0
+            self.screen_locked = False
+            self.last_toggle = 0.0
+            self.composing = False
+            self.startup_request = None
             self.session_id: str = f"ses_{int(time.time())}"
             self.incognito: bool = False
             self.pinned: bool = False
@@ -1120,6 +1108,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.input_view.add_css_class("intentos-chat-textview")
             self.input_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             self.input_view.set_accepts_tab(False)
+            self.input_view.connect("preedit-changed", lambda _view, text: setattr(self, "composing", bool(text)))
 
             in_scroll = Gtk.ScrolledWindow()
             in_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -1165,29 +1154,63 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             win.add_controller(win_key)
 
             if start_workers:
-                self._refresh_backends_async(force_remote=True)
-                self._refresh_security_posture_async()
-                self._refresh_memory_hints_async()
-                self._refresh_speech_overview_async()
+                self._refresh_backends_async(force_remote=False)
+                # Memory, live model and speech discovery start only on explicit use.
+
+        def do_command_line(self, cmd):
+            try:
+                req = activation.parse(cmd.get_arguments()[1:], public=True)
+                draft = activation.consume(req.draft) if req.draft else ""
+            except (SystemExit, ValueError, OSError):
+                return 2
+            if self.screen_locked:
+                return 3
+            self.startup_request = (req, draft)
+            self.activate()
+            return 0
+
+        def _on_lock(self, _bus, _sender, _path, _iface, _sig, params):
+            self.screen_locked = bool(params.unpack()[0])
+            if self.screen_locked and getattr(self, "win", None):
+                self._hide_window()
+
+        def _hide_window(self):
+            self.activation_epoch += 1
+            self.win.set_visible(False)
+            return True
 
         def do_activate(self) -> None:
-            if hasattr(self, "win") and self.win is not None:
-                self.win.present()
-                self.input_view.grab_focus()
-                if clipboard_ask:
-                    self._capture_clipboard_context()
+            req, draft = self.startup_request or (activation.parse([], public=True), "")
+            self.startup_request = None
+            if self.screen_locked:
                 return
-
-            self._load_css()
-            win = Gtk.ApplicationWindow(application=self)
-            self.build_ui_onto_window(win, start_workers=True)
-            win.present()
-            self.input_view.grab_focus()
-
-            if clipboard_ask:
+            if not getattr(self, "win", None):
+                self._load_css()
+                win = Gtk.ApplicationWindow(application=self)
+                self.build_ui_onto_window(win, start_workers=True)
+                win.connect("close-request", lambda *_: self._hide_window())
+                self.get_dbus_connection().signal_subscribe(
+                    "org.gnome.ScreenSaver", "org.gnome.ScreenSaver", "ActiveChanged",
+                    "/org/gnome/ScreenSaver", None, Gio.DBusSignalFlags.NONE, self._on_lock)
+            elif req.toggle:
+                now = time.monotonic()
+                if now - self.last_toggle < 0.18:
+                    return
+                self.last_toggle = now
+                if self.win.get_visible():
+                    self._hide_window()
+                    return
+            if req.toggle:
+                self.last_toggle = time.monotonic()
+            self.activation_epoch += 1
+            # GTK delegates positioning/focus to the compositor. No delayed refocus or resize loop.
+            if not self.win.get_visible() or not self.win.is_active():
+                self.win.set_focus(self.input_view)
+                self.win.present()
+            if req.clipboard_ask:
                 self._capture_clipboard_context()
-            if initial_prompt.strip():
-                self._set_input_text(initial_prompt.strip())
+            if draft and not self._get_input_text().strip() and not self.composing:
+                self._set_input_text(draft)
 
         # ------------------------------------------------------------------
         # Top Switcher (`▾`) — Live `/v1/models` Searchable Selector
@@ -2244,6 +2267,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             primary.read_text_async(None, _on_primary_read)
 
         def start_new_session(self) -> None:
+            if self.turn_busy:
+                return
             self.active_turn_token += 1
             self._set_busy_state(False)
             self.session_id = f"ses_{int(time.time() * 1000)}"
@@ -3075,10 +3100,13 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
             shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
 
+            if self.composing:
+                return False
             if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
                 if shift:
                     return False
-                self.on_send_or_stop_clicked(None)
+                if not self.turn_busy:
+                    self.on_send_or_stop_clicked(None)
                 return True
 
             if keyval == Gdk.KEY_Tab and self.mention_bar.get_visible():
@@ -3107,8 +3135,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 return True
 
             if ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
-                self._undo_changeset(self.last_changeset_id)
-                return True
+                return False  # Editing undo belongs to the text buffer.
 
             if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
                 self.start_new_session()
@@ -3118,6 +3145,15 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def on_window_key_pressed(self, _ctrl: Any, keyval: int, _keycode: int, state: Any) -> bool:
             ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+            if self.composing:
+                return False
+            if ctrl and keyval == Gdk.KEY_period:
+                if self.turn_busy:
+                    self._abort_active_turn()
+                return True
+            if ctrl and keyval == Gdk.KEY_comma:
+                launch_settings_window("interaction")
+                return True
             if keyval == Gdk.KEY_Escape:
                 if self.voice_recording:
                     self._cancel_voice_recording()
@@ -3134,18 +3170,17 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 if self.mem_btn.get_active():
                     self.mem_btn.set_active(False)
                     return True
-                if self.turn_busy:
+                if self.layout == "classic" and self.turn_busy:
                     self._abort_active_turn()
                     return True
-                self.win.close()
+                self._hide_window()
                 return True
 
             if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
                 self.start_new_session()
                 return True
             if ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
-                self._undo_changeset(self.last_changeset_id)
-                return True
+                return False  # Editing undo belongs to the text buffer.
             return False
 
         def _set_status_dot(self, mode: str) -> None:
@@ -3808,7 +3843,20 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         return 0
 
     app = FloatingQuickChatApp()
-    return app.run(sys.argv[:1])
+    req = activation.parse(sys.argv[1:])
+    args = [sys.argv[0], "--toggle" if req.toggle else "--show"]
+    if req.clipboard_ask or clipboard_ask:
+        args.append("--clipboard-ask")
+    if req.layout:
+        args.append("--layout=" + req.layout)
+    draft = initial_prompt or " ".join(req.text)
+    if draft.strip():
+        try:
+            args.append("--draft=" + activation.stage(draft))
+        except (OSError, ValueError) as exc:
+            print(f"草稿无法安全传递: {exc}", file=sys.stderr)
+            return 2
+    return app.run(args)
 
 
 def run_smoke_rpc() -> int:
@@ -3864,6 +3912,4 @@ if __name__ == "__main__":
     if "--smoke-ui" in sys.argv:
         sys.exit(run_gtk_app(smoke_ui=True))
 
-    is_clip_ask = "--clipboard-ask" in sys.argv
-    extra_args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    sys.exit(run_gtk_app(clipboard_ask=is_clip_ask, initial_prompt=" ".join(extra_args)))
+    sys.exit(run_gtk_app())
