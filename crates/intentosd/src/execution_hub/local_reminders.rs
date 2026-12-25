@@ -506,6 +506,62 @@ async fn send(channel: &str) -> &'static str {
     }
 }
 
+// Retry only resource contention and other recognized transient failures.
+// Invalid state, permissions and unsupported clocks must not cause idle polling.
+fn transient_error(error: &anyhow::Error) -> bool {
+    if let Some(rusqlite::Error::SqliteFailure(e, _)) = error.downcast_ref::<rusqlite::Error>() {
+        use rusqlite::ErrorCode::*;
+        return matches!(
+            e.code,
+            DatabaseBusy | DatabaseLocked | OperationInterrupted | OutOfMemory | SchemaChanged
+        );
+    }
+    let errno = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(|e| e.raw_os_error())
+        .or_else(|| {
+            error
+                .downcast_ref::<rustix::io::Errno>()
+                .map(|e| e.raw_os_error())
+        });
+    matches!(
+        errno,
+        Some(libc::EAGAIN | libc::EINTR | libc::EBUSY | libc::ENOMEM | libc::EMFILE | libc::ENFILE)
+    )
+}
+
+async fn scheduler_step(
+    path: &Path,
+    notify: &Notify,
+    reconcile_needed: &mut bool,
+    pending_ack: &mut Option<(Occurrence, &'static str)>,
+) -> Result<()> {
+    if *reconcile_needed {
+        reconcile(path)?;
+        *reconcile_needed = false;
+    }
+    // A send may already have reached its recipient. Keep its result and
+    // retry the conditional local acknowledgement only, never the send.
+    if let Some((o, result)) = pending_ack {
+        finish(path, o, result, clock())?;
+        *pending_ack = None;
+    }
+    match next_due(path)? {
+        Some(when) if when <= clock() => {
+            if let Some(o) = claim(path, clock())? {
+                let result = send(&o.channel).await;
+                *pending_ack = Some((o, result));
+            }
+        }
+        Some(when) => tokio::select! {
+            result=wait_at(when)=>result?,
+            _=notify.notified()=>{},
+        },
+        None => notify.notified().await, // healthy idle: no timer
+    }
+    Ok(())
+}
+
 pub fn spawn(path: PathBuf) -> Result<()> {
     // A second daemon must not treat the first daemon's inflight delivery as
     // a crash. Hold a process-scoped lock solely for the scheduler lifetime.
@@ -528,7 +584,11 @@ pub fn spawn(path: PathBuf) -> Result<()> {
         "提醒进程锁不安全"
     );
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
-    reconcile(&path)?;
+    let mut reconcile_needed = match reconcile(&path) {
+        Ok(()) => false,
+        Err(e) if transient_error(&e) => true,
+        Err(e) => return Err(e),
+    };
     let notify = Arc::new(Notify::new());
     {
         let mut map = wakes().lock().map_err(|_| anyhow!("提醒调度器不可用"))?;
@@ -541,30 +601,27 @@ pub fn spawn(path: PathBuf) -> Result<()> {
     }
     tokio::spawn(async move {
         let _lock = lock;
+        let initial = Duration::from_millis(250);
+        let mut delay = initial;
+        let mut pending_ack = None;
         loop {
-            match next_due(&path) {
-                Ok(Some(when)) if when <= clock() => match claim(&path, clock()) {
-                    Ok(Some(o)) => {
-                        let result = send(&o.channel).await;
-                        if let Err(e) = finish(&path, &o, result, clock()) {
-                            tracing::warn!("reminder delivery could not be recorded: {e}");
-                            // Never repeat a claimed notification on an ambiguous write.
-                        }
+            match scheduler_step(&path, &notify, &mut reconcile_needed, &mut pending_ack).await {
+                Ok(()) => delay = initial,
+                Err(e) if transient_error(&e) => {
+                    tracing::warn!(
+                        "reminder scheduler temporarily busy; retrying in up to {:?}",
+                        delay
+                    );
+                    tokio::select! {
+                        _=tokio::time::sleep(delay)=>{},
+                        _=notify.notified()=>{},
                     }
-                    Ok(None) => {}
-                    Err(e) => {
-                        tracing::warn!("reminder claim unavailable: {e}");
-                        notify.notified().await;
-                    }
-                },
-                Ok(Some(when)) => tokio::select! {
-                    result=wait_at(when)=>if let Err(e)=result {tracing::warn!("reminder timer unavailable: {e}");notify.notified().await;},
-                    _=notify.notified()=>{},
-                },
-                Ok(None) => notify.notified().await, // zero polling while idle
-                Err(e) => {
-                    tracing::warn!("reminder state unavailable: {e}");
+                    delay = delay.saturating_mul(2).min(Duration::from_secs(30));
+                }
+                Err(_) => {
+                    tracing::warn!("reminder scheduler unavailable; waiting for a state change");
                     notify.notified().await;
+                    delay = initial;
                 }
             }
         }

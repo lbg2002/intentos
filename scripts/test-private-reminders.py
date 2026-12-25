@@ -36,6 +36,17 @@ def server(base):
         else:
             o=json.loads(vals[0]);note={"via":"island","payload":o["payload"],"op":o["op"]}
             response=GLib.Variant("(s)",(json.dumps({"ok":not (base/"reject-island").exists()}),))
+        # Synthetic post-send acknowledgement contention. Release without
+        # sending a command to the agent, so it must recover by itself.
+        ack_lock = base/"hold-local-ack"
+        if ack_lock.exists():
+            ack_lock.unlink()
+            con = sqlite3.connect("/tmp/base/data/state.db")
+            con.execute("BEGIN IMMEDIATE")
+            def release():
+                con.rollback();con.close()
+                return False
+            GLib.timeout_add(1800, release)
         with (base/"receipts").open("a") as f:f.write(json.dumps(note,ensure_ascii=False)+"\n")
         inv.return_value(response)
     bus.register_object("/org/freedesktop/Notifications",info.interfaces[0],receive,None,None)
@@ -128,7 +139,29 @@ def run():
         find_ready(lambda:find(rid)["status"]=="completed")
         assert find(rid)["last_result"]=="unavailable" and len(receipt())==3
         stop(daemon);daemon=start();time.sleep(.25);assert len(receipt())==3
-        print("PASS: actual daemon+CLI, pause/resume, idempotent create/list, private desktop/Island methods with generic text, repeat/cancel/ack/delete, crash recovery and no re-delivery.")
+        # Hold a SQLite writer across the deadline and past busy_timeout; a
+        # scheduler asleep awaiting the next user action would never deliver.
+        bid,ba=new("SYNTH_PRIVATE_BUSY",2);cmd(*ba)
+        with sqlite3.connect(db) as locked:
+            locked.execute("BEGIN IMMEDIATE")
+            time.sleep(3.5)
+            assert len(receipt())==3
+        # Read only the fixture bus log; no RPC/list/mutation to wake the daemon.
+        find_ready(lambda:len(receipt())==4)
+        assert find(bid)["last_result"]=="accepted"
+
+        # Lose the local write opportunity after the bus has accepted. Only
+        # the guarded SQLite acknowledgement may retry, not the notification.
+        (bus_state/"hold-local-ack").touch()
+        aid,aa=new("SYNTH_PRIVATE_POST_SEND_BUSY",2);cmd(*aa)
+        find_ready(lambda:len(receipt())==5)
+        def accepted_locally():
+            with sqlite3.connect("file:"+str(db)+"?mode=ro",uri=True) as con:
+                return con.execute("SELECT status,last_result FROM local_reminders_v1 WHERE id=?",(aid,)).fetchone()==("completed","accepted")
+        find_ready(accepted_locally)
+        assert len(receipt())==5
+        stop(daemon);daemon=start();time.sleep(.25);assert len(receipt())==5
+        print("PASS: actual daemon+CLI, pause/resume, idempotent create/list, private desktop/Island methods with generic text, repeat/cancel/ack/delete, crash recovery, autonomous retry after SQLite contention before/after delivery and no re-delivery.")
     finally:
         if daemon is not None and daemon.poll() is None:daemon.terminate();daemon.wait(timeout=5)
         fake.terminate();fake.wait(timeout=5)
