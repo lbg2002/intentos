@@ -14,6 +14,12 @@ def _unwrap(response):
     return value if isinstance(value, dict) else {}
 
 
+def reviewed_text(s):
+    # Show invisible control/direction characters explicitly in consent text.
+    return "".join(f"\\u{ord(c):04x}" if (ord(c)<32 or ord(c)==127 or
+        0x202a<=ord(c)<=0x202e or 0x2066<=ord(c)<=0x2069) else c for c in s)
+
+
 def add_local_document_panel(app, Gtk, GLib, page, ui):
     card = app._make_card("单文件本地阅读")
     card.append(text(Gtk, "按需选择 TXT、Markdown 或 DOCX，仅限已生效的授权目录中的本机常规文件，每次读取都需独立确认。不向模型发送、不建立索引、不保存授权。PDF 正文暂不支持。", True))
@@ -47,14 +53,17 @@ def add_local_document_panel(app, Gtk, GLib, page, ui):
     state = {"path": None, "token": None, "section": None, "headings": [],
              "phase": "idle", "generation": 0, "chooser": None}
 
-    def discard(token):
+    def discard(token, done=None):
         if not isinstance(token, str) or not token:
             return
         def erase():
             try:
-                ui("inspect_selected_document_local", {"token": token, "confirmed": False}, timeout=5)
+                r = _unwrap(ui("inspect_selected_document_local", {"token": token, "confirmed": False}, timeout=5))
+                ack = r.get("status") in {"cancelled", "expired_or_used"}
             except Exception:
-                pass  # Core ticket expires, is local, and has not been confirmed.
+                ack = False
+            if done is not None:
+                GLib.idle_add(done, ack)
         threading.Thread(target=erase, daemon=True).start()
 
     def update_buttons():
@@ -71,7 +80,13 @@ def add_local_document_panel(app, Gtk, GLib, page, ui):
         state["generation"] += 1
         token = state["token"]
         state.update(path=None, token=None, section=None, headings=[], phase="idle")
-        discard(token)
+        generation = state["generation"]
+        if token is not None:
+            def receipt(ack):
+                if generation == state["generation"]:
+                    status.set_text(message + (" 核心已确认票据失效。" if ack else " 未收到撤销回执；未发送读取确认，票据将自动失效。"))
+                return False
+            discard(token, receipt)
         buf.set_text(""); sw.set_visible(False)
         section_model.splice(0, section_model.get_n_items(), [])
         selected.set_text("尚未选择文件")
@@ -107,7 +122,7 @@ def add_local_document_panel(app, Gtk, GLib, page, ui):
         state.update(path=path, token=None, section=section, phase="preparing")
         # Clear all previous rendered bytes before authorizing another request.
         buf.set_text(""); sw.set_visible(False)
-        selected.set_text(path)
+        selected.set_text(reviewed_text(path))
         status.set_text("正在核对所选文件信息，尚未读取正文…")
         update_buttons()
         def ready(data):
@@ -120,8 +135,8 @@ def add_local_document_panel(app, Gtk, GLib, page, ui):
                 reset("未取得本次阅读许可：文件不可用、格式不支持或不满足本地安全条件。未确认读取。")
                 return
             state.update(token=token, phase="reviewing")
-            detail.set_text(f"文件：{name}\n大小：{size} 字节" +
-                            (f"\n章节：{section}" if section else "\n内容：有限正文与章节列表") +
+            detail.set_text(f"文件：{reviewed_text(name)}\n大小：{size} 字节" +
+                            (f"\n章节：{reviewed_text(section)}" if section else "\n内容：有限正文与章节列表") +
                             "\n是否允许此次本机读取？")
             status.set_text("请确认，或取消本次授权。")
             update_buttons()
@@ -178,7 +193,7 @@ def add_local_document_panel(app, Gtk, GLib, page, ui):
     choose.connect("clicked", selecting)
     approve.connect("clicked", confirm)
     reject.connect("clicked", lambda *_: reset("已取消本次授权；未确认读取。"))
-    clear.connect("clicked", lambda *_: reset("预览已清空，未使用的授权已取消。"))
+    clear.connect("clicked", lambda *_: reset("预览已清空，未发送新的读取确认。"))
     def detached(*_):
         chooser = state["chooser"]
         state["chooser"] = None

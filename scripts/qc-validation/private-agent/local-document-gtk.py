@@ -74,9 +74,8 @@ def proof(app, win, stack):
     select(md); assert w["confirm_area"].get_visible() and not view()
     old=st["token"]
     w["reject"].emit("clicked"); assert st["phase"]=="idle" and not view()
-    # Wait for the cancellation RPC to win before attempting stale replay;
-    # a second unconfirmed cancellation only discards the token, never reads.
-    time.sleep(.3)
+    # Wait for the actual core cancellation receipt before replaying the token.
+    spin(lambda:"核心已确认票据失效" in w["status"].get_text())
     assert denied(ui("inspect_selected_document_local", {"token":old,"confirmed":True}))
     deny(outside); deny(link); deny(pdf)
     select(md); token=st["token"]; grant()
