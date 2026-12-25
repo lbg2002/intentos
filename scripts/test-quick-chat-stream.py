@@ -28,6 +28,38 @@ class Streams(unittest.TestCase):
         self.assertEqual(len(c.text), c.LIMIT)
         self.assertIsNone(c.accept(snap((2,"late"))))
 
+    def test_exact_receipt_read_after_transport_failure(self):
+        original=m.call_module_rpc
+        calls=[]
+        mode=["receipt"]
+        def rpc(domain,action,payload,**kwargs):
+            calls.append((action,payload,kwargs["timeout"]))
+            if action=="send_quick_chat_turn":
+                if mode[0]=="error":return {"ok":False,"error":"explicit failure"}
+                raise TimeoutError("synthetic disconnected response")
+            saved={"turn_id":"T","session_id":"S" if mode[0]=="receipt" else "FOREIGN","reply_markdown":"saved reply"}
+            return {"ok":True,"result":{"turn_id":"T","task_status":"completed","result":saved}}
+        m.call_module_rpc=rpc
+        try:
+            r=m.execute_chat_turn_sync("synthetic","S",None,False,"default","T")
+            self.assertEqual(r["reply_markdown"],"saved reply")
+            self.assertEqual([x[0] for x in calls],["send_quick_chat_turn","poll_turn_events"])
+            self.assertEqual(calls[1][1]["session_id"],"S")
+            self.assertGreaterEqual(calls[0][2],100)
+            calls.clear();mode[0]="foreign"
+            r=m.execute_chat_turn_sync("synthetic","S",None,False,"default","T")
+            self.assertFalse(r["ok"]);self.assertNotIn("saved reply",r["reply_markdown"])
+            calls.clear();mode[0]="error"
+            r=m.execute_chat_turn_sync("synthetic","S",None,False,"default","T")
+            self.assertEqual(r["task_status"],"failed")
+            self.assertIn("explicit failure",r["reply_markdown"])
+            calls.clear()
+            r=m.execute_chat_turn_sync("private","S",None,True,"default","T")
+            self.assertEqual(len(calls),1)
+            self.assertFalse(r["ok"])
+            self.assertIsNone(calls[0][1]["session_id"])
+        finally:m.call_module_rpc=original
+
     def test_frame_coalesces(self):
         jobs, drawn = [], []
         f = m.LatestFrame(jobs.append, drawn.append)

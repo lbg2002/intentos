@@ -3945,7 +3945,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     notifier = getattr(self, "quick_notifications", None)
                     phase = turn_res.get("task_status")
                     event = ("approval" if isinstance(turn_res.get("pending_approval"), dict)
-                             else "failed" if (not turn_res.get("ok") or phase in {"failed", "error", "recovery_required"})
+                             else "failed" if phase not in {"cancelled","aborted"} and (not turn_res.get("ok") or phase in {"failed", "error", "recovery_required"})
                              else "completed" if phase in {"succeeded", "completed"} and turn_res.get("ok")
                              else None)
                     if notifier and event and not incog:
