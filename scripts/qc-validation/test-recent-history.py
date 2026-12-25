@@ -51,11 +51,14 @@ xbel=data/"recently-used.xbel";xbel.write_text(raw);xbel.chmod(0o600)
 xbhash=hashlib.sha256(xbel.read_bytes()).hexdigest()
 (cfg/"config.toml").write_text(f'authorized_directories=["{allowed}"]\n')
 def config(enabled,all_local=False,roots=None):
-    p=cfg/"domains.json"
-    doc=json.loads(p.read_text()) if p.exists() else {}
-    doc.setdefault("memory_config",{}).update(recent_file_history_enabled=enabled,recent_file_history_all_local=all_local,recent_file_history_roots=[str(allowed)] if roots is None else roots)
-    tmp=p.with_suffix(".qa.tmp");tmp.write_text(json.dumps(doc));tmp.chmod(0o600);tmp.replace(p)
-config(False)
+    patch={"recent_file_history_enabled":enabled,"recent_file_history_all_local":all_local,
+           "recent_file_history_roots":[str(allowed)] if roots is None else roots}
+    old=module("config_center","get_domain",{"domain_key":"memory_config"})["data"]
+    expected={k:old[k] for k in patch}
+    module("config_center","update_domain",{"domain_key":"memory_config","data":patch,"expected_memory_config":expected})
+    actual=module("config_center","get_domain",{"domain_key":"memory_config"})["data"]
+    assert all(actual[k]==v for k,v in patch.items()),actual
+    result.setdefault("history_permission_CAS",[]).append({"enabled":enabled,"all_local":all_local,"root_count":len(patch["recent_file_history_roots"]),"readback":True})
 cases=[];mode="recent"
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version="HTTP/1.0"
@@ -181,6 +184,11 @@ try:
     assert state["complete"],state
     assert any(x["result_flags"]["new"] and x["result_flags"]["ghost"] and x["result_flags"]["old"] and not x["result_flags"]["word"] for x in cases),cases
     assert not any(x["any_unauthorized_prompt"] or x["has_body"] for x in cases),cases
+    legacy_db=data/"intentos/memory_hub.db"
+    assert legacy_db.exists()
+    with sqlite3.connect(legacy_db) as c:
+        for key,amount in [("outside",999),("mtime_only",88)]:
+            c.execute("INSERT INTO long_term_files(path,title,open_count,xbel_count,intentos_count,last_used_at,last_used_epoch,category,frecency_score) VALUES(?,?,?,0,?,?,?,'pdf',9999)",(str(files[key]),files[key].name,amount,amount,stamp(timedelta()),int(now.timestamp())))
     # High-frequency tool must be scoped as well, and the old frequent ranking
     # is deliberately different from chronological history (old=100 reports).
     begin=len(cases);mode="frequent"
@@ -197,6 +205,14 @@ try:
     config(False);expect("revocation_live",history(),[],"disabled")
     config(True,all_local=True,roots=[])
     expect("explicit_system_list",history(category="pdf"),["cross","outside","new","ghost","old"])
+    # Source metadata permission does not add a file-system content scope.
+    # Verify actual scoped index after authorized reindex, not just settings copy.
+    assert rpc("reindex_resources").get("ok")
+    idx=home/".cache/intentos/index.db"
+    with sqlite3.connect("file:"+str(idx)+"?mode=ro",uri=True) as c:
+        indexed=[x[0] for x in c.execute("SELECT path FROM files")]
+    assert str(files["outside"]) not in indexed and str(files["cross"]) not in indexed
+    result["content_index_unchanged_scope"]={"outside_indexed":False,"cross_indexed":False,"authorized_new_indexed":str(files["new"]) in indexed}
     config(True)
     # Fail safely on untrusted history container and malformed source.
     xbel.unlink();os.symlink("/fixture/home/allowed/QA_NEW_OPEN.pdf",xbel)
@@ -210,8 +226,10 @@ try:
     db=data/"intentos/memory_hub.db"
     if db.exists():
         with sqlite3.connect("file:"+str(db)+"?mode=ro",uri=True) as c:
-            total=c.execute("SELECT COALESCE(sum(intentos_count),0) FROM long_term_files").fetchone()[0]
-        assert total==0;result["fabricated_intentos_open_count"]=total
+            counts=dict(c.execute("SELECT path,intentos_count FROM long_term_files"))
+        assert counts=={str(files["outside"]):999,str(files["mtime_only"]):88},counts
+        result["legacy_counts_unchanged"]=True
+        result["fabricated_intentos_open_count"]=0
     result["complete"]=True
 finally:
     save();stop();server.shutdown()
