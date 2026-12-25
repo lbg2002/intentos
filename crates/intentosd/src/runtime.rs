@@ -707,6 +707,14 @@ impl AgentCoordinator {
                 .await
             {
                 Ok(r) => Ok(r),
+                // Isolation policy failures are final, never an invitation to execute a different backend.
+                Err(err)
+                    if err
+                        .downcast_ref::<intentos_sandbox::SandboxError>()
+                        .is_some() =>
+                {
+                    Err(err)
+                }
                 Err(err) => {
                     if effect_ledger.has_uncertain_or_committed_side_effects() {
                         tracing::error!(
@@ -802,12 +810,18 @@ impl AgentCoordinator {
             allow_tcp_network: false, // Strictly NO outbound TCP network! Only Unix gateway.sock!
         };
 
-        let (mut cmd, driver) = build_sandboxed_command(&spec)?;
+        let (mut cmd, driver) = match build_sandboxed_command(&spec) {
+            Ok(ok) => ok,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&scratch_dir);
+                return Err(err.into());
+            }
+        };
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(&scratch_dir);
-                return Err(err.into());
+                return Err(intentos_sandbox::SandboxError::Io(err).into());
             }
         };
         let stdin = child
@@ -828,7 +842,7 @@ impl AgentCoordinator {
         })
     }
 
-    /// Run `agent/pi-adapter/dist/worker.js` inside our no-TCP Landlock/Bubblewrap sandbox,
+    /// Run `agent/pi-adapter/dist/worker.js` inside our no-TCP mount-namespace sandbox,
     /// using an on-demand reusable warm worker with strict per-task lease isolation and `120s` idle TTL (`H10`).
     async fn run_via_pi_worker(
         &self,
@@ -873,10 +887,10 @@ impl AgentCoordinator {
                 was_warm_reused = false;
                 if let Err(err2) = send_init(&mut worker).await {
                     worker.destroy().await;
-                    return Err(err2.into());
+                    return Err(intentos_sandbox::SandboxError::Io(err2).into());
                 }
             } else {
-                return Err(err.into());
+                return Err(intentos_sandbox::SandboxError::Io(err).into());
             }
         }
 
@@ -892,6 +906,9 @@ impl AgentCoordinator {
                 Ok(l) => l,
                 Err(err) => {
                     worker.destroy().await;
+                    if !saw_any_event {
+                        return Err(intentos_sandbox::SandboxError::Io(err).into());
+                    }
                     return Err(err.into());
                 }
             };
@@ -905,7 +922,7 @@ impl AgentCoordinator {
                     was_warm_reused = false;
                     if let Err(err2) = send_init(&mut worker).await {
                         worker.destroy().await;
-                        return Err(err2.into());
+                        return Err(intentos_sandbox::SandboxError::Io(err2).into());
                     }
                     continue;
                 }
@@ -1120,6 +1137,12 @@ impl AgentCoordinator {
                     _ => None,
                 };
             worker.destroy().await;
+            if !saw_any_event {
+                return Err(intentos_sandbox::SandboxError::Setup(
+                    "无法确认隔离 Worker 已成功启动；未调用替代后端".into(),
+                )
+                .into());
+            }
             anyhow::bail!(
                 "Agent Worker 未发送 RunFinished 即异常退出 (status={:?})",
                 exit_status

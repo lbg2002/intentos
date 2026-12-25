@@ -3,7 +3,7 @@
 //! Milestone 2 Controlled General Terminal Agent (`M2-C`, GitHub Issue `#7`).
 //!
 //! Provides a structured, shell-free `CommandProposal` abstraction, a multi-factor trusted local
-//! risk classifier (`C0`–`C4`), and a `Bubblewrap` / `Landlock` OS-sandboxed executor integrated
+//! risk classifier (`C0`–`C4`), and a verified `Bubblewrap` mount-namespace executor integrated
 //! with `SafeFsEngine`, `PolicyEngine`, `ChangeSet` Undo, and `SensitiveDataGuard`:
 //! - **Zero `/bin/sh -c` evaluation**: every execution uses discrete `execve` `program` + `argv` arrays.
 //! - **Executable canonicalization anti-masquerade**: resolves binaries strictly inside trusted system
@@ -4182,7 +4182,7 @@ async fn run_classified_proposal_in_sandbox(
             capability_id: TERMINAL_EXECUTE_CAPABILITY_ID.to_string(),
             status: ExecutionStatus::Denied,
             exit_code: None,
-            message: "当前宿主环境未提供 Bubblewrap 或 Landlock 内核隔离，已拒绝执行受控终端命令"
+            message: "当前环境无法提供所需的 Bubblewrap 用户/挂载命名空间；未执行终端命令。Landlock 不能替代凭据遮罩。"
                 .to_string(),
             data: json!({
                 "tier": classification.tier.as_str(),
@@ -4197,7 +4197,7 @@ async fn run_classified_proposal_in_sandbox(
                 state: VerificationState::VerificationFailed,
                 method: "sandbox_probe".to_string(),
                 checks: Vec::new(),
-                details: Some("Bubblewrap/Landlock unavailable".to_string()),
+                details: Some("Required private mount namespace unavailable".to_string()),
             },
             backend_mode: "sandbox_unavailable".to_string(),
         });
