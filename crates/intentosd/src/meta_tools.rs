@@ -23,7 +23,7 @@ use crate::capability_snapshot::{
 };
 use crate::core::IntentOsCore;
 use crate::memory_hub::{
-    MemoryHubDb, is_memory_tool, query_frequent_files_scoped, recall_mentioned_entities,
+    MemoryHubDb, is_memory_tool, query_frequent_files_scoped,
     search_document_outlines,
 };
 use crate::resource::{FileSearchFilter, FileSortOrder};
@@ -1605,7 +1605,7 @@ fn execute_resource_resolve(
             } else {
                 Some(session_id)
             };
-            if let Ok(mentioned) = recall_mentioned_entities(&mem_db, search_q, None, sid_opt, 5) {
+            if let Ok(mentioned) = crate::memory_hub::conversational_entities::recall_mentioned_entities_for_egress(&mem_db, search_q, None, sid_opt, 5, &safe_meta) {
                 for (ent, sc) in mentioned {
                     let Some(name) = crate::memory_hub::session_rag::scoped_mention_name(&safe_meta, &ent) else { continue };
                     let name = name.to_string();

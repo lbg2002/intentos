@@ -6,7 +6,7 @@
 use crate::core::IntentOsCore;
 use crate::memory_hub::conversational_entities::{
     extract_entities_from_turn, is_conversational_entity_reference, list_recent_mentions,
-    recall_mentioned_entities, upsert_entity_mentions,
+    recall_mentioned_entities_for_egress, upsert_entity_mentions,
 };
 use crate::memory_hub::document_outline::{
     extract_chapter_number_hint, format_toc_preview, get_document_outline_by_path,
@@ -1453,7 +1453,8 @@ fn build_conversational_backref_memory(
 ) -> (String, Vec<Value>) {
     let asks_pkg = query_asks_for_package(q_trim);
 
-    let mut ranked = recall_mentioned_entities(db, q_trim, None, session_id, 5).unwrap_or_default();
+    let scope = ContentMetadataAccess::new(core);
+    let mut ranked = recall_mentioned_entities_for_egress(db, q_trim, None, session_id, 5, &scope).unwrap_or_default();
     if ranked.is_empty()
         && let Ok(recent) = list_recent_mentions(db, true, session_id, 4)
     {
@@ -1464,7 +1465,6 @@ fn build_conversational_backref_memory(
     {
         ranked = recent_any.into_iter().map(|e| (e, 48.0)).collect();
     }
-    let scope = ContentMetadataAccess::new(core);
     ranked.retain(|(e, _)| scoped_mention_name(&scope, e).is_some());
     ranked.retain(|(e, _)| asks_pkg || !is_installer_or_package_artifact(&e.canonical_value));
 
@@ -1590,7 +1590,7 @@ fn build_document_topic_lookup_memory(
     }
 
     // 2. Previously mentioned files & document references
-    if let Ok(mentioned) = recall_mentioned_entities(db, q_trim, None, session_id, 6) {
+    if let Ok(mentioned) = recall_mentioned_entities_for_egress(db, q_trim, None, session_id, 6, &content_scope) {
         for (ent, ent_score) in mentioned {
             let Some(name) = scoped_mention_name(&content_scope, &ent) else { continue };
             let name = name.to_string();
@@ -2059,8 +2059,8 @@ pub fn execute_memory_tool_with_sync(
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
             let kind = args.get("entity_kind").and_then(|v| v.as_str());
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
-            let ranked = recall_mentioned_entities(&db, query, kind, None, limit)?;
             let content_scope = ContentMetadataAccess::new(core);
+            let ranked = recall_mentioned_entities_for_egress(&db, query, kind, None, limit, &content_scope)?;
             let items: Vec<Value> = ranked
                 .into_iter()
                 .filter_map(|(ent, _)| {
@@ -2388,9 +2388,9 @@ pub fn try_answer_memory_query_deterministically_with_sync(
     let mut sections = Vec::new();
 
     if asks_mentioned {
-        let mut ranked = recall_mentioned_entities(&db, q, Some("mentioned_files"), session_id, 10)
-            .unwrap_or_default();
         let scope = ContentMetadataAccess::new(core);
+        let mut ranked = recall_mentioned_entities_for_egress(&db, q, Some("mentioned_files"), session_id, 10, &scope)
+            .unwrap_or_default();
         ranked.retain(|(ent, _)| scoped_mention_name(&scope, ent).is_some());
         if ranked.is_empty()
             && let Ok(recent) = list_recent_mentions(&db, true, None, 10)
@@ -2660,6 +2660,8 @@ mod mention_egress_tests {
         for private in [SENTINEL, "old-history-id", "old-action-private", "context_snippet", "session_id", "outside-report.md", "relative-report.md"] {
             assert!(!serialized.contains(private), "unexpected historical data");
         }
+        let by_old_phrase = execute_memory_tool_with_sync(&core, "memory_recall_mentioned_files", &json!({"query":"rainbow"}), false).unwrap();
+        assert_eq!(by_old_phrase["count"], 0);
         let apps = execute_memory_tool_with_sync(&core, "memory_get_software_catalog", &json!({"query":"Fixture Editor"}), false).unwrap();
         assert_eq!(apps["apps"][0]["app_id"], "fixture.desktop");
         assert_eq!(apps["apps"][0]["name"], "Fixture Editor");

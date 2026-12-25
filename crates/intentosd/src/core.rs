@@ -3346,8 +3346,9 @@ fn resolve_conversational_memory_entity(
         return None;
     }
     let db = crate::memory_hub::MemoryHubDb::open_for_core(core).ok()?;
+    let scope = crate::memory_hub::recent_files::ContentMetadataAccess::new(core);
     let mut recalled: Vec<crate::memory_hub::EntityMention> =
-        crate::memory_hub::recall_mentioned_entities(&db, q, Some("file"), Some(session_id), 5)
+        crate::memory_hub::conversational_entities::recall_mentioned_entities_for_egress(&db, q, Some("file"), Some(session_id), 5, &scope)
             .unwrap_or_default()
             .into_iter()
             .map(|(ent, _)| ent)
@@ -3355,7 +3356,6 @@ fn resolve_conversational_memory_entity(
     if recalled.is_empty() {
         recalled = crate::memory_hub::list_recent_mentions(&db, true, None, 5).unwrap_or_default();
     }
-    let scope = crate::memory_hub::recent_files::ContentMetadataAccess::new(core);
     let top = recalled.into_iter().find(|e| {
         crate::memory_hub::session_rag::scoped_mention_name(&scope, e).is_some()
     })?;

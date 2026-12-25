@@ -1038,6 +1038,30 @@ pub fn recall_mentioned_entities(
     session_id: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<Vec<(EntityMention, f64)>> {
+    recall_mentioned_entities_inner(db, query, entity_kind_filter, session_id, limit, None)
+}
+
+/// The model-facing path search must not rank by old private chat phrases or
+/// arbitrary stored display names. The unrestricted ranking remains on-device.
+pub(crate) fn recall_mentioned_entities_for_egress(
+    db: &MemoryHubDb,
+    query: &str,
+    entity_kind_filter: Option<&str>,
+    session_id: Option<&str>,
+    limit: usize,
+    scope: &crate::memory_hub::recent_files::ContentMetadataAccess<'_>,
+) -> anyhow::Result<Vec<(EntityMention, f64)>> {
+    recall_mentioned_entities_inner(db, query, entity_kind_filter, session_id, limit, Some(scope))
+}
+
+fn recall_mentioned_entities_inner(
+    db: &MemoryHubDb,
+    query: &str,
+    entity_kind_filter: Option<&str>,
+    session_id: Option<&str>,
+    limit: usize,
+    scope: Option<&crate::memory_hub::recent_files::ContentMetadataAccess<'_>>,
+) -> anyhow::Result<Vec<(EntityMention, f64)>> {
     let cap = limit.clamp(1, 100);
     let conn = db.conn.lock().unwrap();
     let mut stmt = conn.prepare(
@@ -1067,6 +1091,16 @@ pub fn recall_mentioned_entities(
         } else {
             all.retain(|e| e.entity_kind == kf);
         }
+    }
+
+    if let Some(scope) = scope {
+        all.retain_mut(|ent| {
+            let Some(name) = crate::memory_hub::session_rag::scoped_mention_name(scope, ent) else { return false };
+            ent.display_name = name.to_string();
+            ent.context_snippet.clear();
+            ent.action_verb.clear();
+            true
+        });
     }
 
     let q_trim = query.trim();
