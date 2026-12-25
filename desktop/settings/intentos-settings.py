@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""IntentOS 11-Page Comprehensive GTK4 Settings Center (`WP14` + Wave 3 Upgrades).
+"""IntentOS Comprehensive GTK4 Settings Center (`WP14` + Wave 3 Upgrades).
 
-Full 11-domain native GTK4 desktop application (`Gtk.StackSidebar` + `Gtk.Stack`) with
+Native GTK4 desktop application (grouped navigation + `Gtk.Stack`) with
 high-contrast Dark & Light theme support, zero `PyGIWarning`, zero invalid `TextView` calls, and:
   - Page 2 (`_build_page_02_brain`): Live `/v1/models` auto-discovery & interactive searchable
     model selector (`backend_bridge.get_backends_catalog({"refresh_remote": True})`,
@@ -11,7 +11,7 @@ high-contrast Dark & Light theme support, zero `PyGIWarning`, zero invalid `Text
     (`strict` / `balanced` / `developer`), and Session Scope Grants with 1-click revoke.
   - Page 5 (`_build_page_05_capabilities`): Personalized Non-CLI Desktop Software Translation Center
     (`app_adapter.discover_personal_apps`, `save_custom_adapter`, `close_app_verified`).
-  - Supports `--smoke-ui` (instantiates all 11 pages on real GTK4 with 0 warnings) and `--dump-json`.
+  - Supports `--smoke-ui` (instantiates all settings pages on real GTK4 with 0 warnings) and `--dump-json`.
 """
 
 from __future__ import annotations
@@ -178,12 +178,12 @@ window.intentos-settings-win.intentos-light-theme entry {
 .intentos-page-title {
   font-size: 15pt;
   font-weight: 800;
-  color: #fb923c;
+  color: #d9d9ff;
   margin-bottom: 4px;
 }
 
 .intentos-light-theme .intentos-page-title {
-  color: #ea580c;
+  color: #3f367b;
 }
 
 .intentos-section-card {
@@ -405,6 +405,26 @@ window.intentos-settings-win button:disabled {
   border: 1px solid #94a3b8;
   color: #334155;
 }
+/* Quiet native sidebar and a single accent shared with the Quick Chat ring. */
+.intentos-nav-brand { font-size: 17pt; font-weight: 800; }
+.intentos-nav-list { background: transparent; padding: 4px 9px; }
+.intentos-nav-heading { color: #9eacc5; font-size: 9pt; font-weight: 700; padding: 8px 10px 2px; }
+.intentos-light-theme .intentos-nav-heading { color: #526079; }
+.intentos-nav-row { background-color: transparent; border-radius: 10px; margin: 1px 0; padding: 6px 10px; }
+.intentos-nav-row:focus-visible { outline: 2px solid #9c9de9; outline-offset: -2px; }
+.intentos-nav-row:hover { background-color: #232a3a; }
+.intentos-nav-row:selected { background-color: #343958; color: #eeeaff; }
+.intentos-light-theme .intentos-nav-row:hover { background-color: #e9eaf2; }
+.intentos-light-theme .intentos-nav-row:selected { background-color: #dedffa; color: #352d77; }
+.intentos-page-title { color: #d9d9ff; }
+.intentos-light-theme .intentos-page-title { color: #3f367b; }
+window.intentos-settings-win button.intentos-primary-btn { background-color: #b8b6f3; color: #232044; border-color: #d5d2fb; }
+window.intentos-settings-win button.intentos-primary-btn:hover { background-color: #d0cdfb; color: #232044; }
+window.intentos-settings-win.intentos-light-theme button.intentos-primary-btn { background-color: #5046a0; color: #ffffff; border-color: #5046a0; }
+window.intentos-settings-win.intentos-light-theme button.intentos-primary-btn:hover { background-color: #3e357f; }
+.intentos-version-label { font-size: 18pt; font-weight: 800; }
+.intentos-update-status { font-weight: 600; }
+
 """
 
 DEEP_SCAN_CATEGORIES: list[tuple[str, str]] = [
@@ -522,6 +542,11 @@ def normalize_settings_page_name(raw_page: str) -> str:
         "maintenance": "maintenance",
         "quick-chat": "interaction",
         "interaction": "interaction",
+        "about": "about",
+        "update": "about",
+        "updates": "about",
+        "13": "about",
+        "page13": "about",
     }
     return alias_map.get(key, key)
 
@@ -952,6 +977,7 @@ def run_settings_ui(
     smoke_ui: bool = False,
     initial_page: str = "",
     initial_inspect_app: str = "",
+    inspect_ui=None,
 ) -> int:
     if smoke_ui and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         print(json.dumps({"ok": True, "skipped": "no DISPLAY or WAYLAND_DISPLAY"}, ensure_ascii=False))
@@ -998,6 +1024,8 @@ def run_settings_ui(
             self.win: Gtk.Window | None = None
             self._stack = None
             self._compact = False
+            self._compact_page = ""
+            self._dispose_update_page = None
             self._page01_speech_switch: Any = None
             self._page01_asr_models_count: int = 0
             self._page03_save_decay_btn: Any = None
@@ -1130,9 +1158,19 @@ def run_settings_ui(
             left_panel.add_css_class("intentos-sidebar-panel")
             left_panel.set_size_request(230, -1)
 
-            sidebar = Gtk.StackSidebar()
-            sidebar.set_vexpand(True)
-            sidebar.add_css_class("intentos-sidebar")
+            identity = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            identity.set_margin_start(16); identity.set_margin_top(16); identity.set_margin_bottom(6)
+            name = Gtk.Label(label="IntentOS", xalign=0)
+            name.add_css_class("intentos-nav-brand")
+            subtitle = Gtk.Label(label="设置中心", xalign=0)
+            subtitle.add_css_class("intentos-muted-lbl")
+            identity.append(name); identity.append(subtitle)
+            left_panel.append(identity)
+            navigation = Gtk.ScrolledWindow(vexpand=True)
+            navigation.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sidebar = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+            sidebar.add_css_class("intentos-nav-list")
+            navigation.set_child(sidebar)
 
             theme_toggle_btn = Gtk.Button(label="◑ 切换深色/浅色主题")
             theme_toggle_btn.set_margin_start(10)
@@ -1140,19 +1178,19 @@ def run_settings_ui(
             theme_toggle_btn.set_margin_bottom(10)
             theme_toggle_btn.connect("clicked", lambda _b: self._apply_theme(not self.light_theme))
 
-            left_panel.append(sidebar)
+            left_panel.append(navigation)
             left_panel.append(theme_toggle_btn)
 
             stack = Gtk.Stack()
-            stack.set_transition_type(Gtk.StackTransitionType.SLIDE_UP_DOWN)
+            stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+            stack.set_transition_duration(130)
             stack.set_hexpand(True)
             stack.set_vexpand(True)
-            sidebar.set_stack(stack)
 
             main_hbox.append(left_panel)
             main_hbox.append(stack)
 
-            # Build all 11 Pages (§14.2)
+            # Keep every existing page and deep-link; the navigation is separate.
             self._build_page_01_overview(stack)
             self._build_page_02_brain(stack)
             self._build_page_03_memories(stack)
@@ -1165,6 +1203,59 @@ def run_settings_ui(
             self._build_page_10_automation(stack)
             self._build_page_11_maintenance(stack)
             self._build_interaction(stack)
+            self._build_about(stack)
+            groups = (
+                ("通用", (("overview","概览与语音","audio-input-microphone-symbolic"),
+                          ("interaction","随问与外观","system-search-symbolic"),
+                          ("brain","模型与后端","network-server-symbolic"))),
+                ("上下文与能力", (("memories","记忆与上下文","document-open-recent-symbolic"),
+                          ("skills","技能与路径","folder-symbolic"),
+                          ("capabilities","应用联动","view-app-grid-symbolic"),
+                          ("resources","资源与项目","folder-documents-symbolic"),
+                          ("web","网站与搜索","web-browser-symbolic"),
+                          ("automation","自动化","system-run-symbolic"))),
+                ("安全与维护", (("permissions","权限与安全","security-high-symbolic"),
+                          ("undo","撤销与备份","edit-undo-symbolic"),
+                          ("maintenance","快捷键与诊断","preferences-system-symbolic"),
+                          ("about","关于与更新","help-about-symbolic"))),
+            )
+            rows = {}
+            for group, items in groups:
+                heading = Gtk.ListBoxRow(selectable=False, activatable=False)
+                label = Gtk.Label(label=group, xalign=0)
+                label.add_css_class("intentos-nav-heading")
+                heading.set_child(label); sidebar.append(heading)
+                for page, title, icon in items:
+                    row = Gtk.ListBoxRow()
+                    content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+                    content.append(Gtk.Image.new_from_icon_name(icon))
+                    content.append(Gtk.Label(label=title, xalign=0))
+                    row.set_child(content); row.page_id = page
+                    row.add_css_class("intentos-nav-row"); sidebar.append(row)
+                    rows[page] = row
+            def on_selected(_list, row):
+                page = getattr(row, "page_id", None)
+                if page and stack.get_visible_child_name() != page:
+                    stack.set_visible_child_name(page)
+            def sync_navigation(*_):
+                row = rows.get(stack.get_visible_child_name())
+                if row is not None and sidebar.get_selected_row() is not row:
+                    sidebar.select_row(row)
+                if row is not None:
+                    def reveal(*_):
+                        if sidebar.get_selected_row() is not row: return False
+                        rect=row.get_allocation()
+                        adj=navigation.get_vadjustment()
+                        if rect.y < adj.get_value(): adj.set_value(rect.y)
+                        elif rect.y+rect.height > adj.get_value()+adj.get_page_size():
+                            adj.set_value(rect.y+rect.height-adj.get_page_size())
+                        return False
+                    # One frame, after native layout sizing; no persistent tick.
+                    navigation.add_tick_callback(reveal)
+            sidebar.connect("row-selected", on_selected)
+            stack.connect("notify::visible-child-name", sync_navigation)
+            sync_navigation()
+            self._navigation_rows = rows
             return stack
 
         def do_command_line(self, command):
@@ -1184,18 +1275,22 @@ def run_settings_ui(
                 win = Gtk.ApplicationWindow(application=self)
                 self.win = win
                 self._stack = None
-            if self._stack is None or (self._compact and target_page != "interaction"):
-                if target_page == "interaction":
+            if self._stack is None or (self._compact and target_page != self._compact_page):
+                if callable(self._dispose_update_page): self._dispose_update_page()
+                self._dispose_update_page = None
+                if target_page in ("interaction", "about"):
                     # The ring deep-link must not scan memories, discover models or
                     # contact remote services just to render four layout choices.
                     self._compact = True
-                    win.set_title("随问 · 显示与唤起")
+                    self._compact_page = target_page
+                    win.set_title("随问 · 显示与唤起" if target_page == "interaction" else "IntentOS · 关于与更新")
                     win.set_default_size(640, 660)
                     win.add_css_class("intentos-settings-win")
                     self._apply_theme(self.light_theme)
                     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
                     self._stack = Gtk.Stack(vexpand=True)
-                    self._build_interaction(self._stack)
+                    if target_page == "interaction": self._build_interaction(self._stack)
+                    else: self._build_about(self._stack)
                     outer.append(self._stack)
                     more = Gtk.Button(label="所有设置")
                     def all_settings(_button):
@@ -1205,6 +1300,7 @@ def run_settings_ui(
                     outer.append(more); win.set_child(outer)
                 else:
                     self._compact = False
+                    self._compact_page = ""
                     self._refresh_state()
                     self._stack = self.build_all_pages_onto_window(win)
             stack = self._stack
@@ -4893,6 +4989,13 @@ def run_settings_ui(
             if self._compact and not self.smoke_mode:
                 work(lambda: patch_display_preferences({}, {}), update_widgets)
 
+        def _build_about(self, stack: Gtk.Stack) -> None:
+            # Local metadata is read asynchronously. Network requests start
+            # only on explicit user action; no timers, auto-updates or service.
+            from intentos_update_view import build_update_page
+            page = build_update_page(self, Gtk, Gio, GLib)
+            stack.add_titled(page, "about", "关于与更新")
+
         def _build_page_11_maintenance(self, stack: Gtk.Stack) -> None:
             scroll, page = self._make_scrolled_page(
                 "11. 交互与维护 (Hotkeys, Debug Transcript & Config Export/Import)",
@@ -5003,11 +5106,14 @@ def run_settings_ui(
             "automation",
             "maintenance",
             "interaction",
+            "about",
         ]
         for pname in expected_pages:
             child_page = stack.get_child_by_name(pname)
             assert child_page is not None, f"Missing stack page: {pname}"
             stack.set_visible_child_name(pname)
+            assert app._navigation_rows[pname].is_selected()
+        assert normalize_settings_page_name("update") == "about"
 
         # Exercise `--page speech` alias routing, Page 1 ASR Speech Hub, Page 3 Non-Linear Decay, Page 5 9-Category Deep Scan & Theme
         assert normalize_settings_page_name("speech") == "overview"
@@ -5031,6 +5137,8 @@ def run_settings_ui(
         app._apply_theme(False)
         assert "intentos-light-theme" not in win.get_css_classes()
 
+        if inspect_ui is not None:
+            inspect_ui(app,win,stack)
         ctx = GLib.MainContext.default()
         for _ in range(20):
             if not ctx.pending():
