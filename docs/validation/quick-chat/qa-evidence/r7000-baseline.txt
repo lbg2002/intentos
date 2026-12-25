@@ -1,0 +1,56 @@
+f7d6c5d7d2b7f276ade62a3049aa2bcda10816778b03e624d5133f29283842f3  tests.log
+249b12673ee2984c8d647f578c4c772aaff45ff5d17b7866a04631f56ef51723  donor-setsid.log
+0e352abffdf74444b9fd60f6d1ad370185b13d3c9e7970f0224ba6b78b94cc9a  native.log
+bd536700c57965004ae734fcf887c13797e302538049750dc55730c647f0e630  web-with-deps.log
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fmt.log
+01f60df0838664681f9ebd0918d00617ef636557cd73d8f548206eb5e25853e3  release.log
+b6029b127a958f693c326ec1f1333463ff408236dcaee78fd5fa0714ac78770e  clippy.log
+770bf6dd0c988c43ab9e07b2fd8077d626aca8fec5002e8a090a61460a0824cd  package-check.log
+31c3888f96d6f76d4c3d20631e0b83685f8cf0db8d59c25c7889616fa717aaf6  gui-gtk-fallback.log
+12fd028874669f23f9c8aa66845386160d1ee662a669d4bcb6847d3548b612f7  gui-settings.log
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test tests::sandbox_enforces_readonly_workspace_private_tmpfs_and_credential_masking ... FAILED
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test backend_bridge::providers_cli::tests::cli_bwrap_sandbox_blocks_workspace_write_secret_dir_and_cmdline_leak_while_bridging_broker ... FAILED
+test diagnostics::tests::m2d_scenario5_network_diagnose_service_and_package_inspect_real_host ... FAILED
+test speech_hub::tests::test_asr_runner_script_self_test_passes ... FAILED
+test terminal_agent::tests::c0_df_and_free_succeed_in_real_bwrap_readonly_sandbox ... FAILED
+test terminal_agent::tests::c1_rg_find_and_git_status_succeed_inside_authorized_tempdir_in_bwrap ... FAILED
+test result: FAILED. 164 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.51s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.93s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.48s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.96s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.40s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.46s
+test m2_test3_controlled_terminal_c0_c4_sandbox_and_anti_bypass ... FAILED
+test m2_test4_six_real_diagnostic_and_software_provider_scenarios ... FAILED
+test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.05s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.52s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.39s
+test wave5_test4_speech_hub_config_streaming_model_download_and_asr_runner_selftest ... FAILED
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.63s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+  ...
+1..288
+# tests 288
+# suites 0
+# pass 288
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 4596.237264
+PASS GTK and GNOME transport contract (4 scenarios each)
+PASS viewport, eco, private disconnect, read-only verification, preview, duplicate, gap, approval denial
+{"ok": true, "app": "org.intentos.Launcher", "live_models_verified": 36, "css_errors": 0, "light_dark_theme_verified": true, "approval_resume_turn_verified": true, "context_compression_footer_verified": true, "voice_mic_verified": true}
+{"ok": true, "app": "org.intentos.Settings", "pages_verified": 11, "page01_speech_hub_verified": true, "page03_context_decay_verified": true, "page05_deep_scan_9categories_verified": true, "css_errors": 0, "pygi_warnings": 0}
+{"samples": [{"ms": 68.99763498222455}, {"ms": 92.1078710234724}, {"ms": 102.08464303286746}, {"ms": 107.98952402547002}, {"ms": 69.38427605200559}, {"ms": 76.28711999859661}, {"ms": 86.17184200556949}, {"ms": 82.95124501455575}, {"ms": 72.85029499325901}, {"ms": 99.04416796052828}, {"ms": 69.87505196593702}, {"ms": 79.36314400285482}, {"ms": 75.41913102613762}, {"ms": 77.91945297503844}, {"ms": 72.10236403625458}, {"ms": 76.34990703081712}, {"ms": 79.28967202315107}, {"ms": 79.10808396991342}, {"ms": 73.44541401835158}, {"ms": 76.79235300747678}], "samples_n": 20, "success_n": 20, "p50_ms": 76.79235300747678, "p95_ms": 102.08464303286746, "max_ms": 107.98952402547002 }

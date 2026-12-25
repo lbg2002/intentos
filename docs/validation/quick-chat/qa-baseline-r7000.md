@@ -28,3 +28,5 @@ IntentOS `9d7ea82`，donor `9b18496`；AMD Ryzen 7 4800H、Ubuntu 26.04.1、Linu
 | `wave5_test4_speech_hub_config_streaming_model_download_and_asr_runner_selftest` | 同一 numpy 依赖缺失。|
 
 两条有关 Landlock 的结果须作为真实的安全限制，不能将所有失败归咎于“没连设备”。没有绕过审批或开启风险能力。倘能取得原始 stdout，只对无私密正文版本归档，日志留在隔离工作区。
+
+重连补测：使用正确的只读协议信封，Release 核心从进程创建到私有 Unix socket 首次成功回复（新空数据目录、OS 缓存未清）：20/20，P50 76.79 ms，P95 102.08 ms，最大 107.99 ms。这不是 GTK 首帧或快捷键延迟。见 qa-evidence/r7000-baseline.txt 中原始20次采样、测试摘要与完整原始日志的 SHA256。
