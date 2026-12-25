@@ -59,6 +59,16 @@ sed 's|%h/.local/bin/intentosd|/usr/bin/intentosd --repo-root /usr/share/intento
 sed -i 's/^Icon=system-search$/Icon=org.intentos.Launcher/' "${PKG_DIR}/usr/share/applications/org.intentos.Launcher.desktop"
 cp "${REPO_ROOT}/packaging/apparmor/intentos-sandbox" "${PKG_DIR}/etc/apparmor.d/intentos-sandbox"
 
+# Identify the source checkout (not a claim that arbitrary prebuilt executables match).
+source_id="unverified-source"
+if command -v git >/dev/null 2>&1 && git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if git -C "${REPO_ROOT}" diff --quiet HEAD --; then
+    source_id="$(git -C "${REPO_ROOT}" rev-parse --verify HEAD)"
+  else
+    source_id="unverified-dirty-source"
+  fi
+fi
+printf '%s\n' "$source_id" > "${PKG_DIR}/usr/share/doc/intentos/SOURCE_COMMIT"
 install -m 0644 "${REPO_ROOT}/LICENSE" "${PKG_DIR}/usr/share/doc/intentos/copyright"
 install -m 0644 "${REPO_ROOT}/README.md" "${PKG_DIR}/usr/share/doc/intentos/README.md"
 install -m 0644 "${REPO_ROOT}/docs/validation/quick-chat/qa-install.md" "${PKG_DIR}/usr/share/doc/intentos/installation-and-rollback.md"
