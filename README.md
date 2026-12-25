@@ -10,6 +10,12 @@
 
 > 欢迎大家下载体验、提 Issue 反馈 Bug 或分享你希望适配的 Linux 桌面软件与新想法！
 
+## 独立随问（本分支候选）
+
+安装前请先阅读[交付与验收记录](docs/validation/quick-chat/DELIVERY.md)。安装后运行 `intentos-launcher --show --layout=launcher`，即可试用悬浮输入框；**无需启用 GNOME Shell 扩展**。输入应用名后选择候选并确认才会打开；直接提交问句进入问答。应用启动请求已发送，不等于已看见窗口。用 `intentos-launcher --show --layout=classic` 可重新打开经典布局。
+
+临时试用不会重写旧快捷键或个人设置。经典桌面入口、Web 和 CLI 仍保留；历史不会自动迁移，旧授权不会导入。安装、回退与保留用户数据见[安装说明](docs/validation/quick-chat/qa-install.md)，四种布局及实截图见[界面验收](docs/validation/quick-chat/QC-06-ui.md)。本分支未通过所有实体桌面和功耗门槛，不是稳定 Release。
+
 ---
 
 ## ✨ 核心特性
