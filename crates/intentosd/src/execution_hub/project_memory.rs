@@ -581,7 +581,7 @@ pub fn confirm_memory_candidate(
         }));
     }
 
-    let mem_id = core.state_db.save_explicit_memory(
+    let mem_id = core.state_db.save_confirmed_memory_candidate(
         &cand.subject,
         &cand.value,
         cand.source_task_id.as_deref(),

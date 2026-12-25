@@ -65,9 +65,15 @@ pub(crate) fn classify_fact(fact: &str) -> anyhow::Result<(String, String)> {
     // invocation reaches this classifier, never ordinary conversation text.
     for (prefix, subject) in [
         ("我的名字是", "user.name"),
+        ("我的名字叫", "user.name"),
+        ("你以后叫我", "user.name"),
+        ("以后叫我", "user.name"),
         ("我叫", "user.name"),
         ("你自己的名字是", "assistant.name"),
         ("你的名字是", "assistant.name"),
+        ("你的名字叫", "assistant.name"),
+        ("你以后叫", "assistant.name"),
+        ("以后你叫", "assistant.name"),
         ("你叫", "assistant.name"),
         ("我的身份是", "user.identity"),
         ("我是", "user.identity"),
@@ -175,7 +181,12 @@ pub(crate) fn selected_memories(
                 .is_some_and(|(project, _)| {
                     !project.is_empty() && q.contains(&project.to_lowercase())
                 });
-            if matches {
+            let named_match = row
+                .1
+                .strip_prefix("project.")
+                .and_then(|tail| tail.split_once('.'))
+                .is_some_and(|(id, _)| !id.is_empty() && q.contains(&id.to_lowercase()));
+            if matches || named_match {
                 remaining.push((1, row));
             }
         } else {
@@ -217,7 +228,7 @@ pub(crate) fn selected_memories(
 pub(crate) fn format_context(rows: &[(String, String, String)]) -> String {
     let content = rows
         .iter()
-        .map(|(_, s, v)| format!("- {}: {}", s, v))
+        .map(|(_, s, v)| serde_json::json!({"subject":s,"value":v}).to_string())
         .collect::<Vec<_>>()
         .join("\n");
     format!(

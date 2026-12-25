@@ -815,8 +815,9 @@ async fn send_quick_chat_turn_with_options_in_scope(
         // Explicit saved personal data is separate from file/application RAG.
         // A marker, even empty, tells the common prompt builder not to add
         // the older indiscriminate top-ten block.
-        let chosen = crate::config_center::store::read_memory_config(core)
-            .ok()
+        let chosen = (privacy == PrivacySessionPolicy::Standard)
+            .then(|| crate::config_center::store::read_memory_config(core).ok())
+            .flatten()
             .filter(|c| c.share_explicit_memories)
             .and_then(|config| {
                 core.state_db.list_active_memories().ok().map(|rows| {

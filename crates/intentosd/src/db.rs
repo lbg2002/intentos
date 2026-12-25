@@ -669,7 +669,7 @@ impl StateDb {
         value: &str,
         task_id: Option<&str>,
     ) -> anyhow::Result<String> {
-        self.save_explicit_memory_inner(subject, value, task_id, None)
+        self.save_explicit_memory_inner(subject, value, task_id, None, false)
     }
 
     pub(crate) fn save_explicit_memory_for_turn(
@@ -680,15 +680,30 @@ impl StateDb {
         session_id: &str,
     ) -> anyhow::Result<String> {
         let digest = memory_action_digest("save", subject, value);
-        self.save_explicit_memory_inner(subject, value, None, Some((turn_id, session_id, &digest)))
+        self.save_explicit_memory_inner(
+            subject,
+            value,
+            None,
+            Some((turn_id, session_id, &digest)),
+            false,
+        )
     }
 
+    pub(crate) fn save_confirmed_memory_candidate(
+        &self,
+        subject: &str,
+        value: &str,
+        task_id: Option<&str>,
+    ) -> anyhow::Result<String> {
+        self.save_explicit_memory_inner(subject, value, task_id, None, true)
+    }
     fn save_explicit_memory_inner(
         &self,
         subject: &str,
         value: &str,
         task_id: Option<&str>,
         receipt: Option<(&str, &str, &str)>,
+        reject_tombstone: bool,
     ) -> anyhow::Result<String> {
         anyhow::ensure!(
             !subject.trim().is_empty()
@@ -729,6 +744,29 @@ impl StateDb {
         }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        if reject_tombstone {
+            let mut h = Sha256::new();
+            h.update(subject.as_bytes());
+            h.update(b"=");
+            h.update(value.as_bytes());
+            let fingerprint = hex::encode(h.finalize());
+            let rejected = tx
+                .query_row(
+                    "SELECT 1 FROM rejected_memory_fingerprints WHERE fingerprint=?1",
+                    [fingerprint],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            anyhow::ensure!(
+                !rejected,
+                "此记忆已被明确遗忘；不能从旧任务候选复活，请新发起明确保存请求。"
+            );
+            anyhow::ensure!(
+                !crate::memory_identity::is_identity(subject),
+                "身份字段仅接受当前用户直接明确写入或设置编辑"
+            );
+        }
         if let Some((turn, sid, digest)) = receipt
             && let Some((result_id, ok)) = lookup_memory_receipt(&tx, turn, sid, digest)?
         {
@@ -746,7 +784,7 @@ impl StateDb {
         let now = Utc::now().to_rfc3339();
         let existing_id: Option<String> = tx
             .query_row(
-                "SELECT id FROM memories WHERE subject = ?1 AND status = 'active' LIMIT 1",
+                "SELECT id FROM memories WHERE subject = ?1 AND status = 'active' ORDER BY updated_at DESC, id DESC LIMIT 1",
                 params![subject],
                 |r| r.get(0),
             )
@@ -795,13 +833,33 @@ impl StateDb {
 
     pub fn list_active_memories(&self) -> anyhow::Result<Vec<(String, String, String)>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, subject, value FROM memories WHERE status = 'active' ORDER BY CASE WHEN subject IN ('user.name','user.identity','user.occupation','assistant.name','assistant.identity') THEN 0 ELSE 1 END, updated_at DESC, id DESC LIMIT 100",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
+        // Stable identity fields must not age out of the bounded ordinary recent
+        // memory index. Separate indexed point lookups avoid sorting all rows.
+        for subject in [
+            "user.name",
+            "user.identity",
+            "user.occupation",
+            "assistant.name",
+            "assistant.identity",
+        ] {
+            if let Some(row)=conn.query_row("SELECT id,subject,value FROM memories WHERE subject=?1 AND status='active' ORDER BY updated_at DESC,id DESC LIMIT 1",[subject], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()? {
+                out.push(row);
+            }
+        }
+        let mut stmt=conn.prepare("SELECT id,subject,value FROM memories WHERE status='active' ORDER BY updated_at DESC,id DESC LIMIT 100")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let row = row?;
+            if !crate::memory_identity::is_identity(&row.1) && out.len() < 100 {
+                out.push(row);
+            }
         }
         Ok(out)
     }
@@ -1874,11 +1932,115 @@ mod tests {
     }
 
     #[test]
+    fn forgotten_candidate_never_revives_from_old_task() {
+        let db = StateDb::open_in_memory().unwrap();
+        db.save_explicit_memory("preference.fixture", "fixture old", None)
+            .unwrap();
+        assert!(db.delete_memory("preference.fixture").unwrap());
+        assert!(
+            db.save_confirmed_memory_candidate(
+                "preference.fixture",
+                "fixture old",
+                Some("task_fixture")
+            )
+            .is_err()
+        );
+        assert!(db.get_memory_value("preference.fixture").is_none());
+        assert!(
+            db.save_confirmed_memory_candidate("assistant.name", "fixture name", None)
+                .is_err()
+        );
+        assert!(
+            db.save_explicit_memory("preference.fixture", "fixture old", None)
+                .is_ok()
+        );
+    }
+    #[test]
+    fn explicit_memory_turn_receipts_survive_restart_and_forgetting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.db");
+        {
+            let db = StateDb::open(&path).unwrap();
+            let id = db
+                .save_explicit_memory_for_turn("user.name", "Fixture Alpha", "turn-a", "session-a")
+                .unwrap();
+            assert_eq!(
+                db.save_explicit_memory_for_turn(
+                    "user.name",
+                    "Fixture Alpha",
+                    "turn-a",
+                    "session-a"
+                )
+                .unwrap(),
+                id
+            );
+            assert!(
+                db.save_explicit_memory_for_turn(
+                    "user.name",
+                    "Fixture Beta",
+                    "turn-a",
+                    "session-a"
+                )
+                .is_err()
+            );
+            assert!(
+                db.save_explicit_memory_for_turn(
+                    "user.name",
+                    "Fixture Alpha",
+                    "turn-a",
+                    "other-session"
+                )
+                .is_err()
+            );
+            assert!(
+                db.save_explicit_memory_for_turn(
+                    "assistant.name",
+                    "Fixture Helper",
+                    "turn-b",
+                    "session-a"
+                )
+                .is_ok()
+            );
+            assert_eq!(db.list_active_memories().unwrap().len(), 2);
+            assert!(
+                db.delete_memory_for_turn("user.name", "forget-a", "session-a")
+                    .unwrap()
+            );
+        }
+        let db = StateDb::open(&path).unwrap();
+        assert!(
+            db.save_explicit_memory_for_turn("user.name", "Fixture Alpha", "turn-a", "session-a")
+                .is_err()
+        );
+        assert!(db.get_memory_value("user.name").is_none());
+        db.save_explicit_memory_for_turn("user.name", "Fixture Gamma", "new-turn", "session-b")
+            .unwrap();
+        assert!(
+            db.delete_memory_for_turn("user.name", "forget-a", "session-a")
+                .is_err()
+        );
+        assert_eq!(
+            db.get_memory_value("user.name").as_deref(),
+            Some("Fixture Gamma")
+        );
+        assert!(
+            db.save_explicit_memory_for_turn(
+                "user.name",
+                "密码 test only",
+                "reject-secret",
+                "session-a"
+            )
+            .is_err()
+        );
+        assert_eq!(db.list_active_memories().unwrap().len(), 2);
+    }
+
+    #[test]
     fn audit_memory_order_migration() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("state.db");
         let db = StateDb::open(&path).unwrap();
-        db.conn.lock().unwrap().execute_batch("DROP INDEX idx_active_memories_recent; DROP INDEX idx_active_memories_subject; DELETE FROM schema_version WHERE version=4;").unwrap();
+        db.conn.lock().unwrap().execute_batch("DROP INDEX idx_active_memories_recent; DROP INDEX idx_active_memories_subject; DELETE FROM schema_version WHERE version>=4; DROP TABLE explicit_memory_turns;").unwrap();
         drop(db);
         for db in [
             StateDb::open(&path).unwrap(),

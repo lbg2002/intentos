@@ -1,0 +1,136 @@
+#!/usr/bin/python3
+"""Actual private RPC, real candidate daemon, synthetic HTTP and ZCode CLI only."""
+import http.server
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+USER="QC_IDENTITY_USER_771"
+ASSISTANT="QC_IDENTITY_ASSISTANT_772"
+PROJECT="QC_PROJECT_DETAIL_773"
+PREF="QC_PREFERENCE_774"
+
+def scenario(binary,repo,backend):
+    captures=[]
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self,*args): pass
+        def do_GET(self):
+            self.send_json({"data":[{"id":"fixture-model"}]})
+        def send_json(self,payload):
+            body=json.dumps(payload).encode()
+            self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+        def do_POST(self):
+            body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            joined=json.dumps(body,ensure_ascii=False)
+            marks=[marker in joined for marker in (USER,ASSISTANT,PROJECT,PREF)]
+            captures.append(marks)
+            self.send_json({"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"fixture:"+json.dumps(marks)},"finish_reason":"stop"}]})
+
+    with tempfile.TemporaryDirectory(prefix="intentos-personal-memory-qa-") as tmp:
+        lab=Path(tmp);home=lab/"home";home.mkdir();run=lab/"run";run.mkdir(mode=0o700);base=lab/"base";base.mkdir()
+        mock=home/".local/bin/zcode";mock.parent.mkdir(parents=True)
+        mock.write_text(f'''#!/usr/bin/python3
+import sys,json
+if "--help" in sys.argv:print("--disallowed-tools --workflow-mode --attach -p");raise SystemExit(0)
+if "--version" in sys.argv:print("zcode-mock 0.17.1");raise SystemExit(0)
+data=sys.stdin.read()
+print("fixture:"+json.dumps([m in data for m in {(USER,ASSISTANT,PROJECT,PREF)!r}]))
+''');mock.chmod(0o755)
+        env={"HOME":str(home),"XDG_CONFIG_HOME":str(home/".config"),"XDG_DATA_HOME":str(home/".local/share"),"XDG_STATE_HOME":str(home/".local/state"),"XDG_CACHE_HOME":str(home/".cache"),"XDG_RUNTIME_DIR":str(run),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","NO_PROXY":"localhost,127.0.0.1"}
+        server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        def start():
+            p=subprocess.Popen([str(binary),"--no-web","--base-dir",str(base),"--repo-root",str(repo)],env=env,cwd=home,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            for _ in range(300):
+                paths=list(base.glob("**/ui.sock"))
+                if p.poll() is not None:raise RuntimeError("fixture daemon failed")
+                if paths:
+                    try:
+                        with socket.socket(socket.AF_UNIX) as s:s.connect(str(paths[0]))
+                        return p,paths[0]
+                    except OSError: pass
+                time.sleep(.05)
+            p.terminate();p.wait();raise RuntimeError("fixture daemon unavailable")
+        p,path=start()
+        try:
+            def rpc(method,params=None):
+                req={"id":str(uuid.uuid4()),"method":method}
+                if params is not None:req["params"]=params
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.settimeout(40);s.connect(str(path));s.sendall((json.dumps(req,ensure_ascii=False)+"\n").encode());r=json.loads(s.makefile("rb").readline())
+                if not r.get("ok"):raise RuntimeError(str(r.get("error")))
+                return r.get("result")
+            def module(domain,action,payload):
+                return rpc("module_rpc",{"domain":domain,"action":action,"payload":dict(payload,home_dir=str(home),probe_remote_models=False)})
+            def ask(text,sid=None,turn=None,**kw):
+                return module("backend_bridge","send_quick_chat_turn",dict(session_id=sid or "ses_"+uuid.uuid4().hex,turn_id=turn or uuid.uuid4().hex,text=text,allow_broker_tools=False,force_cli=backend=="zcode",**kw))
+            def remember(text,**kw):
+                before=len(captures);r=ask(text,**kw)
+                assert r["backend_used"]=="local-memory",r
+                assert r["memory_operation"]["verified"],r
+                assert before==len(captures),"explicit memory unexpectedly sent to HTTP"
+                return r
+            def recall(text,expected):
+                r=ask(text);value=r["reply_markdown"]
+                assert value.startswith("fixture:"),(backend,value)
+                assert json.loads(value.split(":",1)[1])==expected,(backend,value,expected)
+                return r
+            conf={"backend":backend,"provider":"fixture-local","model":"fixture-model"}
+            if backend=="openai":conf.update(base_url=f"http://127.0.0.1:{server.server_port}/v1",api_key="fixture-only")
+            module("backend_bridge","set_active_backend",conf)
+            assert not rpc("list_memories")
+            recall("普通问候",[False,False,False,False])
+            before=len(captures)
+            sid,tid="ses_memory_owner","turn_memory_origin"
+            remember("请记住，我叫"+USER,sid=sid,turn=tid)
+            remember("记住，你叫"+ASSISTANT)
+            remember("记住项目 Alpha："+PROJECT)
+            remember("记住我的偏好："+PREF)
+            assert len(rpc("list_memories"))==4
+            recall("新会话，请做自我介绍并介绍我",[True,True,False,False])
+            recall("项目 Alpha 的信息",[True,True,True,False])
+            recall("查看我记住的偏好",[True,True,False,True])
+            p.terminate();p.wait(timeout=8);p,path=start()
+            assert len(rpc("list_memories"))==4
+            recall("再次介绍我们",[True,True,False,False])
+            assert remember("请记住，我叫"+USER,sid=sid,turn=tid)["memory_operation"]["verified"]
+            assert len(rpc("list_memories"))==4
+            try:
+                r=ask("记住，我叫错误的另一个名字",sid=sid,turn=tid)
+            except RuntimeError as exc:
+                assert "turn_conflict" in str(exc)
+            else:
+                assert r["task_status"]=="failed",r
+            r=ask("请记住，我叫临时名字",incognito=True)
+            assert r["task_status"]=="failed"
+            r=ask("请记住，我叫临时名字",sid="ephemeral_ro_fixture",privacy_policy="standard")
+            assert r["task_status"]=="failed"
+            r=ask("记住测试密码是假示例")
+            assert r["task_status"]=="failed"
+            assert len(rpc("list_memories"))==4
+            remember("忘记我的名字")
+            p.terminate();p.wait(timeout=8);p,path=start()
+            assert len(rpc("list_memories"))==3
+            r=ask("请记住，我叫"+USER,sid=sid,turn=tid)
+            assert r["task_status"]=="failed"
+            recall("再自我介绍",[False,True,False,False])
+            r=module("config_center","update_domain",{"domain_key":"memory_config","data":{"auto_save_explicit_preferences":False,"share_explicit_memories":False},"expected_memory_config":{"auto_save_explicit_preferences":True,"share_explicit_memories":True}})
+            denied=ask("记住我叫关闭设置的名字")
+            assert denied["task_status"]=="failed"
+            recall("再次问候",[False,False,False,False])
+            assert len(rpc("list_memories"))==3
+            print(backend,"PASS: native local receipts, stable identity, scoped project, curated preferences, restart, replay/conflict, private/read-only/secret refusal, tombstone, config switch.")
+        finally:
+            if p.poll() is None:p.terminate();p.wait(timeout=8)
+            server.shutdown()
+
+if __name__=="__main__":
+    binary,repo=map(lambda x:Path(x).resolve(),sys.argv[1:3])
+    for backend in ("openai","zcode"):scenario(binary,repo,backend)
