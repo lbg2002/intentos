@@ -19,7 +19,6 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
     card.append(Gtk.Label(label="到期仅提醒，不执行任务、不调用模型。锁屏通知不含名称或正文。",xalign=0,wrap=True))
     form=Gtk.Grid(column_spacing=10,row_spacing=6,column_homogeneous=False)
     card.append(form)
-    fields={}
     title=Gtk.Entry(placeholder_text="提醒事项",hexpand=True,max_length=160)
     when=Gtk.DropDown.new_from_strings(["5 分钟后","15 分钟后","1 小时后","指定日期和时间"])
     due=Gtk.Entry(placeholder_text="例如 2027-01-02T09:30:00+08:00",hexpand=True)
@@ -29,10 +28,10 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
     time_box.append(when);time_box.append(due)
     repeat=Gtk.SpinButton.new_with_range(0,44640,1);repeat.set_value(0)
     channel=Gtk.DropDown.new_from_strings(["系统通知","灵动岛（需已开启）"])
-    for i,(key,label,widget) in enumerate([("title","名称",title),("due","提醒时间",time_box),
+    for i,(_key,label,widget) in enumerate([("title","名称",title),("due","提醒时间",time_box),
                                            ("repeat","重复间隔（分钟，0为一次）",repeat),("channel","通知途径",channel)]):
         form.attach(Gtk.Label(label=label,xalign=0,wrap=True),0,i,1,1)
-        form.attach(widget,1,i,1,1);fields[key]=widget
+        form.attach(widget,1,i,1,1)
     status=Gtk.Label(label="按「刷新提醒」查看已安排的提醒。",xalign=0,wrap=True)
     buttons=Gtk.Box(spacing=6);card.append(buttons);card.append(status)
     list_box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=6);card.append(list_box)
@@ -73,17 +72,19 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
             render()
             return False
         def read():
+            saved=False
             try:
                 if action!="reminder_list":
                     out=rpc("execution_hub",action,payload,timeout=5)
                     if not out.get("ok"):
                         raise ValueError("提醒操作未确认："+str(out.get("error","拒绝"))[:160])
+                    saved=True
                 rows=rpc("execution_hub","reminder_list",{"limit":20,"offset":page_offset},timeout=5)
                 if not rows.get("ok") or "total" not in rows.get("result",{}):
-                    raise ValueError(("操作已保存；" if action!="reminder_list" else "")+"无法读取此页，请确认核心已更新后刷新。")
+                    raise ValueError("无法读取此页，请确认核心已更新后刷新。")
                 GLib.idle_add(consume,rows.get("result",{}),"")
             except Exception as e:
-                GLib.idle_add(consume,{},"未确认："+str(e)[:180])
+                GLib.idle_add(consume,{},("操作已保存，请刷新核对；" if saved else "未确认：")+str(e)[:180])
         Thread(target=read,daemon=True).start()
 
     def create():
@@ -100,7 +101,7 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
             r=repeat.get_value_as_int() or None
             c=["desktop","island"][channel.get_selected()]
             payload={"id":str(uuid4()),"title":t,"due_at":d.isoformat(),"repeat_minutes":r,"channel":c,"confirmed":True}
-            confirm(f"{t}\n{d.isoformat()} · "+(f"每 {r} 分钟" if r else "一次")+"\n仅"+("灵动岛" if c=="island" else "系统")+"状态通知，不含名称或正文。",
+            confirm(f"{t}\n{d.astimezone():%Y-%m-%d %H:%M:%S %Z (%z)} · "+(f"每 {r} 分钟" if r else "一次")+"\n仅"+("灵动岛" if c=="island" else "系统")+"状态通知，不含名称或正文。",
                     lambda:job("reminder_create",payload))
         except (ValueError,IndexError) as e:status.set_text(str(e))
     def action(item,kind,label,ask=False):
