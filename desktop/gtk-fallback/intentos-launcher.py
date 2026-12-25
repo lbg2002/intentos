@@ -952,6 +952,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.activation_epoch = 0
             self.draft_revision = 0
             self.quit_dialog = None
+            self._active_path_chooser = None
             self.screen_locked = False
             try:
                 from quick_chat_notifications import TurnNotifications
@@ -1551,6 +1552,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             if self.quit_dialog:
                 self.quit_dialog.response(Gtk.ResponseType.CANCEL)
             self.activation_epoch += 1
+            if self._active_path_chooser is not None:
+                chooser, self._active_path_chooser = self._active_path_chooser, None
+                chooser.destroy()
             self.quick_surface.hide_choices()
             self.win.set_visible(False)
             return True
@@ -2716,10 +2720,16 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _qc_choose_hint_file(self):
             """Reference only: never read the file or submit on completion."""
+            if self._active_path_chooser is not None:
+                return
             chooser = Gtk.FileChooserNative.new("插入文件路径（不读取内容）", self.win,
                                                 Gtk.FileChooserAction.OPEN, "插入路径", "取消")
+            self._active_path_chooser = chooser
             old = (self.session_id, self.incognito, self.activation_epoch)
             def picked(d, response):
+                if self._active_path_chooser is not d:
+                    return
+                self._active_path_chooser = None
                 f = d.get_file() if response == Gtk.ResponseType.ACCEPT else None
                 d.destroy()
                 self._qc_insert_file_reference(old, f.get_path() if f else None)

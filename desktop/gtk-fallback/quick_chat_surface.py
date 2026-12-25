@@ -339,7 +339,9 @@ class QuickSurface:
             and not self.a.composing
             and not self.settings_open
             and not self.pop.get_visible()
-            and not any(w is not win and w.get_transient_for() is win for w in self.a.get_windows())
+            and not getattr(self.a, "_active_path_chooser", None)
+            and not any(w is not win and w.get_visible() and w.get_transient_for() is win
+                        for w in Gtk.Window.list_toplevels())
         ):
             self.a._hide_window()
         self.focused = False
