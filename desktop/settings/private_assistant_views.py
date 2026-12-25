@@ -363,7 +363,7 @@ def add_recent_panel(app,Gtk,GLib,page,rpc):
             if not isinstance(data,dict):
                 status.set_text("历史结果格式无法确认。");return
             st=data.get("status")
-            message={"disabled":"元数据权限关闭；未读取。","no_scope":"未授权可检索的目录；未读取。","unavailable":"历史记录不可用。","empty":"没有匹配记录，不代表文件不存在。","privacy_blocked":"当前隐私模式禁止读取最近记录。","ok":"已按当前授权检索。"} 
+            message={"disabled":"元数据权限关闭；未读取。","no_scope":"未授权可检索的目录；未读取。","unavailable":"历史记录不可用。","empty":"没有匹配记录，不代表文件不存在。","privacy_blocked":"当前隐私模式禁止读取最近记录。","ok":"已按当前授权检索。"}
             status.set_text(message.get(st,"历史状态未确认。")+(" 记录可能不完整或已截断。" if data.get("may_be_incomplete") or data.get("matches_truncated") else ""))
             names={"ubuntu_xbel_visit":"Ubuntu XBEL · 访问时间","ubuntu_xbel_recorded":"Ubuntu XBEL · 记录时间（非确切打开）","intentos_confirmed_open":"IntentOS · 已确认打开"}
             files=(data.get("files") or [])[:50]

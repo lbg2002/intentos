@@ -13,7 +13,7 @@ trap 'kill "$cmp" 2>/dev/null || true' EXIT
 for n in $(seq 1 100);do test -S "$XDG_RUNTIME_DIR/qa" && break;kill -0 "$cmp";sleep .1;done
 mkdir -p /lab/base/config /lab/home/local-doc-fixture
 printf 'authorized_directories=["/lab/home/local-doc-fixture"]\n' > /lab/base/config/config.toml
-/candidate/intentosd --base-dir /lab/base --repo-root /source --no-web >/lab/core.log 2>&1 & 
+/candidate/intentosd --base-dir /lab/base --repo-root /source --no-web >/lab/core.log 2>&1 &
 daemon=$!
 trap 'kill "$daemon" "$cmp" 2>/dev/null || true' EXIT
 for n in $(seq 1 100);do test -S /lab/base/run/ui.sock && break;kill -0 "$daemon";sleep .1;done
