@@ -130,7 +130,11 @@ def build_update_page(app, Gtk, Gio, GLib, backend=None):
             state["file"]=Path(path)
             progressbar.set_fraction(1); progressbar.set_text("完整性校验已通过")
             status.set_text("文件已下载并校验")
-            detail.set_text("尚未安装。请在任务及审批结束、退出程序后打开下载目录，根据发行说明使用系统安装工具完成更新。")
+            if str(info.get("asset","")).endswith(".deb"):
+                guide="打开下载目录，使用系统软件安装器安装 DEB。"
+            else:
+                guide="打开下载目录，按照官方发行页的用户级安装说明操作；本页面不会解压或运行安装脚本。"
+            detail.set_text("尚未安装。请先结束任务与待审批，退出程序后再"+guide)
             locate.set_visible(True)
         run(work,done,"正在下载并校验…")
     def cancel(*_):

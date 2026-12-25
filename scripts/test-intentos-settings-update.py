@@ -17,7 +17,9 @@ def installed_state():
 def check_update(installed=None,cancel=None):
     calls.append("check")
     if mode[0]=="failure": raise RuntimeError("模拟：网络不可用")
-    if mode[0]=="available": return {"status":"available","version":"0.4.0","message":"模拟：有新版本，尚未下载","asset":"fixture.deb"}
+    if mode[0] in ("available","user"):
+        asset="fixture.tar.gz" if mode[0]=="user" else "fixture.deb"
+        return {"status":"available","version":"0.4.0","message":"模拟：有新版本，尚未下载","asset":asset}
     return {"status":"current","version":"0.3.1","message":"模拟：没有更高正式版","asset":None}
 def download_update(checked,cancel=None,progress=None):
     calls.append("download")
@@ -25,7 +27,7 @@ def download_update(checked,cancel=None,progress=None):
         assert cancel.wait(timeout=2)
         raise RuntimeError("fixture cancelled")
     progress(100,100)
-    return Path(os.getenv("HOME"))/"synthetic-only"/"fixture.deb"
+    return Path(os.getenv("HOME"))/"synthetic-only"/checked["asset"]
 fixture.installed_state=installed_state
 fixture.check_update=check_update
 fixture.download_update=download_update
@@ -75,12 +77,16 @@ def proof(app,win,stack):
     mode[0]="available";check()
     ctl["download"].emit("clicked");ctl["confirm"].emit("clicked");spin(settled)
     assert "已下载并校验" in ctl["status"].get_text() and ctl["locate"].get_visible()
+    assert "DEB" in ctl["detail"].get_text()
+    mode[0]="user";check()
+    ctl["download"].emit("clicked");ctl["confirm"].emit("clicked");spin(settled)
+    assert "用户级安装" in ctl["detail"].get_text() and ctl["state"]["file"].suffix==".gz"
     # Native navigation: select an old page then a new page, verify both directions.
     row=app._navigation_rows["permissions"];row.get_parent().select_row(row)
     assert stack.get_visible_child_name()=="permissions"
     row=app._navigation_rows["interaction"];row.get_parent().select_row(row)
     assert stack.get_visible_child_name()=="interaction"
     assert row.grab_focus()
-    assert calls.count("download")==2
+    assert calls.count("download")==3
     print("13 grouped native pages; explicit-check/current/error/consent/cancel/verified UI fixture: passed")
 sys.exit(src["run_settings_ui"](smoke_ui=True, inspect_ui=proof))
