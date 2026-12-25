@@ -3440,7 +3440,7 @@ pub fn finalize_completed_turn_outcome(
     let (task_status, task_status_str, completed_steps, unresolved_goals, recovery_required) =
         evaluate_turn_goal_evidence(core, user_text, execution_mode, None, effect_ledger);
     if effective_privacy == PrivacySessionPolicy::Standard && let Some(target)=&effect_ledger.outbound_target {
-        if data_class == DataClass::Public && effect_ledger.records().is_empty() &&
+        if data_class == DataClass::Public && taints.iter().all(|t| matches!(t,Taint::User | Taint::System)) && effect_ledger.records().is_empty() &&
             effect_ledger.tool_steps_json.is_empty() && effect_ledger.task_steps.is_empty() &&
             effect_ledger.adapter_actions.is_empty() && effect_ledger.chat_only_blocked_tools.is_empty() &&
             effect_ledger.trace_dots.iter().all(|d| d.kind!="memory") &&
