@@ -18,6 +18,7 @@ pub mod context_compressor;
 pub mod conversational_entities;
 pub mod document_outline;
 pub mod long_term_habits;
+pub(crate) mod recent_chat;
 pub mod recent_files;
 pub mod schema_and_db;
 pub mod session_rag;

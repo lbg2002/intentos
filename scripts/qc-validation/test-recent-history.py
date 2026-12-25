@@ -152,6 +152,20 @@ try:
     route=rpc("submit_intent",{"text":"最近的文件","session_id":"recent-fixture"})
     assert "file.recent_opened" in json.dumps(route) and files["new"].name in json.dumps(route),(route,)
     result["deterministic_route"]="file.recent_opened"
+    # The common questions must work even with no provider and no egress consent.
+    def local_question(text,**more):
+        before=len(cases)
+        res=module("backend_bridge","send_quick_chat_turn",dict(text=text, session_id="ses_local_history_fixture",turn_id=uuid.uuid4().hex,**more))
+        assert res["backend_used"]=="local-recent-history" and len(cases)==before,res
+        return res
+    day=(now-timedelta(days=3)).astimezone().date().isoformat()
+    direct=local_question(f"列出我{day}打开的 PDF 文件",force_cli=True)
+    msg=direct["reply_markdown"].replace(chr(92),"")
+    assert direct["history_status"]=="ok" and files["old"].name in msg
+    assert all(files[k].name not in msg for k in ("new","word","mtime_only","outside","secret","private"))
+    assert local_question("最近打开的 PDF",incognito=True)["history_status"]=="privacy_blocked"
+    assert local_question("最近打开的 PDF",allow_broker_tools=False)["history_status"]=="chat_only"
+    result["offline_user_turn"]={"correct_local_calendar_day_and_pdf":True,"excluded_mtime":True,"upstream_requests":0,"strict_and_chat_only_declined":True}
     # Model-selected tool through the actual GTK prompt sender (not direct tool calls).
     import gi
     gi.require_version("Gtk","4.0")

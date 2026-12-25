@@ -572,21 +572,10 @@ impl IntentRouter {
             });
         }
 
-        if matches!(
-            t,
-            "最近的文件"
-                | "最近文件"
-                | "最近文档"
-                | "查看最近文件"
-                | "最近打开的文件"
-                | "最近使用的文件"
-                | "查看最近打开的文件"
-                | "recent files"
-                | "recently opened files"
-        ) {
+        if let Some(arguments) = crate::memory_hub::recent_chat::query(t) {
             return Some(RoutedIntent::ExecuteL0 {
                 capability_id: "file.recent_opened".into(),
-                arguments: json!({"limit":10}),
+                arguments,
                 summary: "列出已授权的系统最近使用文件元数据".into(),
             });
         }

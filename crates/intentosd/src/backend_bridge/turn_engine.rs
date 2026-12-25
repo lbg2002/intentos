@@ -659,6 +659,22 @@ async fn send_quick_chat_turn_with_options_in_scope(
     let mut turn_guard = ActiveTurnDropGuard::new(turn_handle.clone());
     turn_handle.emit_event(AgentEventKind::Started);
 
+    // A direct history question can be answered locally even without an online model.
+    // Never cache a private list in a reusable turn receipt or future prompt.
+    if let Some(args) = crate::memory_hub::recent_chat::query(&text) {
+        let (message,status) = if !allow_broker_tools {
+            ("此会话为仅对话模式，未查询系统最近文件。".to_owned(), "chat_only".to_owned())
+        } else {
+            let data = crate::memory_hub::recent_files::query_recently_opened_files(
+                core, &args, privacy == PrivacySessionPolicy::Standard)?;
+            (crate::memory_hub::recent_chat::render(&data), data["status"].as_str().unwrap_or("unavailable").to_owned())
+        };
+        let response = json!({"turn_id":turn_id,"session_id":session.session_id,"status":"completed","request_status":"finished","task_status":"succeeded","backend_used":"local-recent-history","model_used":"","reply_markdown":message,"reply":message,"trace_dots":[],"memory_hits":[],"history_status":status,"pending_approval":null,"privacy_policy":privacy});
+        turn_guard.mark_completed();
+        complete_turn_atomic(&turn_handle,response.clone(),false);
+        return Ok(response);
+    }
+
     // Explicit direct-user memory commands are local transactions, before any
     // provider discovery, outbound model call, or generic tool execution.
     let memory_command = crate::memory_identity::forget_command(&text).or_else(|| {
