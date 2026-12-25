@@ -1,5 +1,5 @@
 """Only explicit user actions access the local notification-only reminder store."""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Thread
 from uuid import uuid4
 
@@ -21,10 +21,15 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
     card.append(form)
     fields={}
     title=Gtk.Entry(placeholder_text="提醒事项",hexpand=True,max_length=160)
-    due=Gtk.Entry(text=(datetime.now().astimezone()+timedelta(minutes=5)).isoformat(timespec="seconds"),hexpand=True)
+    when=Gtk.DropDown.new_from_strings(["5 分钟后","15 分钟后","1 小时后","指定日期和时间"])
+    due=Gtk.Entry(placeholder_text="例如 2027-01-02T09:30:00+08:00",hexpand=True)
+    due.set_visible(False)
+    when.connect("notify::selected",lambda w,*_:due.set_visible(w.get_selected()==3))
+    time_box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=5)
+    time_box.append(when);time_box.append(due)
     repeat=Gtk.SpinButton.new_with_range(0,44640,1);repeat.set_value(0)
     channel=Gtk.DropDown.new_from_strings(["系统通知","灵动岛（需已开启）"])
-    for i,(key,label,widget) in enumerate([("title","名称",title),("due","到期时间（含时区）",due),
+    for i,(key,label,widget) in enumerate([("title","名称",title),("due","提醒时间",time_box),
                                            ("repeat","重复间隔（分钟，0为一次）",repeat),("channel","通知途径",channel)]):
         form.attach(Gtk.Label(label=label,xalign=0,wrap=True),0,i,1,1)
         form.attach(widget,1,i,1,1);fields[key]=widget
@@ -32,7 +37,7 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
     buttons=Gtk.Box(spacing=6);card.append(buttons);card.append(status)
     list_box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=6);card.append(list_box)
     nav=Gtk.Box(spacing=6);card.append(nav)
-    state={"busy":False,"items":[],"offset":0}
+    state={"busy":False,"items":[],"offset":0,"total":0}
 
     def clear(container):
         while container.get_first_child() is not None: container.remove(container.get_first_child())
@@ -53,6 +58,7 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
 
     def job(action,payload):
         if state["busy"]:return
+        page_offset=state["offset"]
         state["busy"]=True
         card.set_sensitive(False)
         def consume(data,error):
@@ -61,7 +67,9 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
             if error:
                 status.set_text(error); return False
             state["items"]=data.get("reminders",[])
-            status.set_text(f"已读回 {len(state['items'])} 项。"+("" if data.get("scheduler_active") else " 调度器未启动。"))
+            state["total"]=data["total"]
+            state["offset"]=data["offset"]
+            status.set_text(f"共 {state['total']} 项。"+("" if data.get("scheduler_active") else " 调度器未启动。"))
             render()
             return False
         def read():
@@ -70,8 +78,9 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
                     out=rpc("execution_hub",action,payload,timeout=5)
                     if not out.get("ok"):
                         raise ValueError("提醒操作未确认："+str(out.get("error","拒绝"))[:160])
-                rows=rpc("execution_hub","reminder_list",{},timeout=5)
-                if not rows.get("ok"):raise ValueError("提醒列表不可用，请刷新确认。")
+                rows=rpc("execution_hub","reminder_list",{"limit":20,"offset":page_offset},timeout=5)
+                if not rows.get("ok") or "total" not in rows.get("result",{}):
+                    raise ValueError(("操作已保存；" if action!="reminder_list" else "")+"无法读取此页，请确认核心已更新后刷新。")
                 GLib.idle_add(consume,rows.get("result",{}),"")
             except Exception as e:
                 GLib.idle_add(consume,{},"未确认："+str(e)[:180])
@@ -80,7 +89,13 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
     def create():
         try:
             t=title.get_text().strip()
-            d=datetime.fromisoformat(due.get_text().strip().replace("Z","+00:00"))
+            choice=when.get_selected()
+            # Compute relative deadlines now, not when the settings window opened.
+            # Use UTC elapsed time then convert back for a correct offset across DST.
+            if choice < 3:
+                d=(datetime.now(timezone.utc)+timedelta(minutes=(5,15,60)[choice])).astimezone().replace(microsecond=0)
+            else:
+                d=datetime.fromisoformat(due.get_text().strip().replace("Z","+00:00"))
             if not t or d.tzinfo is None or d<=datetime.now().astimezone():raise ValueError("请输入有效名称和未来的含时区时间。")
             r=repeat.get_value_as_int() or None
             c=["desktop","island"][channel.get_selected()]
@@ -98,9 +113,8 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
         items=state["items"]
         if not items:
             list_box.append(Gtk.Label(label="没有已安排的提醒",xalign=0));return
-        state["offset"]=min(state["offset"],max(0,((len(items)-1)//20)*20))
         start=state["offset"]
-        for item in items[start:start+20]:
+        for item in items:
             row=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4)
             row.append(Gtk.Label(label=("● " if item.get("unread") else "")+str(item["title"]),xalign=0,wrap=True,selectable=True))
             try: h=datetime.fromisoformat(item["due_at"]).astimezone().strftime("%Y-%m-%d %H:%M %Z")
@@ -118,9 +132,9 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
             row.append(actions);list_box.append(row)
             list_box.append(Gtk.Separator())
         def move(delta):
-            state["offset"]+=delta;render()
+            state["offset"]=start+delta;job("reminder_list",{})
         if start:button(nav,"上一页",lambda:move(-20))
-        nav.append(Gtk.Label(label=f"{start+1}–{min(start+20,len(items))} / {len(items)}"))
-        if start+20<len(items):button(nav,"下一页",lambda:move(20))
+        nav.append(Gtk.Label(label=f"{start+1}–{start+len(items)} / {state['total']}"))
+        if start+len(items)<state["total"]:button(nav,"下一页",lambda:move(20))
     button(buttons,"新建提醒",create)
     button(buttons,"刷新提醒",lambda:job("reminder_list",{}))

@@ -110,7 +110,7 @@ pub fn handle(core: &IntentOsCore, action: &str, payload: &Value) -> Result<Valu
         .as_object()
         .ok_or_else(|| anyhow!("提醒参数必须为对象"))?;
     let keys: &[&str] = match action {
-        "reminder_list" => &[],
+        "reminder_list" => &["offset", "limit"],
         "reminder_create" => &[
             "id",
             "title",
@@ -129,15 +129,48 @@ pub fn handle(core: &IntentOsCore, action: &str, payload: &Value) -> Result<Valu
     let path = core.paths.state_db_path();
     let mut db = connection(&path)?;
     if action == "reminder_list" {
-        if !exists(&db)? {
-            return Ok(json!({"reminders":[],"scheduler_active":wake(&path).is_some()}));
+        // Legacy clients retain their full, bounded result. Native settings explicitly
+        // negotiates a small page: counting and fetching share one SQLite snapshot.
+        let page = obj.contains_key("offset") || obj.contains_key("limit");
+        let size = if page {
+            match obj.get("limit") {
+                None => 20,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (1..=100).contains(n))
+                    .ok_or_else(|| anyhow!("提醒页大小须为1–100"))?,
+            }
+        } else {
+            1000
+        };
+        let requested = match obj.get("offset") {
+            None => 0,
+            Some(v) => v
+                .as_u64()
+                .filter(|n| *n <= 1000)
+                .ok_or_else(|| anyhow!("提醒页偏移须为0–1000"))?,
+        };
+        let tx = db.transaction()?;
+        let (rows, total, start) = if exists(&tx)? {
+            let total: u64 =
+                tx.query_row("SELECT COUNT(*) FROM local_reminders_v1", [], |r| r.get(0))?;
+            let start = (requested / size).min(total.saturating_sub(1) / size) * size;
+            let mut st = tx.prepare("SELECT id,title,due,repeat_min,channel,status,last_result,unread,occurrence,created
+                FROM local_reminders_v1 ORDER BY unread DESC,CASE status WHEN 'pending' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,due ASC,id LIMIT ?1 OFFSET ?2")?;
+            let rows = st
+                .query_map(params![size, start], row_json)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            (rows, total, start)
+        } else {
+            (Vec::new(), 0, 0)
+        };
+        tx.commit()?;
+        let mut out = json!({"reminders":rows,"scheduler_active":wake(&path).is_some()});
+        if page {
+            out["total"] = json!(total);
+            out["offset"] = json!(start);
         }
-        let mut st=db.prepare("SELECT id,title,due,repeat_min,channel,status,last_result,unread,occurrence,created
-        FROM local_reminders_v1 ORDER BY unread DESC,CASE status WHEN 'pending' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,due ASC,id LIMIT 1000")?;
-        let vals = st
-            .query_map([], row_json)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        return Ok(json!({"reminders":vals,"scheduler_active":wake(&path).is_some()}));
+        return Ok(out);
     }
     // A local CLI must reach the existing daemon, not silently embed a dormant scheduler.
     let notifier =
