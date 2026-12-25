@@ -26,8 +26,8 @@ def serving(src):
     finally:p.terminate();p.wait(8)
 def rpc(method,**params):
     with socket.socket(socket.AF_UNIX) as s:
-        s.settimeout(5);s.connect(str(base/'run/ui.sock'));s.sendall((json.dumps(dict(id=uuid.uuid4().hex,method=method,params=params))+'\n').encode())
-        r=json.loads(s.makefile('rb').readline());assert r['ok'],method
+        s.settimeout(5);s.connect(str(base/'run/ui.sock'));s.sendall((json.dumps(dict(id=uuid.uuid4().hex,method=method,**({'params':params} if params else {})))+'\n').encode())
+        r=json.loads(s.makefile('rb').readline());assert r['ok'],(method,r.get('error'))
         return r['result']
 def scope():
     return tomllib.loads((base/'config/config.toml').read_text())['authorized_directories']
