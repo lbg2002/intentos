@@ -1,0 +1,21 @@
+#!/bin/bash
+# Two separate process samples; never uses the person's Wayland display, bus, files or accounts.
+set -euo pipefail
+repo=$(realpath "${1:?frozen checkout}"); bin=$(realpath "${2:?intentosd}"); run=$(realpath -m "${3:?new evidence directory}")
+mkdir -m700 "$run";mkdir -m700 "$run"/{run,home}
+cat > "$run/check" <<'INNER'
+#!/bin/bash
+set -euo pipefail
+export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=memory GDK_BACKEND=wayland NO_AT_BRIDGE=1 LIBGL_ALWAYS_SOFTWARE=1 GTK_USE_PORTAL=0 GSK_RENDERER=cairo GIO_USE_VFS=local WAYLAND_DISPLAY=private-idle
+dbus-update-activation-environment DBUS_SYSTEM_BUS_ADDRESS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP WAYLAND_DISPLAY GDK_BACKEND GSETTINGS_BACKEND
+gnome-shell --headless --wayland --no-x11 --virtual-monitor=1280x800 --wayland-display="$WAYLAND_DISPLAY" >/fixture/compositor.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+for i in $(seq 1 150); do test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break; kill -0 "$pid"; sleep .1; done
+sleep 1
+for state in no-window hidden; do
+  /usr/bin/python3 /source/scripts/qc-validation/measure-idle-state.py /binary/intentosd /source "$state" "/fixture/$state" --count 31 --interval 1
+done
+INNER
+chmod 700 "$run/check"
+exec timeout 150 bwrap --unshare-net --unshare-pid --unshare-ipc --new-session --die-with-parent --clearenv --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --dir /home --ro-bind "$repo" /source --dir /binary --ro-bind "$bin" /binary/intentosd --bind "$run" /fixture --setenv HOME /fixture/home --setenv XDG_RUNTIME_DIR /fixture/run --setenv LANG C.UTF-8 --setenv PATH /usr/bin:/bin --setenv QC_ISOLATED_DESKTOP 1 --chdir /fixture dbus-run-session -- /fixture/check
