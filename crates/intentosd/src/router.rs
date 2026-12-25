@@ -423,7 +423,7 @@ impl IntentRouter {
 
     pub(crate) fn try_route_explicit_memory(&self, text: &str) -> Option<RoutedIntent> {
         let raw = crate::memory_identity::remember_fact(text)?;
-        let classified = crate::memory_identity::classify_fact(raw);
+        let classified = crate::memory_identity::classify_command(text, raw);
         let fact = raw
             .trim()
             .trim_end_matches(['。', '！', '!', '；', ';'])

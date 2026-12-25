@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_v0_1_shell.sql");
+const MIGRATION_0006: &str = include_str!("../migrations/0006_local_memory_scope.sql");
 const MIGRATION_0005: &str = include_str!("../migrations/0005_explicit_memory_turns.sql");
 const MIGRATION_0004: &str = include_str!("../migrations/0004_memory_order.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_v0_2_step_ledger.sql");
@@ -261,6 +262,12 @@ impl StateDb {
             )?;
             tx.commit()?;
         }
+        if current_ver < 6 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(MIGRATION_0006)?;
+            tx.execute("INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (6, ?1)", params![Utc::now().to_rfc3339()])?;
+            tx.commit()?;
+        }
         let db = Self {
             conn: Mutex::new(conn),
         };
@@ -278,6 +285,7 @@ impl StateDb {
         conn.execute_batch(MIGRATION_0003)?;
         conn.execute_batch(MIGRATION_0004)?;
         conn.execute_batch(MIGRATION_0005)?;
+        conn.execute_batch(MIGRATION_0006)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -802,7 +810,7 @@ impl StateDb {
                 "此记忆已被明确遗忘；不能从旧任务候选复活，请新发起明确保存请求。"
             );
             anyhow::ensure!(
-                !crate::memory_identity::is_identity(subject),
+                !crate::memory_identity::is_identity(subject) && !crate::memory_identity::protected_slot(subject),
                 "身份字段仅接受当前用户直接明确写入或设置编辑"
             );
         }
@@ -870,6 +878,22 @@ impl StateDb {
         Ok(id)
     }
 
+    /// Local review: filter before LIMIT. Never use this to enlarge model context.
+    pub(crate) fn local_memory_page(&self, query: &crate::memory_identity::ScopedLookup) -> anyhow::Result<Vec<(String,String,String)>> {
+        use crate::memory_identity::ScopedLookup::*;
+        let (sql,arg): (&str,Option<&str>) = match query {
+            Project(key) => ("SELECT id,subject,substr(value,1,201) FROM memories WHERE status='active' AND scope_kind='project' AND scope_id=?1 ORDER BY updated_at DESC,id DESC LIMIT 9",Some(key)),
+            Field(key) => ("SELECT id,subject,substr(value,1,201) FROM memories WHERE status='active' AND subject=?1 ORDER BY updated_at DESC,id DESC LIMIT 1",Some(key)),
+            Preferences => ("SELECT id,subject,substr(value,1,201) FROM memories WHERE status='active' AND (subject GLOB 'preference.*' OR subject='user.preference') ORDER BY updated_at DESC,id DESC LIMIT 9",None),
+            Invalid => anyhow::bail!("请提供一个明确的项目名"),
+        };
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(arg))?;
+        let mut out = Vec::new();
+        while let Some(r)=rows.next()? { out.push((r.get(0)?,r.get(1)?,r.get(2)?)); }
+        Ok(out)
+    }
     pub fn list_active_memories(&self) -> anyhow::Result<Vec<(String, String, String)>> {
         let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();

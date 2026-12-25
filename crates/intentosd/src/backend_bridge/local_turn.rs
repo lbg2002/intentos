@@ -41,6 +41,31 @@ pub(super) fn respond(
 
     // Explicit direct-user memory commands are local transactions, before any
     // provider discovery, outbound model call, or generic tool execution.
+    if let Some(query) = crate::memory_identity::local_scope_query(text) {
+        let (ok,msg) = if privacy != PrivacySessionPolicy::Standard || cancelled {
+            (false, "当前隐私会话或已取消的回合不读取长期记忆。".to_string())
+        } else {
+            match core.state_db.local_memory_page(&query) {
+                Err(_) => (false,"未能查询本机记忆，请检查项目名称或本机存储。".to_string()),
+                Ok(rows) if rows.is_empty() => (true,"本机没有保存此范围内的记忆。".to_string()),
+                Ok(rows) => {
+                    let mut lines = Vec::new();
+                    for (id,subject,value) in rows.iter().take(8) {
+                        let mut preview:String = value.chars().take(200).collect();
+                        if value.chars().count()>200 { preview.push('…'); }
+                        let kind = if crate::memory_identity::protected_slot(subject) { "当前" } else { "备注" };
+                        lines.push(format!("〔{kind}〕{preview}（{id}）"));
+                    }
+                    if rows.len()>8 { lines.push("仅展示最近8条；其余未删除。".to_string()); }
+                    (true,lines.join("\n"))
+                }
+            }
+        };
+        return Ok(Some(json!({"turn_id":turn_id,"session_id":session.session_id,"status":if ok{"completed"}else{"failed"},
+            "request_status":"finished","task_status":if ok{"succeeded"}else{"failed"},"backend_used":"local-memory",
+            "model_used":"","reply_markdown":msg,"reply":msg,"trace_dots":[],"memory_hits":[],
+            "memory_operation":{"action":"local_scoped_lookup","verified":ok},"pending_approval":null,"privacy_policy":privacy})));
+    }
     if let Some(fields) = crate::memory_identity::local_identity_query(text) {
         let (ok, message) = if privacy != PrivacySessionPolicy::Standard {
             (false, "当前隐私会话不读取已保存的身份。".to_owned())
@@ -87,7 +112,7 @@ pub(super) fn respond(
     let memory_command = crate::memory_identity::forget_command(text).or_else(|| {
         let raw = crate::memory_identity::remember_fact(text)?;
         Some(
-            crate::memory_identity::classify_fact(raw).map(|(subject, value)| {
+            crate::memory_identity::classify_command(text, raw).map(|(subject, value)| {
                 // Preserve mature file association parsing without authorizing any launch.
                 if let Some(crate::router::RoutedIntent::SaveExplicitMemory { subject, value }) =
                     core.router.try_route_explicit_memory(text)

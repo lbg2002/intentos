@@ -1,6 +1,6 @@
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
-import os,json,uuid,time,socket,subprocess,threading,signal
+import sys,os,json,uuid,time,socket,subprocess,threading,signal
 home=Path('/lab/home');base=Path('/lab/base');captures=[]
 assert Path.home()==home and Path('/proc/1/comm').read_text().strip()=='bwrap'
 a,b='QA_OWNER_VARIANT_A9','QA_OWNER_VARIANT_B8'
@@ -73,6 +73,9 @@ try:
  rr=assert_local('我叫什么名字？',None,b)
  assert a not in rr.get('reply_markdown','')
  assert not captures,('unexpected calls',captures)
+ if len(sys.argv)>1 and sys.argv[1] in ('scoped','baseline-scoped'):
+  import runpy
+  runpy.run_path('/lab/scoped-memory.py',init_globals=dict(globals()))
  print('PASS: one DB, three restarts, cross ZCode→HTTP→ZCode→HTTP, fresh session each turn, default-local recall, replace, forget and no HTTP request.')
 finally:
  if proc.poll() is None:proc.terminate();proc.wait(8)

@@ -14,6 +14,10 @@ fn fingerprint(s: &str) -> String {
 pub(crate) fn remember_fact(text: &str) -> Option<&str> {
     let t = text.trim();
     [
+        "请更新记忆：",
+        "请更新记忆:",
+        "更新记忆：",
+        "更新记忆:",
         "请长期记住",
         "请你记住",
         "请记住",
@@ -34,6 +38,21 @@ fn normalize(fact: &str) -> &str {
     fact.trim()
         .trim_end_matches(['。', '！', '!', '；', ';'])
         .trim()
+}
+
+pub(crate) fn classify_command(text: &str, fact: &str) -> anyhow::Result<(String, String)> {
+    let pair = classify_fact(fact)?;
+    if text
+        .trim_start()
+        .trim_start_matches('请')
+        .starts_with("更新记忆")
+    {
+        anyhow::ensure!(
+            is_identity(&pair.0) || protected_slot(&pair.0),
+            "无法确定要更新哪条记忆。请指定身份、回复语言、界面主题、项目当前阶段或下一步；其他记忆请在设置中按ID修改。"
+        );
+    }
+    Ok(pair)
 }
 
 pub(crate) fn classify_fact(fact: &str) -> anyhow::Result<(String, String)> {
@@ -94,27 +113,37 @@ pub(crate) fn classify_fact(fact: &str) -> anyhow::Result<(String, String)> {
             return Ok((subject.into(), v.into()));
         }
     }
+    for (label, key) in PREF_SLOTS {
+        for prefix in [format!("我的{label}是"), format!("{label}：")] {
+            if let Some(v) = text.strip_prefix(&prefix) {
+                let v = single_value(v)?;
+                return Ok((format!("preference.slot.{key}"), format!("{label}：{v}")));
+            }
+        }
+    }
     if let Some(raw) = text.strip_prefix("项目") {
-        let (project, value) = raw
+        let (name, fact) = raw
             .trim()
             .split_once(['：', ':'])
             .ok_or_else(|| anyhow::anyhow!("项目事实请用：记住项目 名称：具体事实"))?;
-        let project = project.trim();
-        let value = value.trim();
-        anyhow::ensure!(
-            !project.is_empty() && project.chars().count() <= 64 && !value.is_empty(),
-            "项目和事实不能为空"
-        );
-        let project_key = if project
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            project.to_ascii_lowercase()
-        } else {
-            fingerprint(project)[..16].to_string()
-        };
-        let key = format!("project.{}.{}", project_key, &fingerprint(value)[..24]);
-        return Ok((key, format!("项目 {}：{}", project, value)));
+        let (name, project) = project_key(name)?;
+        let fact = fact.trim();
+        anyhow::ensure!(!fact.is_empty(), "项目事实不能为空");
+        for (label, slot) in PROJECT_SLOTS {
+            for sep in ["是", "：", ":"] {
+                if let Some(v) = fact.strip_prefix(&format!("{label}{sep}")) {
+                    let v = single_value(v)?;
+                    return Ok((
+                        format!("project.{project}.slot.{slot}"),
+                        format!("项目 {name}：{label}：{v}"),
+                    ));
+                }
+            }
+        }
+        return Ok((
+            format!("project.{project}.{}", &fingerprint(fact)[..24]),
+            format!("项目 {name}：{fact}"),
+        ));
     }
     // Don't silently guess a semantic key or overwrite the generic historical
     // user.preference field. Identical explicit facts deduplicate by full hash.
@@ -124,12 +153,104 @@ pub(crate) fn classify_fact(fact: &str) -> anyhow::Result<(String, String)> {
     ))
 }
 
+// Only these unambiguous, explicitly named fields have replacement semantics.
+// Untyped user notes still accumulate. Ordinary statements never reach this parser.
+const PREF_SLOTS: &[(&str, &str)] = &[("回复语言", "reply_language"), ("界面主题", "theme")];
+const PROJECT_SLOTS: &[(&str, &str)] = &[("当前阶段", "phase"), ("下一步", "next_step")];
+
+fn single_value(v: &str) -> anyhow::Result<&str> {
+    let v = v.trim();
+    anyhow::ensure!(
+        !v.is_empty()
+            && v.chars().count() <= 160
+            && !v.contains(['，', ',', '。', ';', '；', '？', '?', '：', ':', '\n', '\r'])
+            && !v.chars().any(char::is_control),
+        "一个字段只保存一项，请将多项事实分开填写"
+    );
+    Ok(v)
+}
+
+fn project_key(project: &str) -> anyhow::Result<(&str, String)> {
+    let p = project.trim();
+    anyhow::ensure!(
+        !p.is_empty() && p.chars().count() <= 64 && !p.chars().any(char::is_control),
+        "项目名称为空、过长或含控制字符"
+    );
+    // Preserve the existing key scheme, including case-insensitive ASCII projects.
+    let id = if p
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        p.to_ascii_lowercase()
+    } else {
+        fingerprint(p)[..16].to_string()
+    };
+    Ok((p, id))
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ScopedLookup {
+    Preferences,
+    Project(String),
+    Field(String),
+    Invalid,
+}
+
+fn project_slot(raw: &str) -> Option<String> {
+    let (name, label) = raw.strip_prefix("项目")?.trim().rsplit_once("的")?;
+    let (_, key) = project_key(name).ok()?;
+    PROJECT_SLOTS
+        .iter()
+        .find(|(l, _)| *l == label.trim())
+        .map(|(_, s)| format!("project.{key}.slot.{s}"))
+}
+
+pub(crate) fn local_scope_query(raw: &str) -> Option<ScopedLookup> {
+    let q = raw.trim().trim_end_matches(['。', '？', '?']).trim();
+    if matches!(
+        q,
+        "查看我的偏好" | "我保存了哪些偏好" | "我的偏好有哪些" | "我有哪些偏好"
+    ) {
+        return Some(ScopedLookup::Preferences);
+    }
+    if let Some(name) = q
+        .strip_prefix("查看项目")
+        .and_then(|q| q.strip_suffix("的记忆"))
+    {
+        return Some(match project_key(name) {
+            Ok((_, key)) => ScopedLookup::Project(key),
+            Err(_) => ScopedLookup::Invalid,
+        });
+    }
+    if let Some(field) = q.strip_suffix("是什么") {
+        if let Some(label) = field.strip_prefix("我的") {
+            if let Some((_, key)) = PREF_SLOTS.iter().find(|(l, _)| *l == label) {
+                return Some(ScopedLookup::Field(format!("preference.slot.{key}")));
+            }
+        }
+        return project_slot(field).map(ScopedLookup::Field);
+    }
+    None
+}
+
+pub(crate) fn protected_slot(s: &str) -> bool {
+    s.starts_with("preference.slot.") || s.starts_with("project.") && s.contains(".slot.")
+}
 pub(crate) fn forget_command(text: &str) -> Option<anyhow::Result<MemoryCommand>> {
     let text = text.trim();
     let raw = ["请忘记", "忘记"]
         .into_iter()
         .find_map(|p| text.strip_prefix(p))?;
     let raw = normalize(raw.trim().trim_start_matches(['：', ':', '，', ',']));
+    let typed = project_slot(raw).or_else(|| {
+        PREF_SLOTS
+            .iter()
+            .find(|(label, _)| raw.strip_prefix("我的") == Some(*label))
+            .map(|(_, s)| format!("preference.slot.{s}"))
+    });
+    if let Some(target) = typed {
+        return Some(Ok(MemoryCommand::Forget { target }));
+    }
     let target = match raw {
         "我的名字" | "我的姓名" => "user.name",
         "我的身份" => "user.identity",
@@ -338,6 +459,32 @@ mod tests {
         assert!(remember_fact("我叫甲").is_none());
         assert!(classify_fact("我是谁？").is_err());
         assert!(forget_command("忘记全部").unwrap().is_err());
+    }
+    #[test]
+    fn scoped_explicit_fields_are_stable_and_no_ordinary_write() {
+        let key = |t: &str| classify_command(t, remember_fact(t).unwrap()).unwrap().0;
+        assert_eq!(
+            key("请记住我的回复语言是中文"),
+            key("请更新记忆：我的回复语言是法语")
+        );
+        assert_ne!(key("记住我的回复语言是中文"), key("记住我的界面主题是深色"));
+        assert_eq!(
+            key("记住项目 Alpha：当前阶段是甲"),
+            key("更新记忆：项目 ALPHA：当前阶段：乙")
+        );
+        assert_ne!(
+            key("记住项目 Alpha：下一步：甲"),
+            key("记住项目 AlphaBeta：下一步：乙")
+        );
+        assert_ne!(
+            key("记住项目 甲：下一步：甲"),
+            key("记住项目 乙：下一步：甲")
+        );
+        assert!(remember_fact("我的回复语言是法语").is_none());
+        assert!(classify_command("更新记忆：喜欢茶", "喜欢茶").is_err());
+        assert!(classify_fact("我的回复语言是中文，我的界面主题是深色").is_err());
+        assert!(local_scope_query("查看我的偏好并转发").is_none());
+        assert!(local_scope_query("汇总所有项目的记忆").is_none());
     }
     #[test]
     fn recall_excludes_unrelated_identity_legacy_and_substring_projects() {
