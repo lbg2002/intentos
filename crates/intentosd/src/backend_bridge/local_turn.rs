@@ -53,7 +53,7 @@ pub(super) fn respond(
                     for (id,subject,value) in rows.iter().take(8) {
                         let mut preview:String = value.chars().take(200).collect();
                         if value.chars().count()>200 { preview.push('…'); }
-                        let kind = if crate::memory_identity::protected_slot(subject) { "当前" } else { "备注" };
+                        let kind = if crate::memory_identity::protected_slot(subject) { "当前" } else if crate::memory_identity::legacy_slot_note(subject,value) { "旧备注，非当前字段" } else { "备注" };
                         lines.push(format!("〔{kind}〕{preview}（{id}）"));
                     }
                     if rows.len()>8 { lines.push("仅展示最近8条；其余未删除。".to_string()); }

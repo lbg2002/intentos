@@ -881,15 +881,15 @@ impl StateDb {
     /// Local review: filter before LIMIT. Never use this to enlarge model context.
     pub(crate) fn local_memory_page(&self, query: &crate::memory_identity::ScopedLookup) -> anyhow::Result<Vec<(String,String,String)>> {
         use crate::memory_identity::ScopedLookup::*;
-        let (sql,arg): (&str,Option<&str>) = match query {
-            Project(key) => ("SELECT id,subject,substr(value,1,201) FROM memories WHERE status='active' AND scope_kind='project' AND scope_id=?1 ORDER BY updated_at DESC,id DESC LIMIT 9",Some(key)),
-            Field(key) => ("SELECT id,subject,substr(value,1,201) FROM memories WHERE status='active' AND subject=?1 ORDER BY updated_at DESC,id DESC LIMIT 1",Some(key)),
-            Preferences => ("SELECT id,subject,substr(value,1,201) FROM memories WHERE status='active' AND (subject GLOB 'preference.*' OR subject='user.preference') ORDER BY updated_at DESC,id DESC LIMIT 9",None),
+        let (sql,arg,label): (&str,Option<&str>,Option<&str>) = match query {
+            Project{bucket,label} => ("SELECT id,subject,substr(value,1,201) FROM memories WHERE status='active' AND scope_kind='project' AND scope_id=?1 AND lower(substr(value,1,length(?2)))=lower(?2) ORDER BY updated_at DESC,id DESC LIMIT 9",Some(bucket),Some(label)),
+            Field(key) => ("SELECT id,subject,substr(value,1,201) FROM memories WHERE status='active' AND subject=?1 ORDER BY updated_at DESC,id DESC LIMIT 1",Some(key),None),
+            Preferences => ("SELECT id,subject,substr(value,1,201) FROM memories WHERE status='active' AND (subject GLOB 'preference.*' OR subject='user.preference') ORDER BY updated_at DESC,id DESC LIMIT 9",None,None),
             Invalid => anyhow::bail!("请提供一个明确的项目名"),
         };
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare_cached(sql)?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(arg))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(arg.into_iter().chain(label)))?;
         let mut out = Vec::new();
         while let Some(r)=rows.next()? { out.push((r.get(0)?,r.get(1)?,r.get(2)?)); }
         Ok(out)

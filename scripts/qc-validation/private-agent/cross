@@ -3,4 +3,6 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(realpath "$1")"; bin="$(realpath "$2")"; lab="$(realpath -m "$3")"; mkdir -m700 "$lab";mkdir -m700 "$lab"/{home,base,run};cp "$here/cross.py" "$lab/"
 cp "$here/scoped-memory.py" "$lab/"
-exec timeout 120 bwrap --unshare-net --unshare-pid --unshare-ipc --new-session --die-with-parent --clearenv --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --dir /home --ro-bind "$repo" /source --dir /candidate --ro-bind "$bin" /candidate/intentosd --bind "$lab" /lab --setenv HOME /lab/home --setenv XDG_RUNTIME_DIR /lab/run --setenv LANG C.UTF-8 --setenv PATH /usr/bin:/bin --chdir /lab /usr/bin/python3 /lab/cross.py "${4:-}"
+extra=()
+if [[ -n "${5:-}" ]]; then extra=(--ro-bind "$(realpath "$5")" /candidate/intentosd-old); fi
+exec timeout 120 bwrap --unshare-net --unshare-pid --unshare-ipc --new-session --die-with-parent --clearenv --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --dir /home --ro-bind "$repo" /source --dir /candidate --ro-bind "$bin" /candidate/intentosd "${extra[@]}" --bind "$lab" /lab --setenv HOME /lab/home --setenv XDG_RUNTIME_DIR /lab/run --setenv LANG C.UTF-8 --setenv PATH /usr/bin:/bin --chdir /lab /usr/bin/python3 /lab/cross.py "${4:-}"

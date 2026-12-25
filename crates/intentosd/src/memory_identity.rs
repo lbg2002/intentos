@@ -127,6 +127,7 @@ pub(crate) fn classify_fact(fact: &str) -> anyhow::Result<(String, String)> {
             .split_once(['：', ':'])
             .ok_or_else(|| anyhow::anyhow!("项目事实请用：记住项目 名称：具体事实"))?;
         let (name, project) = project_key(name)?;
+        let project = write_project_namespace(name, &project);
         let fact = fact.trim();
         anyhow::ensure!(!fact.is_empty(), "项目事实不能为空");
         for (label, slot) in PROJECT_SLOTS {
@@ -191,14 +192,25 @@ fn project_key(project: &str) -> anyhow::Result<(&str, String)> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum ScopedLookup {
     Preferences,
-    Project(String),
+    Project { bucket: String, label: String },
     Field(String),
     Invalid,
 }
 
+// An actual ASCII project can be spelled exactly like an old generated
+// 16-hex ID. Keep the indexed bucket compatible but never alias typed writes.
+fn write_project_namespace(name: &str, bucket: &str) -> String {
+    if name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+        format!("{bucket}.ascii16")
+    } else {
+        bucket.to_owned()
+    }
+}
+
 fn project_slot(raw: &str) -> Option<String> {
     let (name, label) = raw.strip_prefix("项目")?.trim().rsplit_once("的")?;
-    let (_, key) = project_key(name).ok()?;
+    let (name, key) = project_key(name).ok()?;
+    let key = write_project_namespace(name, &key);
     PROJECT_SLOTS
         .iter()
         .find(|(l, _)| *l == label.trim())
@@ -218,7 +230,10 @@ pub(crate) fn local_scope_query(raw: &str) -> Option<ScopedLookup> {
         .and_then(|q| q.strip_suffix("的记忆"))
     {
         return Some(match project_key(name) {
-            Ok((_, key)) => ScopedLookup::Project(key),
+            Ok((name, bucket)) => ScopedLookup::Project {
+                bucket,
+                label: format!("项目 {name}："),
+            },
             Err(_) => ScopedLookup::Invalid,
         });
     }
@@ -231,6 +246,29 @@ pub(crate) fn local_scope_query(raw: &str) -> Option<ScopedLookup> {
         return project_slot(field).map(ScopedLookup::Field);
     }
     None
+}
+
+/// v5 used value hashes and had no definitive current field for these notes.
+/// Preserve every original for local inspection/deletion. Do not infer a winner
+/// or replay a contradictory legacy value as a current fact to a provider.
+pub(crate) fn legacy_slot_note(subject: &str, value: &str) -> bool {
+    if subject.starts_with("preference.fact.") {
+        return PREF_SLOTS.iter().any(|(label, _)| {
+            value.starts_with(&format!("我的{label}是")) || value.starts_with(&format!("{label}："))
+        });
+    }
+    if subject.starts_with("project.") && !subject.contains(".slot.") {
+        return value
+            .strip_prefix("项目 ")
+            .and_then(|s| s.split_once('：'))
+            .is_some_and(|(_, fact)| {
+                PROJECT_SLOTS.iter().any(|(label, _)| {
+                    fact.strip_prefix(label)
+                        .is_some_and(|rest| rest.starts_with(['是', '：', ':']))
+                })
+            });
+    }
+    false
 }
 
 pub(crate) fn protected_slot(s: &str) -> bool {
@@ -350,6 +388,9 @@ pub(crate) fn selected_memories(
     let mut remaining = Vec::new();
     for row in rows {
         let subject = row.1.as_str();
+        if legacy_slot_note(subject, &row.2) {
+            continue;
+        }
         let id_topic = match subject {
             "user.name" | "identity.name" => Some(
                 user_intro
@@ -375,16 +416,21 @@ pub(crate) fn selected_memories(
                 chosen.push(row);
             }
         } else if subject.starts_with("project.") {
-            let matches = row
-                .2
-                .strip_prefix("项目 ")
-                .and_then(|s| s.split_once('：'))
-                .is_some_and(|(project, _)| named_reference(&q, project));
-            let named_match = subject
-                .strip_prefix("project.")
-                .and_then(|tail| tail.split_once('.'))
-                .is_some_and(|(id, _)| named_reference(&q, id));
-            if matches || named_match {
+            let project_label = row.2.strip_prefix("项目 ").and_then(|s| s.split_once('：'));
+            // For labeled project notes the human-readable name, not an
+            // internal hash, is the source of relevance.
+            let matches = if let Some((name, _)) = project_label {
+                named_reference(&q, name)
+            } else {
+                subject
+                    .strip_prefix("project.")
+                    .and_then(|t| t.split_once('.'))
+                    .is_some_and(|(id, _)| {
+                        !(id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                            && named_reference(&q, id)
+                    })
+            };
+            if matches {
                 remaining.push((1, row));
             }
         } else {
@@ -485,6 +531,29 @@ mod tests {
         assert!(classify_fact("我的回复语言是中文，我的界面主题是深色").is_err());
         assert!(local_scope_query("查看我的偏好并转发").is_none());
         assert!(local_scope_query("汇总所有项目的记忆").is_none());
+    }
+    #[test]
+    fn legacy_field_notes_are_not_provider_facts_even_after_forget() {
+        let rows = vec![
+            (
+                "1".into(),
+                "project.alpha.hash1".into(),
+                "项目 Alpha：当前阶段是过期阶段".into(),
+            ),
+            (
+                "2".into(),
+                "preference.fact.hash2".into(),
+                "我的回复语言是过期语言".into(),
+            ),
+            (
+                "3".into(),
+                "project.alpha.hash3".into(),
+                "项目 Alpha：保留的普通备注".into(),
+            ),
+        ];
+        let hits = selected_memories(rows, Some("Alpha 与我的偏好"), 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "3");
     }
     #[test]
     fn recall_excludes_unrelated_identity_legacy_and_substring_projects() {

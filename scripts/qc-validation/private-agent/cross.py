@@ -20,9 +20,9 @@ if "--help" in sys.argv: print("--disallowed-tools --workflow-mode --attach -p")
 if "--version" in sys.argv: print("zcode-mock 0.17.1");raise SystemExit(0)
 p=sys.stdin.read();print("fixture answer")
 ''');f.chmod(0o700)
-def start():
+def start(program="/candidate/intentosd"):
  global proc,ctrl
- proc=subprocess.Popen(['/candidate/intentosd','--no-web','--base-dir',str(base),'--repo-root','/source'],cwd=home,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ proc=subprocess.Popen([program,'--no-web','--base-dir',str(base),'--repo-root','/source'],cwd=home,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
  ctrl=base/'run/ui.sock'
  for _ in range(150):
   assert proc.poll() is None
@@ -31,6 +31,12 @@ def start():
    return
   except OSError:time.sleep(.05)
  raise RuntimeError('daemon readiness')
+def restart(program, new_base=None):
+ global base
+ proc.terminate();proc.wait(10)
+ if new_base:
+  base=Path('/lab')/new_base;base.mkdir(mode=0o700)
+ start(program)
 def rpc(op,params=None):
  req={'method':op,'id':uuid.uuid4().hex}
  if params is not None:req['params']=params

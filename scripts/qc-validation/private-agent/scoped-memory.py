@@ -30,6 +30,13 @@ else:
  local('记住我的界面主题是深色，我的回复语言是中文',ok=False)
  local('更新记忆：随口的一句话',ok=False)
  assert len(memory())==5
+ import hashlib
+ collision=hashlib.sha256('中文甲'.encode()).hexdigest()[:16]
+ local('记住项目 '+collision+'：当前阶段是QA_DISTINCT')
+ local('查看项目 中文甲 的记忆',yes=('孤立项目',),no=('QA_DISTINCT',))
+ local('查看项目 '+collision+' 的记忆',yes=('QA_DISTINCT',),no=('孤立项目',))
+ local('忘记项目 '+collision+' 的当前阶段')
+ local('项目 中文甲 的当前阶段是什么',yes=('孤立项目',),no=('QA_DISTINCT',))
  local('项目 alpha 的当前阶段是什么？',yes=('QA_NEW_PHASE',), no=('QA_OLD_PHASE','QA_REQUEST','QA_OTHER'))
  local('查看项目 中文甲 的记忆',yes=('孤立项目',),no=('QA_OTHER',))
  # Push target project beyond old global 100-row window. All inserts are synthetic and explicit.
@@ -53,4 +60,23 @@ else:
  local('我的回复语言是什么',yes=('没有保存',),no=('QA_NEW_LANG','QA_OLD_LANG'))
  local('项目 AlphaBeta 的当前阶段是什么',yes=('QA_OTHER',))
  assert not captures
+ if Path('/candidate/intentosd-old').exists():
+  restart('/candidate/intentosd-old','upgrade-db')
+  set_backend('openai')
+  local('记住项目 Alpha：当前阶段是QA_LEGACY_PHASE')
+  local('记住我的回复语言是QA_LEGACY_LANG')
+  before=memory()
+  assert len(before)==2
+  old_id=next(r['id'] for r in rpc('list_memories') if 'QA_LEGACY_PHASE' in r['value'])
+  restart('/candidate/intentosd')
+  assert memory()==before
+  local('项目 Alpha 的当前阶段是什么',yes=('没有保存',),no=('QA_LEGACY_PHASE',))
+  local('更新记忆：项目 Alpha：当前阶段是QA_CURRENT')
+  local('查看项目 Alpha 的记忆',yes=('旧备注，非当前字段','QA_LEGACY_PHASE','〔当前〕','QA_CURRENT'))
+  local('忘记项目 Alpha 的当前阶段')
+  local('项目 Alpha 的当前阶段是什么',yes=('没有保存',),no=('QA_LEGACY_PHASE','QA_CURRENT'))
+  assert memory()==before
+  local('忘记'+old_id)
+  assert len(memory())==1 and list(memory().values())==['我的回复语言是QA_LEGACY_LANG']
+  print('UPGRADE PASS: v5→v6 DB, unchanged original IDs/values, separate current+legacy, no guessing after forget, exact ID removes only selected old note.')
  print('SCOPED PASS: stable field correction, unknown/compound rejection, distinct projects, 110-row pressure, filtered cap, restart+backend switch, strict privacy, exact forgetting, zero HTTP requests.')
