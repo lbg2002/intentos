@@ -25,4 +25,4 @@ cargo test --offline --locked --workspace --no-fail-fast -- --test-threads=1 -> 
 Own PID namespace, synthetic ELF and archive tested separately: unit identity + archive + Wave3 end-to-end, 3/3.
 cargo fmt --all -- --check, cargo clippy --offline --locked --workspace --all-targets -- -D warnings -> success.
 The ignored real DSH test requires local installation and usable isolation; no paid model request was made.
-Do not infer physical desktop, real camera, keyboard, power or 24h certification from these logs.
+Do not infer physical desktop, real input methods, keyboard, power or 24h certification from these logs.
