@@ -44,6 +44,12 @@ async fn main() -> anyhow::Result<()> {
     let repo_root = args.repo_root.unwrap_or_else(detect_repo_root);
     let core = IntentOsCore::initialize(args.base_dir.as_deref(), repo_root)?;
 
+    // Existing daemon owns the notification scheduler; dormant when no user reminders exist.
+    if let Err(error) = intentosd::execution_hub::local_reminders::spawn(core.paths.state_db_path())
+    {
+        tracing::warn!("local reminder scheduler unavailable: {error}");
+    }
+
     // 1. Start Model Gateway Unix socket (`gateway.sock`) for zero-network Workers
     core.gateway
         .clone()

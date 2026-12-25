@@ -16,6 +16,7 @@
 pub mod drive_scheduler;
 pub mod e2_staging;
 pub mod grant_envelope;
+pub mod local_reminders;
 pub mod project_memory;
 pub mod skill_workflow;
 
@@ -29,6 +30,10 @@ pub async fn handle_module_rpc(
     payload: Value,
 ) -> anyhow::Result<Value> {
     match action {
+        "reminder_list" | "reminder_create" | "reminder_pause" | "reminder_resume"
+        | "reminder_cancel" | "reminder_ack" | "reminder_delete" => {
+            local_reminders::handle(core, action, &payload)
+        }
         "ping" => Ok(json!({
             "module": "execution_hub",
             "status": "ready",
