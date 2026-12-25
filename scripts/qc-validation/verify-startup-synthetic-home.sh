@@ -14,5 +14,5 @@ printf '%s\n' "$report"
 if [[ "${3:-}" == "--known-broken" ]]; then
     python3 -c 'import sys,json; r=json.load(sys.stdin); assert r["ready_ms"] is None and r["mock_hit"]' <<< "$report"
 else
-    python3 -c 'import sys,json; r=json.load(sys.stdin); assert r["ready_ms"] is not None and r["ready_ms"]<=4000 and r["catalog_fixture_visible"] and not r["mock_hit"]' <<< "$report"
+    python3 -c 'import sys,json; r=json.load(sys.stdin); assert r["ready_ms"] is not None and r["ready_ms"]<=4000 and r["catalog_fixture_visible"] and not r["mock_hit"] and not r["slow_dir_kernel_event"]' <<< "$report"
 fi

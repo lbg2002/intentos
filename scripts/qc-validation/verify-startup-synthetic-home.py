@@ -1,8 +1,16 @@
-import json, os, signal, socket, subprocess, sys,time
+import ctypes, json, os, signal, socket, subprocess, sys,time
 from pathlib import Path
 if os.environ.get("HOME")!="/qa-home" or os.environ.get("XDG_RUNTIME_DIR")!="/qa-home/run" or not Path("/qa-fixture/mock.so").is_file():
     raise SystemExit("private fixture only")
-if os.environ.get("QC_SKIP_SLOW")!="1":Path("/qa-home/slow-drive").mkdir()
+watch_fd=None
+if os.environ.get("QC_SKIP_SLOW")!="1":
+    Path("/qa-home/slow-drive").mkdir()
+    # IN_ACCESS + IN_OPEN sees real directory traversal, even for direct kernel
+    # calls (as opposed to the legacy libc opendir mock). No root permission.
+    libc=ctypes.CDLL(None,use_errno=True)
+    watch_fd=libc.inotify_init1(os.O_NONBLOCK|os.O_CLOEXEC)
+    assert watch_fd>=0 and libc.inotify_add_watch(watch_fd,b"/qa-home/slow-drive",0x00000001|0x00000020)>=0
+
 app=Path("/qa-home/.local/share/applications")
 app.mkdir(parents=True)
 (app/"org.intentos.FixtureQa.desktop").write_text("[Desktop Entry]\nType=Application\nName=QC Fixture App\nExec=/usr/bin/true\n")
@@ -38,6 +46,12 @@ try:
             except (OSError,ValueError):pass
             time.sleep(.05)
     out["mock_hit"]=Path("/qa-fixture/blocked-marker").is_file()
+    if watch_fd is not None:
+        try:
+            out["slow_dir_kernel_event"]=bool(os.read(watch_fd,4096))
+        except BlockingIOError:out["slow_dir_kernel_event"]=False
+        finally:os.close(watch_fd)
+    else:out["slow_dir_kernel_event"]=False
 finally:
     p.terminate()
     try:p.wait(timeout=2)
