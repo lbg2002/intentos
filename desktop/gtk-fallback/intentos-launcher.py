@@ -2718,15 +2718,23 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             """Reference only: never read the file or submit on completion."""
             chooser = Gtk.FileChooserNative.new("插入文件路径（不读取内容）", self.win,
                                                 Gtk.FileChooserAction.OPEN, "插入路径", "取消")
-            old = (self.session_id,self.incognito)
+            old = (self.session_id, self.incognito, self.activation_epoch)
             def picked(d, response):
                 f = d.get_file() if response == Gtk.ResponseType.ACCEPT else None
                 d.destroy()
-                if f and old == (self.session_id,self.incognito) and f.get_path():
-                    draft = self._get_input_text()
-                    self._set_input_text(draft+ ("\n" if draft else "") + "参考文件路径：" + f.get_path())
+                self._qc_insert_file_reference(old, f.get_path() if f else None)
             chooser.connect("response", picked)
             chooser.show()
+
+        def _qc_insert_file_reference(self, old, path):
+            if (not path or old != (self.session_id, self.incognito, self.activation_epoch)
+                    or not self.win.get_visible() or self.screen_locked or self.turn_busy or self.composing):
+                return
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+                self.quick_surface.short_notice("路径含控制字符，未插入引用")
+                return
+            draft = self._get_input_text()
+            self._set_input_text(draft + ("\n" if draft else "") + "参考文件路径：" + path)
 
         def _capture_clipboard_context(self) -> None:
             display = Gdk.Display.get_default()
@@ -3774,7 +3782,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _complete_at_mention(self, val: str) -> None:
             txt = self._get_input_text()
-            new_txt = re.sub(r"@([^\s@]*)$", f"@{val} ", txt)
+            new_txt = re.sub(r"@([^\s@]*)$", lambda _: f"@{val} ", txt)
             self._set_input_text(new_txt)
             self.mention_bar.set_visible(False)
             self.input_view.grab_focus()
