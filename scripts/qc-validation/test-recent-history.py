@@ -157,6 +157,7 @@ try:
         before=len(cases)
         res=module("backend_bridge","send_quick_chat_turn",dict(text=text, session_id="ses_local_history_fixture",turn_id=uuid.uuid4().hex,**more))
         assert res["backend_used"]=="local-recent-history" and len(cases)==before,res
+        assert (res["task_status"]=="succeeded")== (res["history_status"] in ("ok","empty"))
         return res
     day=(now-timedelta(days=3)).astimezone().date().isoformat()
     direct=local_question(f"列出我{day}打开的 PDF 文件",force_cli=True)

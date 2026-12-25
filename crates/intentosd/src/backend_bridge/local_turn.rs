@@ -34,7 +34,8 @@ pub(super) fn respond(
                 data["status"].as_str().unwrap_or("unavailable").to_owned(),
             )
         };
-        let response = json!({"turn_id":turn_id,"session_id":session.session_id,"status":"completed","request_status":"finished","task_status":"succeeded","backend_used":"local-recent-history","model_used":"","reply_markdown":message,"reply":message,"trace_dots":[],"memory_hits":[],"history_status":status,"pending_approval":null,"privacy_policy":privacy});
+        let served=matches!(status.as_str(),"ok"|"empty");
+        let response = json!({"turn_id":turn_id,"session_id":session.session_id,"status":if served {"completed"}else{"failed"},"request_status":"finished","task_status":if served {"succeeded"}else{"failed"},"backend_used":"local-recent-history","model_used":"","reply_markdown":message,"reply":message,"trace_dots":[],"memory_hits":[],"history_status":status,"pending_approval":null,"privacy_policy":privacy});
         return Ok(Some(response));
     }
 
