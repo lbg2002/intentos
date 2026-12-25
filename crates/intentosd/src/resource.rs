@@ -120,7 +120,7 @@ impl FileRecord {
         Self::from_metadata(path, meta)
     }
 
-    fn from_metadata(path: &Path, meta: fs::Metadata) -> Option<Self> {
+    pub(crate) fn from_metadata(path: &Path, meta: fs::Metadata) -> Option<Self> {
         if !meta.is_file() {
             return None;
         }
@@ -1306,6 +1306,16 @@ impl ResourceEngine {
             ),
         ];
 
+        let mounts = MountGuard::current();
+        let safe_dir = |p: &Path| {
+            self.index_path_allowed(p)
+                && self
+                    .fs_engine
+                    .authorized_roots()
+                    .iter()
+                    .any(|r| r != Path::new("/") && p.starts_with(r) && mounts.same_mount(r, p))
+                && mounts.metadata(p).is_some_and(|m| m.is_dir())
+        };
         for (triggers, folder_names) in candidates {
             if triggers.iter().any(|t| h.contains(t)) {
                 // First match directly against configured authorized_roots by directory name
@@ -1314,30 +1324,14 @@ impl ResourceEngine {
                         && folder_names
                             .iter()
                             .any(|fnm| leaf.eq_ignore_ascii_case(fnm))
+                        && safe_dir(root)
                     {
                         return Some(root.clone());
                     }
                 }
                 for folder in *folder_names {
                     let p = home.join(folder);
-                    if p.exists()
-                        && self
-                            .fs_engine
-                            .authorized_roots()
-                            .iter()
-                            .any(|r| p.starts_with(r))
-                    {
-                        return Some(p);
-                    }
-                }
-                for folder in *folder_names {
-                    let p = home.join(folder);
-                    if self
-                        .fs_engine
-                        .authorized_roots()
-                        .iter()
-                        .any(|r| p.starts_with(r))
-                    {
+                    if safe_dir(&p) {
                         return Some(p);
                     }
                 }
