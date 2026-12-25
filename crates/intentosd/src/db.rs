@@ -1138,6 +1138,18 @@ impl StateDb {
         Ok(row)
     }
 
+    pub fn consume_suspended_checkpoint(
+        &self,
+        id: &str,
+        verified_snapshot: &str,
+    ) -> anyhow::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute(
+            "DELETE FROM suspended_turn_checkpoints WHERE approval_id=?1 AND checkpoint_json=?2",
+            params![id, verified_snapshot],
+        )? == 1)
+    }
+
     pub fn delete_suspended_checkpoint_row(&self, approval_id: &str) -> anyhow::Result<bool> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute(
@@ -1423,6 +1435,54 @@ mod tests {
     use chrono::Duration as ChronoDuration;
     use intentos_protocol::{RouteLayer, Taint, TaskBudget, TaskTrigger};
     use tempfile::TempDir;
+
+    #[test]
+    fn qc05_checkpoint_claim_requires_current_snapshot_and_working_storage() {
+        let tmp = TempDir::new().unwrap();
+        let db = StateDb::open(&tmp.path().join("state.db")).unwrap();
+        let now = Utc::now();
+        let row = SuspendedCheckpointRow {
+            approval_id: "approval".into(),
+            turn_id: "turn".into(),
+            task_id: "task".into(),
+            session_id: "conversation".into(),
+            approval_digest: "digest".into(),
+            capability_id: "demo.read".into(),
+            target_scope: "demo".into(),
+            checkpoint_json: r#"{"n":1}"#.into(),
+            expires_at: now + ChronoDuration::minutes(1),
+            created_at: now,
+        };
+        assert!(
+            db.save_suspended_checkpoint_row(&row, PrivacySessionPolicy::Standard)
+                .unwrap()
+        );
+        assert!(!db.consume_suspended_checkpoint("approval", "{}").unwrap());
+        let snapshot = db
+            .get_suspended_checkpoint_row("approval")
+            .unwrap()
+            .unwrap()
+            .checkpoint_json;
+        db.conn.lock().unwrap().execute_batch("CREATE TEMP TRIGGER qc_io_denied BEFORE DELETE ON suspended_turn_checkpoints BEGIN SELECT RAISE(ABORT,'injected storage failure'); END;").unwrap();
+        assert!(
+            db.consume_suspended_checkpoint("approval", &snapshot)
+                .is_err()
+        );
+        assert_eq!(db.count_suspended_checkpoints().unwrap(), 1);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER qc_io_denied;")
+            .unwrap();
+        assert!(
+            db.consume_suspended_checkpoint("approval", &snapshot)
+                .unwrap()
+        );
+        assert!(
+            !db.consume_suspended_checkpoint("approval", &snapshot)
+                .unwrap()
+        );
+    }
 
     #[test]
     fn h03_step_execution_log_crash_recovery_secret_redaction_and_privacy_isolation() {

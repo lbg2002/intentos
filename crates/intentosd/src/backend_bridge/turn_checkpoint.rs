@@ -2760,19 +2760,48 @@ pub fn save_suspended_checkpoint(mut cp: SuspendedTurnCheckpoint) {
     insert_in_memory_suspended_checkpoint(cp);
 }
 
-pub fn take_suspended_checkpoint(approval_id: &str) -> Option<SuspendedTurnCheckpoint> {
-    let removed = {
-        let mut map = suspended_approval_turns().lock().unwrap();
-        let now = Instant::now();
-        map.retain(|_, v| now.duration_since(v.created_at_instant) <= SUSPENDED_CHECKPOINT_TTL);
-        map.remove(approval_id)
-    };
-    if let Some(ref cp) = removed
+static APPROVAL_CLAIMS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+pub struct ApprovalClaim(String);
+impl ApprovalClaim {
+    pub fn start(id: &str) -> anyhow::Result<Self> {
+        let mut claims = APPROVAL_CLAIMS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap();
+        anyhow::ensure!(claims.insert(id.to_owned()), "该审批已在处理中");
+        Ok(Self(id.to_owned()))
+    }
+}
+impl Drop for ApprovalClaim {
+    fn drop(&mut self) {
+        if let Some(lock) = APPROVAL_CLAIMS.get() {
+            lock.lock().unwrap().remove(&self.0);
+        }
+    }
+}
+
+pub fn take_suspended_checkpoint(
+    approval_id: &str,
+) -> anyhow::Result<Option<SuspendedTurnCheckpoint>> {
+    let mut map = suspended_approval_turns().lock().unwrap();
+    let now = Instant::now();
+    map.retain(|_, v| now.duration_since(v.created_at_instant) <= SUSPENDED_CHECKPOINT_TTL);
+    if let Some(cp) = map.get(approval_id)
+        && !cp.incognito
+        && cp.effect_ledger.privacy().allows_memory_write()
         && let Some(db) = cp.effect_ledger.state_db()
     {
-        let _ = db.delete_suspended_checkpoint_row(approval_id);
+        let row = db
+            .get_suspended_checkpoint_row(approval_id)?
+            .ok_or_else(|| anyhow::anyhow!("审批未持久化或已被消费，未执行"))?;
+        anyhow::ensure!(
+            row.session_id == cp.session.session_id
+                && row.approval_digest == cp.pending_approval.digest
+                && db.consume_suspended_checkpoint(approval_id, &row.checkpoint_json)?,
+            "无法确认消费，未执行"
+        );
     }
-    removed
+    Ok(map.remove(approval_id))
 }
 
 /// Clear in-memory suspended approval checkpoints (used in daemon restart simulation tests).
@@ -3026,7 +3055,11 @@ pub fn load_and_verify_persisted_checkpoint(
         PrivacySessionPolicy::Standard,
     );
 
-    core.state_db.delete_suspended_checkpoint_row(approval_id)?;
+    anyhow::ensure!(
+        core.state_db
+            .consume_suspended_checkpoint(approval_id, &row.checkpoint_json)?,
+        "审批检查点已消费或改变，未执行"
+    );
     Ok(cp)
 }
 
@@ -3122,7 +3155,11 @@ pub async fn resume_persisted_checkpoint_across_restart(
         let dto: Option<PersistedCheckpointDto> = serde_json::from_str(&row.checkpoint_json).ok();
         let cp = dto.map(|d| d.into_checkpoint());
         let pa_ref = cp.as_ref().map(|c| c.pending_approval.clone());
-        let _ = core.state_db.delete_suspended_checkpoint_row(&approval_id);
+        anyhow::ensure!(
+            core.state_db
+                .consume_suspended_checkpoint(&approval_id, &row.checkpoint_json)?,
+            "审批检查点已消费或改变，未执行"
+        );
         if let Some(ref c) = cp
             && let Some(ref prep_step_id) = c.effect_ledger.pending_approval_step_id
             && let Ok(Some(mut step_row)) = core
@@ -3180,19 +3217,6 @@ pub async fn resume_persisted_checkpoint_across_restart(
             "任务 '{}' 存在未确认副作用或处于 recovery_required 状态，已阻止自动恢复执行",
             cp.task_id
         );
-    }
-
-    if matches!(decision, "session" | "scope")
-        && let Some((sk, sv)) = extract_approval_grant_target(
-            req_scope_kind,
-            req_scope_value,
-            Some(&cp.pending_approval),
-        )
-    {
-        let grant_out = core.policy.add_session_grant(&sk, &sv, ttl_minutes);
-        if grant_out.get("rejected").and_then(|v| v.as_bool()) == Some(true) {
-            anyhow::bail!("会话授权作用域被安全策略拒绝: {}", sv);
-        }
     }
 
     // Transition step `Prepared -> Executing` in SQLite before running the approved OS action
@@ -3304,6 +3328,14 @@ pub async fn resume_persisted_checkpoint_across_restart(
         }
     };
 
+    if matches!(decision, "session" | "scope")
+        && res.status == ExecutionStatus::Exited
+        && res.verification.state == intentos_protocol::VerificationState::Passed
+        && let Some((sk, sv)) = extract_approval_grant_target(None, None, Some(&pa))
+    {
+        core.policy
+            .add_quick_chat_grant(&cp.session.session_id, &pa, &sk, &sv, ttl_minutes);
+    }
     let mut approved_changeset_ids = cp.effect_ledger.committed_changeset_ids();
     if let Some(ref csid) = res.changeset_id
         && !approved_changeset_ids.contains(csid)

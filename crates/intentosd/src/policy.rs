@@ -19,9 +19,22 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+tokio::task_local! { static CHAT_SESSION: String; }
+pub async fn with_chat_session<F: std::future::Future>(sid: &str, work: F) -> F::Output {
+    CHAT_SESSION
+        .scope(sid.to_owned(), intentos_fsops::with_quick_chat_roots(work))
+        .await
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionScopeGrant {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_capability: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_args: Option<String>,
     pub scope_kind: String, // "directory" | "capability" | "app"
     pub scope_value: String,
     pub created_at: DateTime<Utc>,
@@ -180,6 +193,44 @@ impl PolicyEngine {
         scope_value: &str,
         ttl_minutes: i64,
     ) -> Value {
+        if CHAT_SESSION.try_with(|_| ()).is_ok() {
+            return json!({"rejected":true,"error":"随问回合不能创建全局授权"});
+        }
+        self.insert_grant(scope_kind, scope_value, ttl_minutes, None)
+    }
+
+    pub fn add_quick_chat_grant(
+        &self,
+        sid: &str,
+        original: &PendingApproval,
+        kind: &str,
+        val: &str,
+        ttl: i64,
+    ) -> Value {
+        if sid.trim().is_empty()
+            || !intentos_protocol::PrivacySessionPolicy::from_session(false, Some(sid))
+                .allows_memory_write()
+            || !CHAT_SESSION
+                .try_with(|current| current.as_str() == sid)
+                .unwrap_or(false)
+        {
+            return json!({"rejected":true});
+        }
+        self.insert_grant(
+            kind,
+            val,
+            ttl,
+            Some((sid, &original.capability_id, &original.digest)),
+        )
+    }
+
+    fn insert_grant(
+        &self,
+        scope_kind: &str,
+        scope_value: &str,
+        ttl_minutes: i64,
+        binding: Option<(&str, &str, &str)>,
+    ) -> Value {
         let kind = match scope_kind.trim().to_ascii_lowercase().as_str() {
             "directory" | "dir" | "path" => "directory".to_string(),
             "capability" | "cap" => "capability".to_string(),
@@ -222,7 +273,7 @@ impl PolicyEngine {
                     "scope_value": scope_value,
                 });
             }
-            if dir_path.is_dir() {
+            if binding.is_none() && dir_path.is_dir() {
                 let _ = self.fs_engine.approve_path_scope(&dir_path);
             }
             dir_path.to_string_lossy().to_string()
@@ -238,6 +289,9 @@ impl PolicyEngine {
         let now = Utc::now();
         let grant = SessionScopeGrant {
             id: format!("sgr_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+            bound_session: binding.map(|x| x.0.to_owned()),
+            bound_capability: binding.map(|x| x.1.to_owned()),
+            bound_args: binding.map(|x| x.2.to_owned()),
             scope_kind: kind.clone(),
             scope_value: normalized_value.clone(),
             created_at: now,
@@ -246,7 +300,12 @@ impl PolicyEngine {
 
         let mut guard = self.session_grants.lock().unwrap();
         guard.retain(|g| {
-            g.expires_at > now && !(g.scope_kind == kind && g.scope_value == normalized_value)
+            g.expires_at > now
+                && !(g.scope_kind == kind
+                    && g.scope_value == normalized_value
+                    && g.bound_session == grant.bound_session
+                    && g.bound_capability == grant.bound_capability
+                    && g.bound_args == grant.bound_args)
         });
         guard.push(grant.clone());
         serde_json::to_value(&grant).unwrap_or_else(|_| json!({}))
@@ -270,7 +329,7 @@ impl PolicyEngine {
         let before = guard.len();
         guard.retain(|g| {
             if g.id == id {
-                if g.scope_kind == "directory" {
+                if g.bound_session.is_none() && g.scope_kind == "directory" {
                     removed_dirs.push(expand_tilde_path(&g.scope_value));
                 }
                 false
@@ -315,7 +374,25 @@ impl PolicyEngine {
             let mut guard = self.session_grants.lock().unwrap();
             let now = Utc::now();
             guard.retain(|g| g.expires_at > now);
-            guard.clone()
+            let owner = CHAT_SESSION.try_with(Clone::clone).ok();
+            let mut digest = None;
+            guard
+                .iter()
+                .filter(|g| {
+                    g.bound_session.is_none()
+                        || (g.bound_session == owner
+                            && g.bound_capability.as_deref() == Some(capability_id)
+                            && g.bound_args.as_deref()
+                                == Some(
+                                    digest
+                                        .get_or_insert_with(|| {
+                                            PendingApproval::compute_digest(capability_id, args)
+                                        })
+                                        .as_str(),
+                                ))
+                })
+                .cloned()
+                .collect()
         };
         if active_grants.is_empty() {
             return false;
@@ -433,6 +510,7 @@ impl PolicyEngine {
         operation_count: usize,
         reversible_quota_ok: bool,
     ) -> PolicyDecision {
+        intentos_fsops::reset_quick_chat_roots();
         // 1. Tier 0: Hard Denials — Forbidden paths, sudo/root attempts, or dangerous URL schemes (NEVER bypassed!)
         if let Some(reason) = self.scan_args_for_tier0_denials(&desc.id, args) {
             return PolicyDecision::Deny { reason };
@@ -843,6 +921,65 @@ mod tests {
         );
         let policy = PolicyEngine::new(fs_eng.clone());
         (tmp, fs_eng, policy, auth)
+    }
+
+    #[tokio::test]
+    async fn qc05_conversation_grants_do_not_cross_sessions_or_widen_fs_roots() {
+        let (tmp, fs, policy, _) = setup_policy();
+        let ext = tmp.path().join("external-synthetic");
+        std::fs::create_dir_all(&ext).unwrap();
+        let defs = load_descriptors_from_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/builtin/filesystem"),
+        )
+        .unwrap();
+        let desc = defs.iter().find(|d| d.id == "file.search").unwrap();
+        let a = json!({"directory":ext,"query":"one"});
+        let pa = policy.issue_pending_approval("t", desc, &a, "test", false);
+        assert_eq!(
+            policy.add_quick_chat_grant("one", &pa, "directory", ext.to_str().unwrap(), 60)["rejected"],
+            true
+        );
+        let grant = with_chat_session("one", async {
+            policy.add_quick_chat_grant("one", &pa, "directory", ext.to_str().unwrap(), 60)
+        })
+        .await;
+        with_chat_session("incog_demo", async {
+            assert_eq!(
+                policy.add_quick_chat_grant(
+                    "incog_demo",
+                    &pa,
+                    "directory",
+                    ext.to_str().unwrap(),
+                    60
+                )["rejected"],
+                true
+            );
+        })
+        .await;
+        with_chat_session("one", async {
+            assert!(policy.is_session_granted("file.search", &a));
+            assert!(
+                !policy
+                    .is_session_granted("file.search", &json!({"directory":ext,"query":"changed"}))
+            );
+            assert!(!policy.is_session_granted("file.open", &a));
+            assert_eq!(
+                policy.add_session_grant("directory", ext.to_str().unwrap(), 60)["rejected"],
+                true
+            );
+        })
+        .await;
+        assert!(fs.list_approved_roots().is_empty());
+        with_chat_session("two", async {
+            assert!(!policy.is_session_granted("file.search", &a));
+        })
+        .await;
+        assert!(!policy.is_session_granted("file.search", &a));
+        assert!(policy.revoke_session_grant(grant["id"].as_str().unwrap()));
+        with_chat_session("one", async {
+            assert!(!policy.is_session_granted("file.search", &a));
+        })
+        .await;
     }
 
     #[test]
