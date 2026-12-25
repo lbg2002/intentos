@@ -8,6 +8,12 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 from quick_chat_search import Catalog, arithmetic, norm, strip_open
 
 
+# Settings reads literal declarations without importing GTK or activating a window.
+# Opt-in client support, NOT an L3/L4 certification or a new installation default.
+QUICK_CHAT_LAYOUT_CONTRACT = 1
+QUICK_CHAT_PERSISTABLE_LAYOUTS = ("launcher", "classic", "immersive", "capsule")
+
+
 class QuickSurface:
     def __init__(self, app, rpc, settings, card, header, bar):
         self.a, self.rpc, self.open_settings = app, rpc, settings
