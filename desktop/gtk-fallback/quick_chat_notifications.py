@@ -3,7 +3,8 @@ from collections import OrderedDict
 from uuid import uuid4
 
 class TurnNotifications:
-    STATES = {"approval": "随问有一项操作待确认", "completed": "随问任务已完成", "failed": "随问任务未完成"}
+    STATES = {"approval": "随问有一项操作待确认", "completed": "随问任务已完成", "failed": "随问任务未完成",
+              "launch_verified":"随问已确认应用窗口", "launch_unverified":"随问未能确认应用窗口", "launch_failed":"随问未能启动应用"}
 
     def __init__(self, application, deliver=None):
         self.application = application
@@ -11,8 +12,9 @@ class TurnNotifications:
         self._turns = OrderedDict()
         self._deliver = deliver
 
-    def event(self, turn_id, state, *, hidden, private):
-        if self.enabled is not True or state not in self.STATES or private is not False:
+    def event(self, turn_id, state, *, hidden, private, foreground_error=False):
+        error_hint = foreground_error is True and state in ("failed","launch_unverified","launch_failed","launch_verified")
+        if (not error_hint and self.enabled is not True) or state not in self.STATES or private is not False:
             return False
         if not isinstance(turn_id, str) or not 1 <= len(turn_id) <= 192:
             return False
@@ -24,8 +26,8 @@ class TurnNotifications:
         if terminal or state in seen:
             return False
         seen.add(state)
-        self._turns[turn_id] = key, seen, state in ("completed", "failed")
-        if hidden is not True:
+        self._turns[turn_id] = key, seen, state != "approval"
+        if hidden is not True and not error_hint:
             return False
         try:
             if self._deliver is None:

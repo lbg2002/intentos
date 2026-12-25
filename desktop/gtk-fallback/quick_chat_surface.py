@@ -41,6 +41,10 @@ class QuickSurface:
         self.listed = []
         self.flight = None
         self.verification = None
+        self.verify_source = 0
+        self.notice_source = 0
+        self.verify_deadline = 0.0
+        self.launch_generation = 0
         self.render_source = 0
         self.last_shape = None
         self.classic_size = (480, 640)
@@ -885,8 +889,7 @@ class QuickSurface:
     def copy_calc(self, gen, val):
         if gen == self.generation and val is not None:
             self.a._copy_text(val)
-            self.notice.set_label(f"已复制 {val}")
-            self.notice.set_visible(True)
+            self.short_notice(f"已复制 {val}")
 
     def key(self, key):
         if not self.compact or self.a.composing:
@@ -912,7 +915,7 @@ class QuickSurface:
     def app_query(q):
         return q.startswith(("打开", "启动")) or bool(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,45}", q))
 
-    def submit(self):
+    def submit(self, explicit_send=False):
         if not self.compact or self.a.turn_busy or self.a.composing:
             return False
         q = self.a._get_input_text().strip()
@@ -924,15 +927,25 @@ class QuickSurface:
         if calc:
             self.copy_calc(self.generation, val)
             return True
-        if self.listed:
-            # A locally-defined phrase can share an app's exact name. Select once;
-            # a second Enter, or an explicit row click, is the only launch intent.
-            if self.selection >= 0:
-                self.launch(self.generation, self.listed[self.selection][0])
-            else:
-                self.key(Gdk.KEY_Down)
+        # The visible Send button always submits the draft as a question or
+        # classic command; arrows/row click explicitly select local launch.
+        if explicit_send:
+            self.hide_choices()
+            return False
+        if self.listed and self.selection >= 0:
+            self.launch(self.generation, self.listed[self.selection][0])
             return True
-        return self.app_query(q) and self.candidates.get_visible()
+        # An exact app name (or explicit "open" verb with matches) can focus
+        # a candidate once; substring/pinyin matches never silently consume
+        # an ordinary conversational Enter. With no match, use the guarded
+        # legacy intent path, not an unconfirmed local launch.
+        exact = norm(strip_open(q))
+        explicit_open = strip_open(q) != q
+        if self.listed and (explicit_open or any(exact in h.exact for h,_ in self.listed)):
+            self.key(Gdk.KEY_Down)
+            return True
+        self.hide_choices()
+        return False
 
     def launch(self, gen, hit):
         if gen != self.generation or self.flight or not self.catalog or not any(h is hit for h, _ in self.listed):
@@ -940,32 +953,54 @@ class QuickSurface:
         if not self.fresh():
             self.hide_choices()
             self.ensure_catalog()
-            self.notice.set_label("候选已过期 · 请重新选择")
-            self.notice.set_visible(True)
+            self.short_notice("候选已过期 · 请重新选择")
             return
-        if self.verification and self.verification.get("desktop_id") == hit.desktop_id:
+        if self.verification:
             self.verify(None)
             return
         mode = self.a.security_posture.get("security_mode")
         if self.a.incognito or mode not in ("balanced", "developer") or self.a.security_posture.get("read_only"):
-            self.notice.set_label("当前权限仅可搜索 · 未请求启动")
-            self.notice.set_visible(True)
+            self.short_notice("当前权限仅可搜索 · 未请求启动")
             return
         req = {"request_id": uuid.uuid4().hex, "epoch": self.catalog.epoch, "desktop_id": hit.desktop_id}
         self.dispatch(req, False)
 
+    def _remove_notice_timer(self, attr):
+        source = getattr(self, attr, 0)
+        if source:
+            GLib.source_remove(source)
+            setattr(self, attr, 0)
+
+    def short_notice(self, label, duration=2800):
+        self._remove_notice_timer("notice_source")
+        self.notice.set_sensitive(True)
+        self.notice.set_label(label)
+        self.notice.set_visible(True)
+        def clear():
+            self.notice_source = 0
+            if not self.flight and not self.verification:
+                self.notice.set_visible(False)
+            return False
+        self.notice_source = GLib.timeout_add(duration, clear)
+
     def verify(self, _btn):
         if self.verification and not self.flight:
+            self._remove_notice_timer("verify_source")
             self.dispatch(self.verification, True)
-        elif self.notice.get_visible() and not self.flight:
+        elif not self.flight:
+            self._remove_notice_timer("notice_source")
             self.notice.set_visible(False)
 
     def dispatch(self, req, read):
         if self.flight:
             return
+        if not read:
+            self.verify_deadline = time.monotonic() + 5.0
+            self.launch_generation = self.generation
+        self._remove_notice_timer("notice_source")
         self.flight = req
-        gen = self.generation
         self.notice.set_label("正在核验…" if read else "正在请求启动…")
+        self.notice.set_sensitive(False)
         self.notice.set_visible(True)
 
         def worker():
@@ -974,25 +1009,48 @@ class QuickSurface:
                 rep = self.rpc("quick_chat_launch_status" if read else "quick_chat_launch", params, timeout=4)
                 result = rep.get("result") or {}
                 st = result.get("status", "unknown")
-                msg = result.get("message") or rep.get("error")
+                terminal = result.get("terminal")
             except Exception:
-                st, msg = "unknown", None
+                st, terminal = "unknown", None
 
             def done():
                 self.flight = None
-                self.verification = req if st in ("unknown", "pending", "requested_unverified") else None
+                self._remove_notice_timer("verify_source")
+                # Legacy core may omit terminal: only allow bounded read-only
+                # receipt polling, never reissue the launch in any circumstance.
+                pending = st in ("pending","requested_unverified") and terminal is not True
+                if pending and time.monotonic() < self.verify_deadline:
+                    self.verification = req
+                    self.notice.set_label("请求已发 · 正在确认")
+                    self.notice.set_sensitive(True)
+                    def read_once():
+                        self.verify_source = 0
+                        if self.verification is req and not self.flight:
+                            self.dispatch(req, True)
+                        return False
+                    delay = max(50,min(1100,int((self.verify_deadline-time.monotonic())*1000)))
+                    self.verify_source = GLib.timeout_add(delay,read_once)
+                    return False
+                self.verification = None
+                outcome = st if st in ("verified","failed","denied","unavailable","unverifiable","unknown") else "unverifiable"
                 label = {
-                    "unknown": "状态未知",
-                    "requested_unverified": "启动请求已发，待核验",
-                    "verified": "已核验启动",
-                    "failed": "启动失败",
+                    "verified": "已确认应用窗口",
+                    "unverifiable": "启动请求已结束 · 未能确认应用窗口",
+                    "unknown": "启动结果未知 · 未重新发送",
+                    "failed": "应用启动失败",
                     "denied": "未获准启动",
-                    "unavailable": "不可用",
-                    "pending": "请求处理中",
-                }.get(st, "状态未知")
-                self.notice.set_label(label + (" · 点击核验" if self.verification else ""))
-                self.notice.set_tooltip_text(str(msg or label)[:256])
-                if st in ("requested_unverified", "verified") and not read and self.generation == gen and self.a.win.get_visible():
+                    "unavailable": "应用不可用",
+                }[outcome]
+                self.notice.set_tooltip_text(label)
+                self.short_notice(label)
+                notifier=getattr(self.a,"quick_notifications",None)
+                if notifier:
+                    notifier.event("app-"+req["request_id"],
+                        "launch_verified" if outcome=="verified" else "launch_unverified" if outcome in ("unknown","unverifiable") else "launch_failed",
+                        hidden=not self.a.win.get_visible(),private=bool(self.a.incognito),foreground_error=True)
+                # Clear only the same original draft; a user may already be
+                # writing a different question during verification.
+                if outcome=="verified" and self.generation==self.launch_generation and self.a.win.get_visible():
                     self.a._set_input_text("")
                     self.a._hide_window()
                 return False

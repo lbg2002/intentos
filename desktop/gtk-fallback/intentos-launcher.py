@@ -835,60 +835,73 @@ def execute_chat_turn_sync(
         "incognito": incognito,
         "reasoning_effort": reasoning_effort,
     }
+    def normalize_result(r):
+        if not isinstance(r, dict):
+            return None
+        if r.get("status") != "stub" and (
+            any(isinstance(r.get(k), str) for k in ("reply_markdown", "reply", "assistant_message"))
+            or isinstance(r.get("pending_approval"), dict)
+        ):
+            pa_obj = r.get("pending_approval") if isinstance(r.get("pending_approval"), dict) else None
+            reply_md = str(
+                r.get("reply_markdown")
+                or r.get("reply")
+                or r.get("assistant_message")
+                or r.get("message")
+                or ("🛡️ 该操作涉及敏感路径或系统控制权限，请在下方审批卡片中确认。" if pa_obj else "未返回可显示的正文。")
+            )
+            return {
+                "ok": True,
+                "turn_id": r.get("turn_id") or turn_id,
+                "session_id": r.get("session_id") or session_id,
+                "backend_used": r.get("backend_used") or r.get("backend") or "auto",
+                "model_used": r.get("model_used") or r.get("model") or "",
+                "task_status": r.get("task_status") or r.get("status") or "completed",
+                "completed_steps": r.get("completed_steps") if isinstance(r.get("completed_steps"), list) else [],
+                "unresolved_goals": r.get("unresolved_goals") if isinstance(r.get("unresolved_goals"), list) else [],
+                "recovery_required": bool(r.get("recovery_required")),
+                "reply_markdown": reply_md,
+                "trace_dots": normalize_trace_dots(r),
+                "pending_approval": pa_obj,
+                "context_compression": r.get("context_compression")
+                if isinstance(r.get("context_compression"), dict)
+                else None,
+                "changeset_ids": r.get("changeset_ids") if isinstance(r.get("changeset_ids"), list) else [],
+            }
+        return None
+
+    error = None
     try:
-        bridge_res = call_module_rpc("backend_bridge", "send_quick_chat_turn", req_payload, timeout=60.0)
-        if bridge_res.get("ok") and isinstance(bridge_res.get("result"), dict):
-            r = bridge_res["result"]
-            if r.get("status") != "stub" and (
-                any(isinstance(r.get(k), str) for k in ("reply_markdown", "reply", "assistant_message"))
-                or isinstance(r.get("pending_approval"), dict)
-            ):
-                pa_obj = r.get("pending_approval") if isinstance(r.get("pending_approval"), dict) else None
-                reply_md = str(
-                    r.get("reply_markdown")
-                    or r.get("reply")
-                    or r.get("assistant_message")
-                    or r.get("message")
-                    or ("🛡️ 该操作涉及敏感路径或系统控制权限，请在下方审批卡片中确认。" if pa_obj else "未返回可显示的正文。")
-                )
-                return {
-                    "ok": True,
-                    "turn_id": r.get("turn_id") or turn_id,
-                    "session_id": r.get("session_id") or session_id,
-                    "backend_used": r.get("backend_used") or r.get("backend") or "auto",
-                    "model_used": r.get("model_used") or r.get("model") or "",
-                    "task_status": r.get("task_status") or r.get("status") or "completed",
-                    "completed_steps": r.get("completed_steps") if isinstance(r.get("completed_steps"), list) else [],
-                    "unresolved_goals": r.get("unresolved_goals") if isinstance(r.get("unresolved_goals"), list) else [],
-                    "recovery_required": bool(r.get("recovery_required")),
-                    "reply_markdown": reply_md,
-                    "trace_dots": normalize_trace_dots(r),
-                    "pending_approval": pa_obj,
-                    "context_compression": r.get("context_compression")
-                    if isinstance(r.get("context_compression"), dict)
-                    else None,
-                    "changeset_ids": r.get("changeset_ids") if isinstance(r.get("changeset_ids"), list) else [],
-                }
+        bridge_res = call_module_rpc("backend_bridge", "send_quick_chat_turn", req_payload, timeout=110.0)
+        if bridge_res.get("ok"):
+            normalized=normalize_result(bridge_res.get("result"))
+            if normalized is not None:
+                return normalized
+        elif bridge_res.get("error"):
+            error=str(bridge_res["error"])[:500]
     except (OSError, ValueError, TypeError, AttributeError):
         pass
-    # After a missing reply only inspect the original turn. Never resend the action.
+    # One bounded read of the exact original turn/session. No prompt replay.
     status = None
-    if turn_id:
+    if turn_id and not incognito and session_id:
         try:
             snap = call_module_rpc("backend_bridge", "poll_turn_events",
-                                   {"turn_id": turn_id, "since_seq": 0}, timeout=3.0)
-            if snap.get("ok") and isinstance(snap.get("result"), dict):
-                status = snap["result"].get("task_status")
-        except (OSError, ValueError):
+                                   {"turn_id":turn_id,"session_id":session_id,"since_seq":0,"wait_ms":0},timeout=4.0)
+            receipt=snap.get("result")
+            if snap.get("ok") and isinstance(receipt,dict) and receipt.get("turn_id")==turn_id:
+                status=receipt.get("task_status")
+                saved=receipt.get("result")
+                if isinstance(saved,dict) and (saved.get("session_id") in (None,session_id)) and saved.get("turn_id") in (None,turn_id):
+                    normalized=normalize_result(saved)
+                    if normalized is not None:return normalized
+        except (OSError,ValueError,TypeError,AttributeError):
             pass
-    label = {"completed": "回合已结束", "cancelled": "已取消", "failed": "执行失败",
-             "waiting_approval": "等待审批"}.get(status, "结果待核验")
-    return {
-        "ok": False, "turn_id": turn_id, "session_id": session_id,
-        "task_status": "recovery_required", "recovery_required": True,
-        "reply_markdown": f"{label}。未收到完整响应，未自动重复执行。",
-        "trace_dots": [], "pending_approval": None,
-    }
+    label={"completed":"回合已结束","cancelled":"已取消","failed":"执行失败",
+           "waiting_approval":"等待审批"}.get(status,"结果待核验")
+    return {"ok":False,"turn_id":turn_id,"session_id":session_id,
+        "task_status":"failed" if error else "recovery_required","recovery_required":not bool(error),
+        "reply_markdown":(f"请求失败：{error}" if error else f"{label}。未收到完整响应，未自动重复执行。"),
+        "trace_dots":[],"pending_approval":None}
 
 
 def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui: bool = False, inspect_ui=None) -> int:
@@ -3011,6 +3024,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     md_box.append(lbl)
 
         def _append_assistant_turn(self, turn_data: dict[str, Any], orig_prompt: str) -> None:
+            if self.quick_surface and turn_data.get("pending_approval"):
+                self.quick_surface.collapsed_reply=False
+                self.quick_surface.sync_shape()
             if self.layout == "capsule" and (turn_data.get("pending_approval") or len(str(turn_data.get("reply_markdown") or "")) > 160):
                 self.quick_surface.apply(self.quick_surface.full_mode, transient=True)
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -3655,7 +3671,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.input_view.grab_focus()
 
         def _submit_input(self, btn):
-            if self.composing or self.quick_surface.submit():
+            if self.composing or self.quick_surface.submit(explicit_send=btn is not None):
                 return
             self.on_send_or_stop_clicked(btn)
 
@@ -3831,12 +3847,20 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 if not self.input_history or self.input_history[-1] != text:
                     self.input_history.append(text)
 
+            # A newly submitted question always brings its own live turn into
+            # view, even when the preceding conversation was manually folded.
+            surface = getattr(self,"quick_surface",None)
+            if surface:
+                surface.collapsed_reply = False
+                surface.hide_choices()
+                surface.sync_shape()
             clip_ctx = self.clipboard_context
             self._set_input_text("")
             self._set_clipboard_context("")
             self.mention_bar.set_visible(False)
 
             self._watch_reading_position()
+            self._follow_chat = True
             self._append_user_bubble(text, bool(clip_ctx))
             placeholder_row = self._append_thinking_placeholder()
 
@@ -3921,11 +3945,11 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     notifier = getattr(self, "quick_notifications", None)
                     phase = turn_res.get("task_status")
                     event = ("approval" if isinstance(turn_res.get("pending_approval"), dict)
-                             else "failed" if phase in {"failed", "error"}
+                             else "failed" if (not turn_res.get("ok") or phase in {"failed", "error", "recovery_required"})
                              else "completed" if phase in {"succeeded", "completed"} and turn_res.get("ok")
                              else None)
                     if notifier and event and not incog:
-                        notifier.event(client_turn_id, event, hidden=bool(getattr(self,"win",None) and not self.win.get_visible()), private=incog)
+                        notifier.event(client_turn_id, event, hidden=bool(getattr(self,"win",None) and not self.win.get_visible()), private=incog, foreground_error=event=="failed")
                     self._append_assistant_turn(turn_res, text)
                     self._refresh_memory_hints_async()
                     return False

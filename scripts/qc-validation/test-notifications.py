@@ -25,6 +25,13 @@ class Cases(unittest.TestCase):
         self.assertFalse(self.fire("failed"));self.assertEqual(len(self.calls),2)
         self.assertEqual(self.calls[0][0],self.calls[1][0])
         self.assertNotIn("private",str(self.calls))
+    def test_requested_short_status_and_privacy(self):
+        assert self.n.event("internal-id","failed",hidden=False,private=False,foreground_error=True)
+        assert not self.n.event("internal-id","failed",hidden=False,private=False,foreground_error=True)
+        assert not self.n.event("private-id","failed",hidden=False,private=True,foreground_error=True)
+        assert self.n.event("launch-id","launch_verified",hidden=False,private=False,foreground_error=True)
+        assert self.n.event("launch-id2","launch_unverified",hidden=True,private=False,foreground_error=True)
+        assert "internal-id" not in str(self.calls) and "private-id" not in str(self.calls)
     def test_bound_and_no_retry(self):
         self.n.enabled=True
         self.n._deliver=lambda *args:(_ for _ in ()).throw(RuntimeError("missing desktop"))
