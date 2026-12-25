@@ -55,9 +55,9 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
         button(row,"确认",approved).add_css_class("suggested-action")
         modal.set_child(body);modal.present()
 
-    def job(action,payload):
+    def job(action,payload,requested=None):
         if state["busy"]:return
-        page_offset=state["offset"]
+        page_offset=state["offset"] if requested is None else requested
         state["busy"]=True
         card.set_sensitive(False)
         def consume(data,error):
@@ -133,7 +133,7 @@ def add_reminder_panel(app, Gtk, GLib, page, rpc):
             row.append(actions);list_box.append(row)
             list_box.append(Gtk.Separator())
         def move(delta):
-            state["offset"]=start+delta;job("reminder_list",{})
+            job("reminder_list",{},requested=start+delta)
         if start:button(nav,"上一页",lambda:move(-20))
         nav.append(Gtk.Label(label=f"{start+1}–{start+len(items)} / {state['total']}"))
         if start+len(items)<state["total"]:button(nav,"下一页",lambda:move(20))
