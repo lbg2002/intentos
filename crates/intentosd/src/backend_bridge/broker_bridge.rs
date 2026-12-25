@@ -2813,6 +2813,8 @@ pub fn prepare_turn_context_blocks_with_policy(
 ) -> (Vec<ContextBlock>, Vec<Taint>, DataClass) {
     let mut blocks =
         build_context_blocks_with_privacy(&core.state_db, &[], extra_blocks.to_vec(), privacy);
+    // Never reuse preassembled personal guidance from a previous grant.
+    blocks.retain(|b| b.id != "user_assistant_preferences");
     // The explicit-memory feature has a user-controlled switch. A malformed
     // configuration is not permission to send any memory block.
     if privacy == PrivacySessionPolicy::Standard {

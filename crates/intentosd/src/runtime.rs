@@ -647,39 +647,40 @@ impl AgentCoordinator {
             }
         }
 
-        // Ordinary core/L2 entry also respects the same user setting, rather
-        // than allowing a fallback runtime to re-inject a disabled QC block.
-        if !extra_blocks.iter().any(|b| b.id == "user_memories_curated") {
-            let chosen = self
-                .core()
-                .filter(|_| privacy == PrivacySessionPolicy::Standard)
-                .and_then(|core| crate::config_center::store::read_memory_config(&core).ok())
-                .filter(|c| c.share_explicit_memories)
-                .and_then(|c| {
-                    self.state_db.list_active_memories().ok().map(|rows| {
-                        crate::memory_identity::selected_memories(
-                            rows,
-                            Some(user_text),
-                            c.max_recalled_memories_per_turn,
-                        )
-                    })
-                })
-                .unwrap_or_default();
-            extra_blocks.push(ContextBlock {
-                id: "user_memories_curated".into(),
-                label: "memories".into(),
-                content: if chosen.is_empty() {
-                    String::new()
-                } else {
-                    crate::memory_identity::format_context(&chosen)
-                },
-                taint: Taint::Memory,
-                data_class: if chosen.is_empty() {
-                    DataClass::Public
-                } else {
-                    DataClass::Personal
-                },
-            });
+        // Rebuild personalization at the current outbound boundary, including
+        // native/pi fallback. Do not trust blocks carried across a policy change.
+        extra_blocks.retain(|b| {
+            !matches!(
+                b.id.as_str(),
+                "user_memories" | "user_memories_curated" | "user_assistant_preferences"
+            )
+        });
+        if let Some(cfg) = self
+            .core()
+            .filter(|_| privacy == PrivacySessionPolicy::Standard)
+            .and_then(|core| crate::config_center::store::read_memory_config(&core).ok())
+        {
+            if let Some(block) = crate::config_center::personalization::prompt_block(&cfg) {
+                extra_blocks.push(block);
+            }
+            if cfg.share_explicit_memories
+                && let Ok(rows) = self.state_db.list_active_memories()
+            {
+                let picked = crate::memory_identity::selected_memories(
+                    rows,
+                    Some(user_text),
+                    cfg.max_recalled_memories_per_turn,
+                );
+                if !picked.is_empty() {
+                    extra_blocks.push(ContextBlock {
+                        id: "user_memories_curated".into(),
+                        label: "memories".into(),
+                        content: crate::memory_identity::format_context(&picked),
+                        taint: Taint::Memory,
+                        data_class: DataClass::Personal,
+                    });
+                }
+            }
         }
         let descriptors = self.broker.descriptors();
         let owned_descriptors: Vec<CapabilityDescriptor> =
