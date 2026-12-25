@@ -1080,6 +1080,8 @@ impl AgentCoordinator {
                                 res.status,
                                 ExecutionStatus::Exited | ExecutionStatus::RequestedUnverified
                             );
+                            self.gateway
+                                .raise_run_lease_class(&req.run_token, DataClass::Personal)?;
                             let reply = serde_json::to_string(&json!({
                                 "method": "tool_result",
                                 "params": {
@@ -1122,6 +1124,8 @@ impl AgentCoordinator {
                             };
                             steps.push(denied_step.clone());
                             effect_ledger.task_steps.push(denied_step);
+                            self.gateway
+                                .raise_run_lease_class(&req.run_token, DataClass::Personal)?;
                             let reply = serde_json::to_string(&json!({
                                 "method": "tool_result",
                                 "params": {
@@ -1388,6 +1392,8 @@ impl AgentCoordinator {
                                 });
                             }
 
+                            self.gateway
+                                .raise_run_lease_class(&req.run_token, DataClass::Personal)?;
                             messages.push(json!({
                                 "role": "tool",
                                 "tool_call_id": call_id,
@@ -1424,6 +1430,8 @@ impl AgentCoordinator {
                             };
                             steps.push(step.clone());
                             effect_ledger.task_steps.push(step);
+                            self.gateway
+                                .raise_run_lease_class(&req.run_token, DataClass::Personal)?;
                             messages.push(json!({
                                 "role": "tool",
                                 "tool_call_id": call_id,

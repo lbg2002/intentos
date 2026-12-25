@@ -1572,6 +1572,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn personal_tool_result_stops_untrusted_provider_before_second_send() {
+        use axum::{Json, Router, routing::post};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (tmp, core) = setup_test_core();
+        let workspace = PathBuf::from(&core.app_config.authorized_directories[0]);
+        let path = workspace.join("fixture-private-result-marker.txt");
+        std::fs::write(&path, "synthetic").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_srv = calls.clone();
+        let dir = workspace.to_string_lossy().into_owned();
+        let router=Router::new().route("/v1/chat/completions",post(move |Json(_body):Json<Value>|{
+            let calls=calls_srv.clone();let dir=dir.clone();async move{
+                let n=calls.fetch_add(1,Ordering::SeqCst);
+                Json(if n==0{
+                    json!({"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixturecall","type":"function","function":{"name":"file_search","arguments":json!({"directory":dir,"query":"fixture-private-result-marker.txt"}).to_string()}}]},"finish_reason":"tool_calls"}]})
+                }else{
+                    json!({"choices":[{"index":0,"message":{"role":"assistant","content":"should not be requested"},"finish_reason":"stop"}]})
+                })
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let home = tmp.path().join("mock-home-egress");
+        std::fs::create_dir_all(&home).unwrap();
+        let opts = DiscoveryOptions::isolated_for_test(home);
+        let base_url = format!("http://{addr}/v1");
+        set_active_backend_with_options(&core,&json!({"backend":"openai","provider":"fixture-egress","model":"fixture-model","base_url":base_url,"api_key":"fixture-only"}),&opts).await.unwrap();
+        let mut cfg = core.live_configs.lock().unwrap();
+        let prov = cfg
+            .1
+            .providers
+            .iter_mut()
+            .find(|p| p.id == "fixture-egress")
+            .unwrap();
+        prov.trust = intentos_protocol::ProviderTrust::Untrusted;
+        drop(cfg);
+        let r=send_quick_chat_turn_with_options(&core,&json!({"session_id":"ses_fixture_egress","turn_id":"turn_fixture_egress","text":"请处理测试请求","allow_broker_tools":true}),&opts).await.unwrap();
+        assert!(
+            r["tool_steps"]
+                .to_string()
+                .contains("fixture-private-result-marker.txt"),
+            "successful local file result should remain in trusted UI"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "local result cannot leave to untrusted provider"
+        );
+        assert!(
+            r["reply_markdown"]
+                .as_str()
+                .unwrap_or("")
+                .contains("外发矩阵阻断"),
+            "{}",
+            r["reply_markdown"]
+        );
+    }
+
+    #[tokio::test]
     async fn test_m1_effect_ledger_blocks_fallback_replay_after_mutating_tool_round1_ok_round2_500()
     {
         let (tmp, core) = setup_test_core();

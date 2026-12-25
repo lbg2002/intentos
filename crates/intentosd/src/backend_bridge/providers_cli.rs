@@ -20,7 +20,7 @@ use crate::backend_bridge::broker_bridge::{
 };
 use crate::backend_bridge::detector::{
     ActiveBackendSelection, DiscoveredBackend, DiscoveryOptions, build_search_dirs,
-    find_binary_in_dirs, is_local_url,
+    find_binary_in_dirs,
 };
 use crate::backend_bridge::turn_checkpoint::{
     ActiveTurnHandle, SuspendedDialectState, SuspendedTurnCheckpoint, TurnEffectLedger,
@@ -1224,20 +1224,7 @@ fn resolve_cli_provider_trust(
     core: &IntentOsCore,
     active: &ActiveBackendSelection,
 ) -> ProviderTrust {
-    if let Some(ref url) = active.base_url
-        && is_local_url(url)
-    {
-        return ProviderTrust::Trusted;
-    }
-    if let Some(prov) = core
-        .brain_config
-        .providers
-        .iter()
-        .find(|p| p.id == active.provider)
-    {
-        return prov.trust;
-    }
-    ProviderTrust::Standard
+    super::detector::selected_provider_trust(core, &active.provider, active.base_url.as_deref())
 }
 
 fn collect_readonly_workspace_dirs(core: &IntentOsCore, opts: &DiscoveryOptions) -> Vec<PathBuf> {
@@ -1392,9 +1379,9 @@ async fn invoke_cli_subprocess_once(
 
     let trust = resolve_cli_provider_trust(core, active);
     let egress_verdict = check_egress_matrix(data_class, trust);
-    if egress_verdict == EgressVerdict::Deny {
+    if egress_verdict != EgressVerdict::Allow {
         anyhow::bail!(
-            "安全拦截 (EgressMatrix::Deny)：禁止将 {:?} 等级数据发送至外部 CLI 后端 ({})",
+            "安全拦截：未经授权，禁止将 {:?} 等级数据发送至外部 CLI 后端 ({})",
             data_class,
             active.backend
         );
@@ -1828,7 +1815,7 @@ pub async fn run_cli_backend_turn_with_policy(
     } else {
         effect_ledger.privacy()
     };
-    let (sys_text, taints, data_class) = prepare_system_prompt_and_context_with_policy(
+    let (sys_text, taints, mut data_class) = prepare_system_prompt_and_context_with_policy(
         core,
         active,
         extra_blocks,
@@ -2030,6 +2017,7 @@ pub async fn run_cli_backend_turn_with_policy(
                         is_error,
                         duplicate_blocked,
                     } => {
+                        data_class = data_class.max(DataClass::Personal);
                         if !duplicate_blocked {
                             all_duplicates = false;
                         }
@@ -2174,6 +2162,7 @@ pub async fn continue_resumed_cli_turn(
         Vec::new()
     };
 
+    cp.data_class = cp.data_class.max(DataClass::Personal);
     prior_round_tool_results.push(format!(
         "<intentos_tool_result call_id=\"{}\" name=\"{}\" is_error=\"{}\">{}</intentos_tool_result>",
         cp.paused_call_id,
@@ -2269,6 +2258,7 @@ pub async fn continue_resumed_cli_turn(
                 QuickChatToolExecOutcome::ToolMessage {
                     content, is_error, ..
                 } => {
+                    cp.data_class = cp.data_class.max(DataClass::Personal);
                     let unlocked =
                         crate::meta_tools::extract_unlocked_capability_ids_from_tool_message(
                             rem_name, &content,
@@ -2474,6 +2464,7 @@ pub async fn continue_resumed_cli_turn(
                         is_error,
                         duplicate_blocked,
                     } => {
+                        cp.data_class = cp.data_class.max(DataClass::Personal);
                         if !duplicate_blocked {
                             all_duplicates = false;
                         }

@@ -95,7 +95,7 @@ pub fn resolve_upstream_transport(
         &active.provider,
         opts.allow_env_keys,
     );
-    let is_local = base_url.contains("127.0.0.1") || base_url.contains("localhost");
+    let is_local = super::detector::is_local_url(&base_url);
     if api_key.is_none() && !is_local {
         return None;
     }
@@ -106,11 +106,7 @@ pub fn resolve_upstream_transport(
         return None;
     }
 
-    let trust = if is_local {
-        ProviderTrust::Trusted
-    } else {
-        ProviderTrust::Standard
-    };
+    let trust = super::detector::selected_provider_trust(core, &active.provider, Some(&base_url));
 
     if is_anthropic_endpoint(kind, Some(&base_url)) {
         return Some(UpstreamTransport::AnthropicHttp {
@@ -363,7 +359,7 @@ pub async fn run_openai_tool_calling_turn_with_policy(
     } else {
         effect_ledger.privacy()
     };
-    let (mut sys_text, taints, data_class) = prepare_system_prompt_and_context_with_policy(
+    let (mut sys_text, taints, mut data_class) = prepare_system_prompt_and_context_with_policy(
         core,
         active,
         extra_blocks,
@@ -668,6 +664,7 @@ pub async fn run_openai_tool_calling_turn_with_policy(
                             ));
                         }
                         QuickChatToolExecOutcome::ToolMessage { content, .. } => {
+                        data_class = data_class.max(DataClass::Personal);
                             let unlocked =
                                 crate::meta_tools::extract_unlocked_capability_ids_from_tool_message(
                                     fn_name, &content,
@@ -786,7 +783,7 @@ pub async fn run_anthropic_tool_calling_turn_with_policy(
     } else {
         effect_ledger.privacy()
     };
-    let (mut sys_text, taints, data_class) = prepare_system_prompt_and_context_with_policy(
+    let (mut sys_text, taints, mut data_class) = prepare_system_prompt_and_context_with_policy(
         core,
         active,
         extra_blocks,
@@ -1046,6 +1043,7 @@ pub async fn run_anthropic_tool_calling_turn_with_policy(
                     QuickChatToolExecOutcome::ToolMessage {
                         content, is_error, ..
                     } => {
+                        data_class = data_class.max(DataClass::Personal);
                         let unlocked =
                             crate::meta_tools::extract_unlocked_capability_ids_from_tool_message(
                                 fn_name, &content,
@@ -1108,6 +1106,7 @@ pub async fn continue_resumed_openai_turn(
         BackendExecutionMode::ExternalChatOnly
     };
 
+    cp.data_class = cp.data_class.max(DataClass::Personal);
     messages.push(json!({
         "role": "tool",
         "tool_call_id": cp.paused_call_id,
@@ -1197,6 +1196,7 @@ pub async fn continue_resumed_openai_turn(
                     ));
                 }
                 QuickChatToolExecOutcome::ToolMessage { content, .. } => {
+                    cp.data_class = cp.data_class.max(DataClass::Personal);
                     let unlocked =
                         crate::meta_tools::extract_unlocked_capability_ids_from_tool_message(
                             rem_name, &content,
@@ -1525,6 +1525,7 @@ pub async fn continue_resumed_openai_turn(
                             break;
                         }
                         QuickChatToolExecOutcome::ToolMessage { content, .. } => {
+                            cp.data_class = cp.data_class.max(DataClass::Personal);
                             let unlocked =
                                 crate::meta_tools::extract_unlocked_capability_ids_from_tool_message(
                                     fn_name, &content,
@@ -1624,6 +1625,7 @@ pub async fn continue_resumed_anthropic_turn(
         BackendExecutionMode::ExternalChatOnly
     };
 
+    cp.data_class = cp.data_class.max(DataClass::Personal);
     prior_tool_results.push(json!({
         "type": "tool_result",
         "tool_use_id": cp.paused_call_id,
@@ -1720,6 +1722,7 @@ pub async fn continue_resumed_anthropic_turn(
                 QuickChatToolExecOutcome::ToolMessage {
                     content, is_error, ..
                 } => {
+                    cp.data_class = cp.data_class.max(DataClass::Personal);
                     let unlocked =
                         crate::meta_tools::extract_unlocked_capability_ids_from_tool_message(
                             rem_name, &content,
@@ -1969,6 +1972,7 @@ pub async fn continue_resumed_anthropic_turn(
                     QuickChatToolExecOutcome::ToolMessage {
                         content, is_error, ..
                     } => {
+                        cp.data_class = cp.data_class.max(DataClass::Personal);
                         let unlocked =
                             crate::meta_tools::extract_unlocked_capability_ids_from_tool_message(
                                 fname, &content,
@@ -2830,9 +2834,9 @@ pub async fn call_anthropic_upstream_streaming(
     turn_id: &str,
 ) -> anyhow::Result<(Value, bool)> {
     let verdict = check_egress_matrix(data_class, trust);
-    if verdict == EgressVerdict::Deny {
+    if verdict != EgressVerdict::Allow {
         anyhow::bail!(
-            "外发矩阵阻断：数据分级 {:?} 不允许发往 {:?} 后端",
+            "外发矩阵阻断：数据分级 {:?} 未获得发往 {:?} 后端的授权",
             data_class,
             trust
         );
@@ -3067,6 +3071,7 @@ pub async fn call_openai_upstream_streaming(
 
     match transport {
         UpstreamTransport::GatewayLease { run_token } => {
+            core.gateway.raise_run_lease_class(run_token, data_class)?;
             let first = core
                 .gateway
                 .proxy_chat_completion_streaming(
@@ -3122,9 +3127,9 @@ pub async fn call_openai_upstream_streaming(
             trust,
         } => {
             let verdict = check_egress_matrix(data_class, *trust);
-            if verdict == EgressVerdict::Deny {
+            if verdict != EgressVerdict::Allow {
                 anyhow::bail!(
-                    "外发矩阵阻断：数据分级 {:?} 不允许发往 {:?} 后端",
+                    "外发矩阵阻断：数据分级 {:?} 未获得发往 {:?} 后端的授权",
                     data_class,
                     trust
                 );

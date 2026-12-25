@@ -772,25 +772,10 @@ async fn send_quick_chat_turn_with_options_in_scope(
     let mut memory_hits: Vec<Value> = Vec::new();
     let mut memory_dot: Option<TraceDot> = None;
 
-    if privacy.allows_memory_read() {
-        if let Some(arr) = payload.get("memory_hits").and_then(|v| v.as_array()) {
-            memory_hits.extend(arr.iter().cloned());
-        }
-        if let Some(mc) = payload
-            .get("memory_context")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            extra_blocks.push(ContextBlock {
-                id: "personal_memory_injected".to_string(),
-                label: "personal_os_memory".to_string(),
-                content: mc.to_string(),
-                taint: Taint::Memory,
-                data_class: DataClass::Personal,
-            });
-        }
-
+    if privacy == PrivacySessionPolicy::Standard {
+        // Legacy client-provided memory_hits/memory_context are not a trusted
+        // recall source and cannot authorize external transmission. Only daemon
+        // checked local memory below can be added to the model context.
         let (ctx_md, rag_hits) = crate::memory_hub::build_personal_memory_prompt_with_policy(
             core,
             &text,
@@ -998,7 +983,11 @@ async fn send_quick_chat_turn_with_options_in_scope(
                 .is_some()
                 && !effect_ledger.has_uncertain_or_committed_side_effects()
             {
-                let result = json!({"turn_id":turn_id,"session_id":session.session_id,"task_status":"failed","status":"failed","backend_used":active.backend,"model_used":active.model,"reply_markdown":err.to_string()});
+                // A read-only local result may already exist when forwarding is
+                // refused; its sanitized trace remains available in trusted UI.
+                let mut result = json!({"turn_id":turn_id,"session_id":session.session_id,"task_status":"failed","status":"failed","backend_used":active.backend,"model_used":active.model,"reply_markdown":err.to_string(),"trace_dots":effect_ledger.trace_dots,"tool_steps":effect_ledger.tool_steps_json,"pending_approval":null});
+                scrub_json_secrets(&mut result);
+                SensitiveDataGuard::redact_json(&mut result);
                 turn_guard.mark_completed();
                 complete_turn_atomic(
                     &turn_handle,

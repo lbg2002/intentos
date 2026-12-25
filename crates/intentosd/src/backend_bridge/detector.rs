@@ -524,7 +524,42 @@ fn push_dedup(vec: &mut Vec<String>, item: impl Into<String>) {
 }
 
 pub(crate) fn is_local_url(url: &str) -> bool {
-    url.contains("://127.0.0.1") || url.contains("://localhost") || url.contains("://[::1]")
+    reqwest::Url::parse(url).ok().is_some_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.host_str().is_some_and(|h| {
+                h.eq_ignore_ascii_case("localhost")
+                    || h.trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            })
+    })
+}
+
+pub(crate) fn selected_provider_trust(
+    core: &crate::core::IntentOsCore,
+    provider: &str,
+    base_url: Option<&str>,
+) -> intentos_protocol::ProviderTrust {
+    use intentos_protocol::ProviderTrust;
+    if let Ok(config) = core.live_configs.lock()
+        && let Some(p) = config.1.providers.iter().find(|p| p.id == provider)
+    {
+        if p.trust == ProviderTrust::Untrusted
+            || base_url
+                .is_none_or(|url| url.trim_end_matches('/') == p.base_url.trim_end_matches('/'))
+        {
+            return p.trust;
+        }
+        // Provider identity alone cannot confer elevated trust when the URL changed.
+        return ProviderTrust::Standard;
+    }
+    if base_url.is_some_and(is_local_url) {
+        ProviderTrust::Trusted
+    } else {
+        ProviderTrust::Standard
+    }
 }
 
 pub(crate) fn is_anthropic_endpoint(kind: &str, base_url: Option<&str>) -> bool {
