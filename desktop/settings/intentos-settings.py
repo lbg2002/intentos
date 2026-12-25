@@ -3145,7 +3145,7 @@ def run_settings_ui(
             else:
                 _load_decay_config()
 
-            card_hub = self._make_card("个人记忆与文档章节大纲画像检视 (memory_hub)")
+            card_hub = self._make_card("旧缓存诊断 · 不自动读取文档正文")
             hub_buf = Gtk.TextBuffer()
             hub_sw, _ = self._make_scrolled_textview(hub_buf, editable=False, min_height=180)
             card_hub.append(hub_sw)
@@ -3158,7 +3158,7 @@ def run_settings_ui(
             hub_kind_e.set_tooltip_text("检索类型: all / mentioned_files / frequent_files / software")
             btn_query_hub = Gtk.Button(label="🔍 检索个人记忆")
             btn_refresh_hub = Gtk.Button(label="↻ 刷新记忆看板")
-            btn_sync_xbel = Gtk.Button(label="⚡ 同步 XBEL 与文档大纲")
+            btn_sync_xbel = Gtk.Button(label="刷新应用统计")
             hub_status = Gtk.Label(label="", xalign=0.0)
             hub_row.append(hub_query_e)
             hub_row.append(hub_kind_e)
@@ -3173,7 +3173,7 @@ def run_settings_ui(
                 if self.smoke_mode:
                     return
                 try:
-                    res = call_module_rpc("memory_hub", "get_memory_dashboard", {}, timeout=5.0)
+                    res = call_module_rpc("memory_hub", "get_memory_dashboard", {"auto_sync":False}, timeout=5.0)
                     if res.get("ok") and isinstance(res.get("result"), dict):
                         d = res["result"]
                         mentioned = d.get("mentioned_files") or d.get("recent_mentions") or []
@@ -3194,7 +3194,7 @@ def run_settings_ui(
                             )
                         )
                         hub_status.set_text(
-                            f"✓ 已加载：{len(outlines)} 篇章节大纲索引 · {len(mentioned)} 项提及文件 · {len(frequent)} 项高频文件"
+                            f"已读取旧缓存：{len(outlines)} 项旧大纲 · {len(mentioned)} 项提及元数据 · {len(frequent)} 项高频元数据；不证明文件当前可读。"
                         )
                     else:
                         hub_buf.set_text(json.dumps(res, ensure_ascii=False, indent=2))
@@ -3211,7 +3211,7 @@ def run_settings_ui(
                         {"query": q, "kind": k, "limit": 15},
                     )
                     hub_buf.set_text(json.dumps(res.get("result", res), ensure_ascii=False, indent=2))
-                    hub_status.set_text(f"✓ 检索完成 (kind={k})")
+                    hub_status.set_text("已返回旧记忆检索结果；没有结果不代表文件不存在。" if res.get("ok") else "旧记忆检索未确认。")
                 except Exception as err:
                     hub_status.set_text(f"检索失败: {err}")
 
@@ -3220,7 +3220,7 @@ def run_settings_ui(
                     res = call_module_rpc("memory_hub", "sync_system_usage", {})
                     load_memory_hub_dashboard()
                     if res.get("ok"):
-                        hub_status.set_text("核心已返回同步结果；仅按当前授权，历史可能不完整。")
+                        hub_status.set_text("应用统计已返回；未自动读取 XBEL 或文档正文。最近打开记录请使用资源页独立授权后检索。")
                 except Exception as err:
                     hub_status.set_text(f"同步失败: {err}")
 

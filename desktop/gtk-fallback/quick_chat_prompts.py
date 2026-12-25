@@ -35,12 +35,15 @@ def validate(items):
         if not isinstance(item,dict) or any(not isinstance(item.get(k),str) for k in ("id","label","slash","prompt")):
             raise ValueError("快捷模板格式无效。")
         i,l,s,p=(item[k] for k in ("id","label","slash","prompt"))
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}",i) or i in ids:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",i) or i in ids:
             raise ValueError("模板 ID 无效或重复。")
         if not l.strip() or not p.strip() or len(l)>40 or len(p)>2048:
             raise ValueError("模板名称最多40字，正文最多2048字，均不能为空。")
-        if s and (not re.fullmatch(r"/[\w-]{1,23}",s) or s!=s.lower() or s in slashes):
-            raise ValueError("快捷命令需为唯一 /标识，例如 /explain。")
+        if s:
+            token=s.removeprefix("/").lower()
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,24}",token) or "/"+token in slashes:
+                raise ValueError("快捷命令需为唯一 /英文标识，例如 /explain。")
+            s="/"+token
         ids.add(i)
         if s:slashes.add(s)
         clean.append(dict(id=i,label=l,slash=s,prompt=p))
@@ -50,6 +53,6 @@ def validate(items):
 def matches(items, draft):
     # Slash is only treated as an optional template selector until whitespace.
     q=draft.strip()
-    if not q.startswith("/") or not re.fullmatch(r"/[\w-]{0,23}",q):return []
+    if not q.startswith("/") or not re.fullmatch(r"/[\w.-]{0,24}",q):return []
     q=q.lower(); alias=ALIASES.get(q,q)
     return [x for x in items if x["slash"] and (x["slash"].startswith(q) or x["slash"]==alias)][:12]

@@ -2032,7 +2032,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 deep_scan: dict[str, Any] = {}
                 comp_prev: dict[str, Any] = {}
                 try:
-                    m_res = call_module_rpc("memory_hub", "get_memory_dashboard", {}, timeout=6.0)
+                    m_res = call_module_rpc("memory_hub", "get_memory_dashboard", {"auto_sync":False}, timeout=6.0)
                     if m_res.get("ok") and isinstance(m_res.get("result"), dict):
                         dash = m_res["result"]
                 except Exception:
@@ -2528,7 +2528,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             ]
 
             _add_chip_section("📂 之前对话提到的文件:", m_pairs, "intentos-mem-chip")
-            _add_chip_section("🔥 长期高频使用的文件 (XBEL + IntentOS):", f_pairs, "intentos-mem-chip")
+            _add_chip_section("🔥 旧缓存中的高频文件（不证明实际打开）:", f_pairs, "intentos-mem-chip")
             if o_pairs:
                 _add_chip_section("📑 已建立章节大纲语义索引的文档:", o_pairs, "intentos-mem-chip")
             _add_chip_section(f"🧩 本机常用与已安装软件 (共识别 {total_apps} 款):", a_pairs, "intentos-mem-chip")

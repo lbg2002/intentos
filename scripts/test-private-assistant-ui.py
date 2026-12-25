@@ -1,7 +1,7 @@
 """Native GTK UI regression with a synthetic local configuration/memory/history core.
 Requires isolated display + HOME; fixture never reads the real system history.
 """
-import os,sys,time,runpy,copy
+import os,sys,time,runpy,copy,sqlite3,json
 from pathlib import Path
 if os.getenv("QC_ISOLATED_DESKTOP")!="1" or not os.getenv("INTENTOS_BASE_DIR"):
     sys.exit("Isolated desktop required")
@@ -12,6 +12,18 @@ from gi.repository import Gtk,GLib
 from private_assistant_views import config_write,ViewError,memory_subject,review_prompt_candidate
 src=runpy.run_path(str(root/"desktop/settings/intentos-settings.py"),run_name="assistant_ui_test")
 backend=src["run_settings_ui"].__globals__
+# Only an artificial already-imported archive candidate. Exact review must not
+# consult old extension GSettings or any other project's record.
+db=Path(os.environ["INTENTOS_BASE_DIR"])/"data"/"memory_hub.db"
+db.parent.mkdir(parents=True,exist_ok=True);db.parent.chmod(0o700)
+with sqlite3.connect(db) as con:
+    for tbl in ("chat_sessions","chat_messages","schema_meta","qc_archive_sessions","qc_archive_messages"):
+        con.execute(f"CREATE TABLE {tbl} (id TEXT)")
+    con.execute("CREATE TABLE qc_pref_candidates(project TEXT,category TEXT,value TEXT,batch TEXT)")
+    for project,label in (("fixture-project","已导入合成模板"),("other-project","其他项目不能显示")):
+        template=json.dumps([dict(label=label,slash="/imported",prompt="合成候选内容：\n")],ensure_ascii=False)
+        con.execute("INSERT INTO qc_pref_candidates VALUES (?,?,?,?)",(project,"prompts",json.dumps({"quick-prompts-json":template}),"fixture-batch"))
+
 cfg={"assistant_prompt":"","quick_prompts":None,"share_explicit_memories":True,"recent_file_history_enabled":False,
     "recent_file_history_all_local":False,"recent_file_history_roots":[]}
 mem=[];calls=[];marker=[0]
@@ -34,18 +46,23 @@ def rpc(domain,method,payload=None,**kw):
 def ui(method,payload=None,**kw):
     payload=payload or {};calls.append(("ui",method,copy.deepcopy(payload)))
     if method=="list_memories":return ok(mem)
-    if method=="upsert_memory":
+    if method=="upsert_memory_checked":
         marker[0]+=1
         current=next((x for x in mem if x["subject"]==payload["subject"]),None)
+        expected=payload["expected_memory"]
+        assert expected==({k:current[k] for k in ("id","updated_at","value")} if current else None)
         if not current:
             current={"id":"fixture-"+str(marker[0]),"subject":payload["subject"],"source":"用户明确填写"};mem.append(current)
         current.update(value=payload["value"],updated_at=str(marker[0]))
         return ok(current)
-    if method=="delete_memory":
+    if method=="delete_memory_checked":
         hit=next((x for x in mem if x["id"]==payload["id"]),None)
-        if hit:mem.remove(hit)
+        if hit:
+            assert payload["expected_memory"]=={k:hit[k] for k in ("id","updated_at","value")}
+            mem.remove(hit)
         return ok({"id":payload["id"],"deleted":bool(hit)})
     return {"ok":False}
+db.chmod(0o600)
 backend["call_ui_rpc"]=ui;backend["call_module_rpc"]=rpc
 def wait(test=lambda:True,seconds=3):
     end=time.monotonic()+seconds;ctx=GLib.MainContext.default()
@@ -102,6 +119,13 @@ def proof(app,win,stack):
     click(p["confirm"],lambda:isinstance(cfg["quick_prompts"],list) and len(cfg["quick_prompts"])==11 and "读回" in p["status"].get_text())
     p["new"].emit("clicked");p["name"].set_text("合成模板");p["slash"].set_text("/fixture");p["template"].set_text("合成内容：\n")
     click(p["save"],lambda:len(cfg["quick_prompts"])==12 and cfg["quick_prompts"][-1]["slash"]=="/fixture")
+    p["candidate_expander"].set_expanded(True);p["project"].set_text("fixture-project")
+    click(p["candidate_read"],lambda:p["state"]["candidates"] is not None)
+    assert p["state"]["candidates"][0]["label"]=="已导入合成模板"
+    assert len(cfg["quick_prompts"])==12
+    p["candidate_apply"].emit("clicked");assert len(cfg["quick_prompts"])==12
+    click(p["confirm"],lambda:len(cfg["quick_prompts"])==1 and cfg["quick_prompts"][0]["label"]=="已导入合成模板")
+    p["candidate_expander"].set_expanded(False)
     # Explicit selection and user confirmation, no implicit activation.
     win.set_default_size(1040,760)
     paint(app,win,"prompt-settings.png")

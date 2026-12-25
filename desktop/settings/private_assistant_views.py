@@ -15,8 +15,8 @@ CATEGORY_KEYS = ("all","document","pdf","word","spreadsheet","presentation","mar
 CATEGORY_NAMES = ("全部类型","文档","PDF","Word","表格","演示文稿","Markdown","图片","视频","音频","代码","压缩包","安装包","其他")
 MEMORY_CATEGORIES = ("identity", "preference", "project", "fact", "legacy")
 MEMORY_NAMES = ("身份", "偏好", "项目", "事实", "旧条目")
-IDENTITIES = ("user.name", "user.identity", "assistant.name", "assistant.identity")
-IDENTITY_NAMES = ("我的称呼", "我的身份", "助手称呼", "助手身份")
+IDENTITIES = ("user.name", "user.identity", "assistant.name", "assistant.identity","user.occupation")
+IDENTITY_NAMES = ("我的称呼", "我的身份", "助手称呼", "助手身份","我的职业或角色")
 
 
 class ViewError(ValueError):
@@ -56,6 +56,7 @@ def config_write(rpc, previous, changes):
 def category_of(subject):
     if subject in IDENTITIES:
         return "identity"
+    if subject.startswith("preference.fact."):return "fact"
     for prefix in ("preference.", "project.", "fact."):
         if subject.startswith(prefix):
             return prefix[:-1]
@@ -95,7 +96,8 @@ def memory_save(ui, subject, value, previous=None, loaded_rows=()):
     if previous is not None and (current is None or current["id"] != previous["id"]
         or current["value"] != previous["value"] or current.get("updated_at") != previous.get("updated_at")):
         raise ViewError("记忆已更新，请重新读取后编辑。")
-    ack = result(ui("upsert_memory", {"subject": subject, "value": value}, timeout=6))
+    expected={k:previous.get(k) for k in ("id","updated_at","value")} if previous is not None else None
+    ack = result(ui("upsert_memory_checked", {"subject": subject, "value": value,"expected_memory":expected}, timeout=6))
     rows = memory_rows(ui)
     if not isinstance(ack, dict) or not any(x["id"] == ack.get("id") and x["subject"] == subject
                     and x["value"] == value for x in rows):
@@ -107,7 +109,8 @@ def memory_forget(ui, previous):
     current = next((x for x in memory_rows(ui) if x["id"] == previous["id"]), None)
     if current is None or current["value"] != previous["value"] or current.get("updated_at") != previous.get("updated_at"):
         raise ViewError("记忆已经变化，请重新读取。")
-    ack = result(ui("delete_memory", {"id": previous["id"]}, timeout=5))
+    expected={k:previous.get(k) for k in ("id","updated_at","value")}
+    ack = result(ui("delete_memory_checked", {"id": previous["id"],"expected_memory":expected}, timeout=5))
     rows = memory_rows(ui)
     if not isinstance(ack, dict) or ack.get("deleted") is not True or any(x["id"] == previous["id"] for x in rows):
         raise ViewError("尚未确认已忘记，请重新读取。")
@@ -159,6 +162,7 @@ def work_runner(GLib, owner, status, controls):
         state["running"]=True
         ticket=state["generation"]
         status.set_text("正在读取或核对…")
+        status.set_focusable(True);status.grab_focus()
         for w in controls:w.set_sensitive(False)
         def worker():
             try: value,error=job(),None
@@ -227,7 +231,8 @@ def add_memory_panel(app, Gtk, GLib, page, ui):
         if item:
             subject.set_text(item["subject"]);buf.set_text(item["value"])
             defined=item.get("source")
-            source.set_text("来源："+(str(defined)[:100] if isinstance(defined,str) else "旧条目未返回来源字段")+" · 更新："+str(item.get("updated_at") or "未知"))
+            origin={"user_explicit":"用户明确填写","confirmed_candidate":"用户确认候选"}.get(defined,defined) if isinstance(defined,str) else "核心未返回来源字段"
+            source.set_text("来源："+str(origin)[:100]+" · 更新："+str(item.get("updated_at") or "未知"))
         else:
             type_dd.set_selected(0);identity.set_selected(0);subject.set_text("");buf.set_text("")
             source.set_text("来源：用户主动填写（待保存）")
@@ -239,13 +244,14 @@ def add_memory_panel(app, Gtk, GLib, page, ui):
         sel=picker.get_selected()
         kind=MEMORY_CATEGORIES[sel-1] if 1<=sel<=len(MEMORY_CATEGORIES) else None
         found=[x for x in state["rows"] if kind is None or category_of(x["subject"])==kind]
+        results.set_min_content_height(min(255,max(105,len(found)*55)))
         if not found:
             lst.append(text(Gtk,"没有符合的记忆。" if state["loaded"] else "请主动读取已有记忆。",True))
         for item in found:
             b=Gtk.Button()
             box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=3)
             kind_key=category_of(item["subject"])
-            display=IDENTITY_NAMES[IDENTITIES.index(item["subject"])] if kind_key=="identity" else item["subject"].split(".",1)[-1]
+            display=IDENTITY_NAMES[IDENTITIES.index(item["subject"])] if kind_key=="identity" else "对话中的明确事实" if item["subject"].startswith("preference.fact.") else item["subject"].split(".",1)[-1]
             box.append(text(Gtk,display+" · "+MEMORY_NAMES[MEMORY_CATEGORIES.index(kind_key)]))
             clipped=item["value"].replace("\n"," ")
             box.append(text(Gtk,clipped[:100]+("…" if len(clipped)>100 else ""),True))
@@ -327,8 +333,8 @@ def add_recent_panel(app,Gtk,GLib,page,rpc):
     def set_cfg():
         if not state["config"]:status.set_text("请先读取当前授权。");return
         roots=list(dict.fromkeys(x.strip() for x in buf_text(root_buf).splitlines() if x.strip()))
-        if any(not Path(x).is_absolute() or Path(x)==Path("/") for x in roots) or len(roots)>32:
-            status.set_text("请指定不超过32个具体绝对目录，不能使用根目录 /。");return
+        if any(not Path(x).is_absolute() or Path(x) in (Path("/"),Path.home()) or ".." in Path(x).parts for x in roots) or len(roots)>32:
+            status.set_text("请指定不超过32个具体绝对目录，不能使用根目录或整个 HOME。");return
         changes={"recent_file_history_enabled":enabled.get_active(),"recent_file_history_all_local":all_local.get_active(),"recent_file_history_roots":roots}
         previous=dict(state["config"])
         def saved(cfg):
@@ -360,7 +366,9 @@ def add_recent_panel(app,Gtk,GLib,page,rpc):
             message={"disabled":"元数据权限关闭；未读取。","no_scope":"未授权可检索的目录；未读取。","unavailable":"历史记录不可用。","empty":"没有匹配记录，不代表文件不存在。","privacy_blocked":"当前隐私模式禁止读取最近记录。","ok":"已按当前授权检索。"} 
             status.set_text(message.get(st,"历史状态未确认。")+(" 记录可能不完整或已截断。" if data.get("may_be_incomplete") or data.get("matches_truncated") else ""))
             names={"ubuntu_xbel_visit":"Ubuntu XBEL · 访问时间","ubuntu_xbel_recorded":"Ubuntu XBEL · 记录时间（非确切打开）","intentos_confirmed_open":"IntentOS · 已确认打开"}
-            for f in (data.get("files") or [])[:50]:
+            files=(data.get("files") or [])[:50]
+            listing.set_min_content_height(min(280,max(90,len(files)*68)))
+            for f in files:
                 if not isinstance(f,dict):continue
                 row=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=2)
                 title=text(Gtk,str(f.get("title") or "未命名"),max_width=42);title.set_selectable(True);row.append(title)
@@ -387,7 +395,7 @@ def prompt_helpers():
 def review_prompt_candidate(project):
     # Only explicitly selected, already imported/redacted candidate DB row.
     # Do not inspect old GSettings, extension sessions, or other projects.
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}",project) or project in (".",".."):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}",project) or project in (".",".."):
         raise ViewError("请填写已有迁移候选的明确项目标识。")
     import subprocess,shutil
     helper=shutil.which("intentos-quick-chat-migrate")
@@ -435,7 +443,7 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
     top=Gtk.Box(spacing=7);new=button(Gtk,"新建模板",primary=True);reset=button(Gtk,"恢复内置模板")
     top.append(new);top.append(reset);area.append(top)
     form=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=6,visible=False)
-    name=entry(Gtk,"模板名称","名称",40);slash=entry(Gtk,"可选快捷命令","/explain",24)
+    name=entry(Gtk,"模板名称","名称",40);slash=entry(Gtk,"可选快捷命令","/explain",25)
     form.append(name);form.append(slash)
     tpl_sw,tpl=editor(app,Gtk,"模板正文",110);form.append(tpl_sw)
     frow=Gtk.Box(spacing=6); save=button(Gtk,"保存模板",primary=True);delete=button(Gtk,"删除模板");cancel=button(Gtk,"取消")
@@ -504,7 +512,7 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
         if row["slash"] and not row["slash"].startswith("/"):row["slash"]="/"+row["slash"]
         items=[row if p and x["id"]==p["id"] else x for x in state["templates"]]
         if not p:items.append(row)
-        try:validate(items)
+        try:items=validate(items)
         except ValueError as exc:status.set_text(str(exc));return
         update({"quick_prompts":items})
     def confirm_delete():
@@ -512,7 +520,9 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
         if p:ask("确认删除所选模板？不会删除原对话。",lambda:update({"quick_prompts":[x for x in state["templates"] if x["id"]!=p["id"]]}))
     def import_read():
         state["candidates"]=None;activate.set_sensitive(False);clear(preview)
+        value=project.get_text().strip()
         def rendered(items):
+            if project.get_text().strip()!=value:return
             state["candidates"]=items;clear(preview)
             if not items:preview.append(text(Gtk,"没有该项目的非活动模板候选。",True))
             for item in items:
@@ -520,7 +530,6 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
                 lbl=text(Gtk,item["prompt"],True,max_width=40);lbl.set_selectable(True);preview.append(lbl)
             activate.set_sensitive(bool(items))
             status.set_text("候选仅供审阅，尚未应用。")
-        value=project.get_text().strip()
         run(lambda:candidate_review(value),rendered)
     reload.connect("clicked",lambda *_:run(lambda:config_read(rpc,keys),loaded))
     p_save.connect("clicked",lambda *_:save_persona())
@@ -538,7 +547,7 @@ def add_prompt_panel(app,Gtk,GLib,page,rpc,candidate_review=review_prompt_candid
     activate.connect("clicked",lambda *_:ask("确认使用已审阅候选替换当前快捷模板？",lambda:update({"quick_prompts":state["candidates"]})))
     card._assistant_controls=dict(reload=reload,area=area,persona=persona,persona_save=p_save,new=new,list=lst,form=form,
         name=name,slash=slash,template=tpl,save=save,delete=delete,reset=reset,confirm=confirm,project=project,candidate_read=read,
-        candidate_apply=activate,status=status,state=state)
+        candidate_apply=activate,candidate_expander=imported,status=status,state=state)
     return card
 
 

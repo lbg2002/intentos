@@ -784,7 +784,7 @@ class QuickSurface:
     def draft_changed(self):
         self.hide_choices()
         q=self.a._get_input_text().strip()
-        if not re.fullmatch(r"/[\w-]{0,23}",q):
+        if not re.fullmatch(r"/[\w.-]{0,24}",q):
             self.prompt_rows=[];self.prompt_identity=None;self.prompt_loading=False
         if not self.compact or self.a.composing:
             return
@@ -830,7 +830,7 @@ class QuickSurface:
         return btn
 
     def slash_options(self,q):
-        if not re.fullmatch(r"/[\w-]{0,23}",q):return None
+        if not re.fullmatch(r"/[\w.-]{0,24}",q):return None
         identity=(self.a.session_id,self.a.incognito)
         if self.prompt_identity!=identity:
             self.prompt_identity=identity;self.prompt_rows=[];self.prompt_loading=True
