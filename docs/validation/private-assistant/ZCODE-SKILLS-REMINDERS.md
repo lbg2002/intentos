@@ -29,3 +29,11 @@
 - 实际编译 intentosd、intentosctl 成功。运行 /usr/bin/python3 scripts/test-private-reminders.py /绝对/target/debug：真实 CLI、真实 daemon、真实 SQLite、真正私有 D-Bus 方法（合成 Notifications 和 LiquidShell 服务），完全隔离 HOME、PID、IPC、网络与用户会话。首次隔离测试总线无法查询宿主 AppArmor，改为仅在该一次性合成总线内使用独立测试配置，未改变宿主 AppArmor/真实 D-Bus 权限。实测登记需确认、无规则查询不建提醒表、同请求 ID 幂等、到期前暂停无通知、恢复后一次送达、已读、重启无重放、重复后推进未来时间、取消删除、跨私有数据库的模擬发送中断恢复、灵动岛拒绝不转发到系统通知，私人标题未出现在 D-Bus 请求中。
 - 本轮通知验证为真实协议/合成接收端，不代表实体 GNOME/灵动岛最终呈现、日常低功耗或锁屏表现已经验收。日常桌面与 ZCode 实际用户模型授权没有改变。
 - 最终重测：新版 Skill 发现 21 条、0 诊断、项目技能唯一；独立提醒链路全部 PASS，并通过真实私有 RPC 拒绝 strict_isolated、ephemeral_read_only、未知隐私值以及混入执行命令的非法提醒参数。未读取或修改真实设置、聊天数据或真实通知服务。
+
+## PA-04 随问实际选择与交付证据
+
+普通随问会把与当前用户问题匹配的内置技能正文，放入 CLI/HTTP 共用的系统上下文；无关、无痕、临时只读回合不放。明确记住、遗忘或确定性最近文件查询仍优先在本机处理，不因技能存在而发给模型。该公共静态说明随 daemon 编译，只选定这一份受审版本；不从用户 HOME、当前目录或登记表中加载同名文件，不递归扫描或新增空闲进程。聊天模式不允许工具；工具模式仅允许宿主本轮实际暴露并通过既有策略的工具。技能不负责给记忆、历史或正文授权。
+
+复测 R7000 实装 ZCode CLI 0.18.4：`scripts/test-zcode-local-skill.sh` 在私有 HOME/离线发现 21 个技能，0 诊断，目标 ID 唯一、scope=project、source=zcode。该实测仅验证上游格式兼容；不会修改用户的 ZCode 项目。
+
+集成源码 `7c2e490` 单独离线编译后执行 `scripts/qc-validation/test-active-local-skill.sh /绝对路径/intentosd`。真正的随问 RPC → daemon → 合成 HTTP 及沙箱 ZCode 两种路径均通过：匹配请求的完整静态正文逐字出现；纯聊天与有工具请求的边界正确；无关请求、严格隐私和临时只读请求不注入；同名伪技能不进入请求；核心重启后依然生效。HTTP 用无外网命名空间和环回 fixture；CLI 守护进程从空环境与临时 HOME/XDG/base 启动，仅发现本次指定的合成 CLI，子进程仍经过真实生产 bwrap。双层 bwrap 在本机被拒绝时也验证了“无法完成，不改道或执行本机动作”；未改宿主安全策略。没有使用任何真实账号，不把模型质量、上游自动记忆或并不存在的原生 ZCode 权限接口计入验收。

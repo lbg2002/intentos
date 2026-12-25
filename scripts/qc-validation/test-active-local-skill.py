@@ -5,16 +5,28 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import uuid
 
-assert Path.cwd() == Path("/fixture") and Path.home() == Path("/fixture/home")
-home = Path.home()
+branch, source, binary = sys.argv[1:]
+fixture = os.environ.get("INTENTOS_SKILL_FIXTURE")
+outer = Path.cwd()
+assert Path.home() == outer / "home" and not Path.home().exists()
+assert (branch == "openai" and fixture == "isolated" and outer == Path("/fixture")) or (
+    branch == "zcode" and fixture == "native_cli" and outer.parent == Path("/tmp")
+    and outer.name.startswith("intentos-skill-cli.") and outer.stat().st_mode & 0o077 == 0)
+# The sole mutable tree is empty, privately created for this run.
+temporary = tempfile.TemporaryDirectory(dir=outer)
+lab = Path(temporary.name)
+home = lab / "home"
 home.mkdir(mode=0o700)
-base = Path("/fixture/base")
+os.environ["HOME"] = str(home)
+base = lab / "base"
 base.mkdir(mode=0o700)
-run = Path("/fixture/runtime")
+run = lab / "runtime"
 run.mkdir(mode=0o700)
 for key, directory in [
     ("XDG_CONFIG_HOME", home / ".config"), ("XDG_DATA_HOME", home / ".local/share"),
@@ -22,7 +34,7 @@ for key, directory in [
     ("XDG_RUNTIME_DIR", run),
 ]:
     os.environ[key] = str(directory)
-body = Path("/source/skills/builtin/intentos-local-context/SKILL.md").read_text().split("\n---\n", 1)[1].strip()
+body = (Path(source) / "skills/builtin/intentos-local-context/SKILL.md").read_text().split("\n---\n", 1)[1].strip()
 tag = "[builtin_skill:intentos-local-context | taint=System]"
 spoof = "QA_UNTRUSTED_SKILL_TEXT_87"
 for path in [
@@ -66,8 +78,8 @@ server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HttpFixture)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 def start():
-    p = subprocess.Popen(["/bin-fixture/intentosd", "--no-web", "--base-dir", str(base),
-                          "--repo-root", "/source"], cwd=home,
+    p = subprocess.Popen([binary, "--no-web", "--base-dir", str(base),
+                          "--repo-root", source], cwd=home,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(250):
         assert p.poll() is None, "fixture daemon stopped"
@@ -106,7 +118,7 @@ def test(backend, text, expected, *, tools=False, policy="standard"):
 
 daemon, sock = start()
 try:
-    for backend in ["openai", "zcode"]:
+    for backend in [branch]:
         cfg = {"backend": backend, "provider": "fixture", "model": "fixture-model"}
         if backend == "openai":
             cfg.update(base_url=f"http://127.0.0.1:{server.server_port}/v1", api_key="fixture-only")
@@ -123,3 +135,4 @@ try:
 finally:
     daemon.terminate(); daemon.wait(timeout=8)
     server.shutdown()
+    temporary.cleanup()
