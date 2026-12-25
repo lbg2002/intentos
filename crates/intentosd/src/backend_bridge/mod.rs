@@ -1526,6 +1526,15 @@ mod tests {
             .unwrap();
         }
 
+        let db = crate::memory_hub::MemoryHubDb::open_for_core(&core).unwrap();
+        let local = crate::memory_hub::preview_session_compression(&core, &db, &json!({"session_id":sid})).unwrap();
+        assert_eq!(local["raw_qa_turns"], 14);
+        assert_eq!(local["verbatim_turns"], 3);
+        assert!(local["decayed_turns"].as_u64().unwrap() > 0);
+        assert!(local["dropped_tool_records"].as_u64().unwrap() >= 14);
+        assert!(local["saved_pct"].as_f64().unwrap() > 0.0);
+        assert!(local["compressed_turns"].to_string().contains("port = 8013"));
+
         let captured_req: Arc<std::sync::Mutex<Option<Value>>> =
             Arc::new(std::sync::Mutex::new(None));
         let captured_clone = captured_req.clone();
@@ -1591,11 +1600,8 @@ mod tests {
 
         assert_eq!(turn_res["status"], "completed");
         let cc = &turn_res["context_compression"];
-        assert_eq!(cc["raw_qa_turns"], 14);
-        assert_eq!(cc["verbatim_turns"], 3);
-        assert!(cc["decayed_turns"].as_u64().unwrap() > 0);
-        assert!(cc["dropped_tool_records"].as_u64().unwrap() >= 14);
-        assert!(cc["saved_pct"].as_f64().unwrap() > 0.0);
+        assert_eq!(cc["raw_qa_turns"], 0, "the new provider route never inherited the old local archive");
+        assert_eq!(cc["dropped_tool_records"], 0);
 
         let sent = captured_req
             .lock()
@@ -1611,6 +1617,7 @@ mod tests {
             !sent_str.contains("HISTORICAL_TOOL_RECORD_LEAK"),
             "Historical tool records MUST NEVER be injected into multi-turn context!"
         );
+        assert!(!sent_str.contains("port = 8013"));
         let msgs = sent["messages"].as_array().unwrap();
         assert!(msgs.iter().all(|m| m["role"] != "tool"));
     }
