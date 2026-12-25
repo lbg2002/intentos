@@ -4,6 +4,8 @@
 
 **结论：** 本次私人助手所列的核心使用路径经过同源实测，可进入受控使用。**不是全仓或所有历史能力验收通过**；未通过项与物理机边界在下方分列。详情点击[使用指南](../../tasks/private-assistant/GETTING-STARTED.md)及[工作包表](../../tasks/private-assistant/STATUS.md)。不要为了让测试通过而开放整个 HOME、复用私人账号或关闭沙箱。
 
+[独立终审（确切冻结程序与指纹）](FINAL-INDEPENDENT-27e44e8.md)
+
 ## 制品与升级
 
 R7000 `~/下载/IntentOS-私人助手-27e44e86807a/`，两种模式二选一：已用用户级安装则使用 user.tar.gz；不要混装 DEB。保留 SOURCE_COMMIT、intentos-release.json、SHA256SUMS；校验用 `sha256sum -c SHA256SUMS`。编译仅使用冻结源码、离线 Cargo 缓存和中性源路径；未将私人目录路径嵌入二进制。三个内置二进制逐字节核对两种包及冻结副本。
