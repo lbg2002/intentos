@@ -561,17 +561,31 @@ impl IntentRouter {
         // 1. Recent files
         if matches!(
             t,
-            "最近改过的文件"
-                | "最近修改的文件"
-                | "最近的文件"
-                | "最近文档"
-                | "查看最近文件"
-                | "recent files"
+            "最近改过的文件" | "最近修改的文件" | "查看最近修改的文件" | "recently modified files"
         ) {
             return Some(RoutedIntent::ExecuteL0 {
                 capability_id: "file.recent".into(),
                 arguments: json!({ "limit": 10 }),
                 summary: "列出最近修改的授权文件".into(),
+            });
+        }
+
+        if matches!(
+            t,
+            "最近的文件"
+                | "最近文件"
+                | "最近文档"
+                | "查看最近文件"
+                | "最近打开的文件"
+                | "最近使用的文件"
+                | "查看最近打开的文件"
+                | "recent files"
+                | "recently opened files"
+        ) {
+            return Some(RoutedIntent::ExecuteL0 {
+                capability_id: "file.recent_opened".into(),
+                arguments: json!({"limit":10}),
+                summary: "列出已授权的系统最近使用文件元数据".into(),
             });
         }
 

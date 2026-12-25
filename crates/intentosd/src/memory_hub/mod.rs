@@ -18,6 +18,7 @@ pub mod context_compressor;
 pub mod conversational_entities;
 pub mod document_outline;
 pub mod long_term_habits;
+pub mod recent_files;
 pub mod schema_and_db;
 pub mod session_rag;
 
@@ -46,6 +47,7 @@ pub use long_term_habits::{
     query_frequent_files, query_software_catalog, query_software_catalog_scored, record_app_launch,
     record_file_usage, scan_desktop_directories, sync_system_usage_with_options,
 };
+pub use recent_files::{query_frequent_files_scoped, query_recently_opened_files};
 pub use schema_and_db::{
     CategoryCount, ChatMessageRecord, ChatSessionRecord, DocSection, DocumentOutlineHit,
     DocumentOutlinePreview, DocumentOutlineRecord, EntityMention, InstalledAppsSummary,
@@ -291,6 +293,11 @@ pub async fn handle_module_rpc(
             }))
         }
 
+        "query_recently_opened_files" => query_recently_opened_files(
+            core,
+            &payload,
+            policy.allows_memory_write() && policy.allows_habit_learning(),
+        ),
         "sync_system_usage" => {
             let db = MemoryHubDb::open_for_core(core)?;
             let custom_xbel = payload
@@ -323,7 +330,6 @@ pub async fn handle_module_rpc(
                 .unwrap_or(true);
             if auto_sync && policy.allows_memory_write() {
                 ensure_lazy_synced(core, &db);
-                ensure_document_outlines_synced(core, &db);
             }
 
             let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
@@ -331,7 +337,11 @@ pub async fn handle_module_rpc(
 
             let mentioned_files = list_recent_mentions(&db, true, session_id, limit)?;
             let mentioned_entities = list_recent_mentions(&db, false, session_id, limit)?;
-            let frequent_files = query_frequent_files(&db, None, None, limit)?;
+            let frequent_files = if policy.allows_habit_learning() {
+                query_frequent_files_scoped(core, &db, None, None, limit)?
+            } else {
+                Vec::new()
+            };
             let frequent_apps = query_software_catalog(&db, None, false, limit)?;
             let installed_apps_summary = get_installed_apps_summary(&db)?;
             let document_outlines_preview = list_document_outlines_preview(&db, 12)?;
@@ -503,9 +513,7 @@ pub async fn handle_module_rpc(
             let mut past_chats = Vec::new();
 
             if matches!(kind, "all" | "document_outlines") && !query.trim().is_empty() {
-                if allow_sync {
-                    ensure_document_outlines_synced(core, &db);
-                }
+                if allow_sync {}
                 let section_hint = payload.get("section").and_then(|v| v.as_str());
                 let outlines = search_document_outlines(&db, query, section_hint, limit)?;
                 for o in outlines {
@@ -550,7 +558,11 @@ pub async fn handle_module_rpc(
             }
 
             if matches!(kind, "all" | "frequent_files") {
-                let files = query_frequent_files(&db, Some(query), None, limit)?;
+                let files = if allow_sync {
+                    query_frequent_files_scoped(core, &db, Some(query), None, limit)?
+                } else {
+                    Vec::new()
+                };
                 for f in files {
                     hits.push(json!({
                         "kind": "frequent_file",

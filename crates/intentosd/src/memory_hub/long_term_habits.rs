@@ -709,17 +709,18 @@ pub fn sync_system_usage_with_options(
     let now_rfc = now.to_rfc3339();
     let now_epoch = now.timestamp();
 
-    let xbel_path = match custom_xbel {
-        Some(p) => p.to_path_buf(),
-        None if is_hermetic_test_core(core) => core
-            .paths
-            .data_dir
-            .parent()
-            .map(|b| b.join("recently-used.xbel"))
-            .unwrap_or_else(default_xbel_path),
-        None => default_xbel_path(),
+    // Production history is read on demand by recent_files, never during a generic
+    // model turn or software-inventory refresh. Arbitrary RPC source overrides
+    // are not accepted; keep explicit test paths for existing hermetic fixtures.
+    let hermetic = is_hermetic_test_core(core);
+    if !hermetic && (custom_xbel.is_some() || custom_desktop_dirs.is_some()) {
+        anyhow::bail!("仅隔离测试允许自定义系统历史源");
+    }
+    let bookmarks = if hermetic {
+        custom_xbel.map(parse_xbel_file).unwrap_or_default()
+    } else {
+        Vec::new()
     };
-    let bookmarks = parse_xbel_file(&xbel_path);
     let synced_xbel_bookmarks = bookmarks.len();
 
     // Aggregate per-app counts & last-used timestamps from XBEL
@@ -765,42 +766,22 @@ pub fn sync_system_usage_with_options(
     }
 
     // Gather core.index_db file frecency & indexed files
-    let mut index_file_frecency: HashMap<String, (u64, i64)> = HashMap::new();
     let mut index_app_frecency: HashMap<String, (u64, i64)> = HashMap::new();
-    let mut indexed_files: Vec<(String, String, String, i64)> = Vec::new();
-
-    if let Ok(idx_conn) = core.index_db.conn.lock() {
-        if let Ok(mut stmt) =
-            idx_conn.prepare("SELECT item_key, hits, last_used_secs FROM frecency")
-            && let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?.max(0) as u64,
-                    r.get::<_, i64>(2)?,
-                ))
-            })
-        {
-            for (k, hits, last_s) in rows.flatten() {
-                if let Some(fp) = k.strip_prefix("file:") {
-                    index_file_frecency.insert(fp.to_string(), (hits, last_s));
-                } else if let Some(aid) = k.strip_prefix("app:") {
-                    index_app_frecency.insert(aid.to_string(), (hits, last_s));
-                }
-            }
-        }
-
-        if let Ok(mut stmt) = idx_conn.prepare(
-            "SELECT path, name, category, mtime_secs FROM files ORDER BY mtime_secs DESC LIMIT 500",
-        ) && let Ok(rows) = stmt.query_map([], |r| {
+    if let Ok(idx_conn) = core.index_db.conn.lock()
+        && let Ok(mut stmt) = idx_conn.prepare(
+            "SELECT item_key, hits, last_used_secs FROM frecency WHERE item_key LIKE 'app:%'",
+        )
+        && let Ok(rows) = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(1)?.max(0) as u64,
+                r.get::<_, i64>(2)?,
             ))
-        }) {
-            for item in rows.flatten() {
-                indexed_files.push(item);
+        })
+    {
+        for (key, hits, last) in rows.flatten() {
+            if let Some(app) = key.strip_prefix("app:") {
+                index_app_frecency.insert(app.into(), (hits, last));
             }
         }
     }
@@ -825,29 +806,9 @@ pub fn sync_system_usage_with_options(
     }
 
     // Read existing intentos_count & intentos_launch_count from memory_hub.db so we never lose IntentOS history
-    let mut existing_file_intentos: HashMap<String, (u64, i64, String, Vec<String>)> =
-        HashMap::new();
     let mut existing_app_intentos: HashMap<String, (u64, i64, Option<String>)> = HashMap::new();
     {
         let conn = db.conn.lock().unwrap();
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT path, intentos_count, last_used_epoch, last_used_at, preferred_apps_json FROM long_term_files",
-        ) && let Ok(rows) = stmt.query_map([], |r| {
-            let p_json: String = r.get(4)?;
-            let pref: Vec<String> = serde_json::from_str(&p_json).unwrap_or_default();
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?.max(0) as u64,
-                r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
-                pref,
-            ))
-        }) {
-            for (p, ic, ep, ts, pref) in rows.flatten() {
-                existing_file_intentos.insert(p, (ic, ep, ts, pref));
-            }
-        }
-
         if let Ok(mut stmt) = conn.prepare(
             "SELECT app_id, intentos_launch_count, last_used_epoch, last_used_at FROM software_inventory",
         ) && let Ok(rows) = stmt.query_map([], |r| {
@@ -862,151 +823,6 @@ pub fn sync_system_usage_with_options(
                 existing_app_intentos.insert(aid, (ilc, ep, ts));
             }
         }
-    }
-
-    // Build merged LongTermFileHabit map
-    let mut merged_files: HashMap<String, LongTermFileHabit> = HashMap::new();
-
-    for bm in &bookmarks {
-        if core.fs_engine.is_forbidden(Path::new(&bm.path))
-            || is_sensitive_credential_path(&bm.path)
-        {
-            continue;
-        }
-        let title = Path::new(&bm.path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&bm.path)
-            .to_string();
-        let exists_on_disk = Path::new(&bm.path).exists();
-        let category = classify_file_category(&bm.path, &bm.mime_type).to_string();
-
-        let (prev_ic, prev_ep, prev_ts, prev_apps) = existing_file_intentos
-            .remove(&bm.path)
-            .unwrap_or_else(|| (0, 0, String::new(), Vec::new()));
-        let (idx_hits, idx_ep) = index_file_frecency.remove(&bm.path).unwrap_or((0, 0));
-
-        let intentos_count = prev_ic.max(idx_hits);
-        let xbel_count = bm.total_open_count;
-        let open_count = (xbel_count + intentos_count).max(1);
-
-        let mut last_ep = bm.last_used_epoch;
-        let mut last_ts = bm.last_used_at.clone();
-        if prev_ep > last_ep && !prev_ts.is_empty() {
-            last_ep = prev_ep;
-            last_ts = prev_ts;
-        }
-        if idx_ep > last_ep {
-            last_ep = idx_ep;
-            last_ts = DateTime::from_timestamp(idx_ep, 0)
-                .unwrap_or(now)
-                .to_rfc3339();
-        }
-
-        let mut preferred_apps = bm.preferred_apps.clone();
-        for pa in prev_apps {
-            if !preferred_apps.contains(&pa) {
-                preferred_apps.push(pa);
-            }
-        }
-        let frecency_score = compute_frecency_score(open_count, last_ep, now_epoch, exists_on_disk);
-
-        merged_files.insert(
-            bm.path.clone(),
-            LongTermFileHabit {
-                path: bm.path.clone(),
-                title,
-                open_count,
-                xbel_count,
-                intentos_count,
-                last_used_at: last_ts,
-                last_used_epoch: last_ep,
-                preferred_apps,
-                category,
-                mime_type: bm.mime_type.clone(),
-                exists_on_disk,
-                frecency_score,
-            },
-        );
-    }
-
-    // Merge indexed authorized files from core.resources
-    for (fpath, fname, fcat, mtime_secs) in indexed_files {
-        if merged_files.contains_key(&fpath)
-            || core.fs_engine.is_forbidden(Path::new(&fpath))
-            || is_sensitive_credential_path(&fpath)
-        {
-            continue;
-        }
-        let (prev_ic, prev_ep, prev_ts, prev_apps) = existing_file_intentos
-            .remove(&fpath)
-            .unwrap_or_else(|| (0, 0, String::new(), Vec::new()));
-        let (idx_hits, idx_ep) = index_file_frecency.remove(&fpath).unwrap_or((0, 0));
-        let intentos_count = prev_ic.max(idx_hits);
-        let open_count = intentos_count.max(1);
-        let last_ep = mtime_secs.max(prev_ep).max(idx_ep);
-        let last_ts = if prev_ep >= mtime_secs && !prev_ts.is_empty() {
-            prev_ts
-        } else {
-            DateTime::from_timestamp(last_ep, 0)
-                .unwrap_or(now)
-                .to_rfc3339()
-        };
-        let cat = if fcat.is_empty() || fcat == "other" {
-            classify_file_category(&fpath, "").to_string()
-        } else {
-            fcat
-        };
-        let frecency_score = compute_frecency_score(open_count, last_ep, now_epoch, true);
-        merged_files.insert(
-            fpath.clone(),
-            LongTermFileHabit {
-                path: fpath,
-                title: fname,
-                open_count,
-                xbel_count: 0,
-                intentos_count,
-                last_used_at: last_ts,
-                last_used_epoch: last_ep,
-                preferred_apps: prev_apps,
-                category: cat,
-                mime_type: String::new(),
-                exists_on_disk: true,
-                frecency_score,
-            },
-        );
-    }
-
-    // Preserve any remaining IntentOS-recorded files not in XBEL or current index
-    for (fpath, (prev_ic, prev_ep, prev_ts, prev_apps)) in existing_file_intentos {
-        if prev_ic == 0 || is_sensitive_credential_path(&fpath) {
-            continue;
-        }
-        let exists_on_disk = Path::new(&fpath).exists();
-        let title = Path::new(&fpath)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&fpath)
-            .to_string();
-        let category = classify_file_category(&fpath, "").to_string();
-        let frecency_score = compute_frecency_score(prev_ic, prev_ep, now_epoch, exists_on_disk);
-        merged_files.insert(
-            fpath.clone(),
-            LongTermFileHabit {
-                path: fpath,
-                title,
-                open_count: prev_ic,
-                xbel_count: 0,
-                intentos_count: prev_ic,
-                last_used_at: prev_ts,
-                last_used_epoch: prev_ep,
-                preferred_apps: prev_apps,
-                category,
-                mime_type: String::new(),
-                exists_on_disk,
-                frecency_score,
-            },
-        );
     }
 
     // Match XBEL app usage + IntentOS launches onto software_inventory
@@ -1062,39 +878,15 @@ pub fn sync_system_usage_with_options(
         };
     }
 
-    let total_frequent_files = merged_files.len();
+    // Legacy cache is intentionally retained unchanged. New history tools derive
+    // their results from the current authorized XBEL source, not cached claims.
+    let total_frequent_files = 0;
     let total_installed_apps = apps.len();
 
     // Commit atomically to memory_hub.db
     {
         let mut conn = db.conn.lock().unwrap();
         let tx = conn.transaction()?;
-
-        tx.execute("DELETE FROM long_term_files", [])?;
-        {
-            let mut ins_file = tx.prepare(
-                "INSERT INTO long_term_files (
-                    path, title, open_count, xbel_count, intentos_count, last_used_at,
-                    last_used_epoch, preferred_apps_json, category, mime_type, exists_on_disk, frecency_score
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            )?;
-            for item in merged_files.values() {
-                ins_file.execute(params![
-                    item.path,
-                    item.title,
-                    item.open_count as i64,
-                    item.xbel_count as i64,
-                    item.intentos_count as i64,
-                    item.last_used_at,
-                    item.last_used_epoch,
-                    serde_json::to_string(&item.preferred_apps)?,
-                    item.category,
-                    item.mime_type,
-                    i32::from(item.exists_on_disk),
-                    item.frecency_score,
-                ])?;
-            }
-        }
 
         tx.execute("DELETE FROM software_inventory", [])?;
         {
@@ -1157,18 +949,6 @@ pub fn sync_system_usage_with_options(
         tx.commit()?;
     }
 
-    // Lazily index newly discovered XBEL documents & user XDG document directories into `document_outlines`
-    let xbel_doc_paths: Vec<PathBuf> = bookmarks
-        .iter()
-        .map(|bm| PathBuf::from(&bm.path))
-        .filter(|p| crate::memory_hub::document_outline::is_supported_document_path(p))
-        .collect();
-    let _ = crate::memory_hub::document_outline::sync_document_outlines_with_extra_paths(
-        core,
-        db,
-        &xbel_doc_paths,
-    );
-
     Ok(SyncSummary {
         synced_xbel_bookmarks,
         total_frequent_files,
@@ -1225,7 +1005,7 @@ pub fn record_file_usage(
     let now = Utc::now();
     let now_rfc = now.to_rfc3339();
     let now_epoch = now.timestamp();
-    let exists_on_disk = Path::new(clean).exists();
+    let exists_on_disk = false; // legacy bookkeeping; never stat an untrusted path
     let title = Path::new(clean)
         .file_name()
         .and_then(|s| s.to_str())

@@ -1,0 +1,33 @@
+id: file.recent_opened
+version: 1
+summary: 查询显式授权的 Ubuntu 最近使用文件元数据，按记录时间排序，不读取文件内容、不验证存在
+category: filesystem
+aliases: ["最近文件", "最近打开的文件", "最近使用的文件", "recently opened files"]
+l0_patterns:
+  - "(查看)?最近(打开|使用)?的文件"
+input_schema:
+  type: object
+  properties:
+    query:
+      type: string
+    category:
+      type: string
+      enum: [all, document, pdf, word, spreadsheet, presentation, markdown, code, image, audio, video, archive, package, other]
+    opened_after:
+      type: string
+    opened_before:
+      type: string
+    scope_path:
+      type: string
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 50
+effects: [observe]
+idempotent: true
+execution:
+  type: builtin
+  handler: file.recent_opened
+undo: none
+verification:
+  kind: requested_unverified

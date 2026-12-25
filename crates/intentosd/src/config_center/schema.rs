@@ -509,6 +509,13 @@ pub struct MemoryDomainConfig {
     /// None uses built-in drafts; Some(empty) intentionally disables the list.
     #[serde(default)]
     pub quick_prompts: Option<Vec<QuickPrompt>>,
+    /// Explicit opt-in to Ubuntu's local recently-used metadata. Not file-content authorization.
+    #[serde(default)]
+    pub recent_file_history_enabled: bool,
+    #[serde(default)]
+    pub recent_file_history_all_local: bool,
+    #[serde(default)]
+    pub recent_file_history_roots: Vec<String>,
     #[serde(default = "default_compaction_tokens")]
     pub session_compaction_threshold_tokens: usize,
     #[serde(default = "default_true")]
@@ -541,6 +548,9 @@ impl Default for MemoryDomainConfig {
             assistant_prompt: String::new(),
             share_explicit_memories: true,
             quick_prompts: None,
+            recent_file_history_enabled: false,
+            recent_file_history_all_local: false,
+            recent_file_history_roots: Vec::new(),
             session_compaction_threshold_tokens: 48000,
             propose_candidates_on_session_end: true,
             auto_save_explicit_preferences: true,

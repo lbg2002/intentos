@@ -1742,9 +1742,8 @@ impl CapabilityBroker {
                     });
                 }
 
-                if self.task_privacy_policy(task_id).allows_habit_learning() {
-                    self.index_db.record_frecency(&format!("file:{}", path_str));
-                }
+                // An open request is not a confirmed opening. Headless simulation,
+                // spawn errors and RequestedUnverified must never increment history.
                 let has_gui = self.has_live_user_gui();
                 let mode = if has_gui {
                     let mut launched_with_app = false;
@@ -2466,6 +2465,59 @@ impl CapabilityBroker {
                     }
                     Err(other) => Err(other.into()),
                 }
+            }
+            "file.recent_opened" => {
+                let core = self
+                    .core()
+                    .ok_or_else(|| anyhow::anyhow!("最近使用元数据不可用"))?;
+                let privacy = self.task_privacy_policy(task_id);
+                let data = crate::memory_hub::recent_files::query_recently_opened_files(
+                    &core,
+                    args,
+                    privacy.allows_memory_write() && privacy.allows_habit_learning(),
+                )?;
+                let status = data["status"].as_str().unwrap_or("unavailable");
+                let count = data["count"].as_u64().unwrap_or(0);
+                let message = match status {
+                    "ok" => format!(
+                        "找到 {} 项已授权的系统最近使用记录（未读取正文，不确认当前文件存在）",
+                        count
+                    ),
+                    "disabled" => {
+                        "最近使用元数据未授权；可在设置中独立授权（不会增加文件读取权限）".into()
+                    }
+                    "no_scope" => "需要选择最近使用元数据来源或具体目录".into(),
+                    "privacy_blocked" => "当前隐私会话不读取系统最近文件历史".into(),
+                    "empty" => "已授权范围内没有符合条件的系统最近使用记录".into(),
+                    _ => "系统最近使用记录暂不可安全读取，不代表历史已清空".into(),
+                };
+                let preview = data["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v["path"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(CapabilityResult {
+                    request_id: request_id.into(),
+                    capability_id: "file.recent_opened".into(),
+                    status: ExecutionStatus::Exited,
+                    exit_code: Some(0),
+                    message,
+                    stdout_preview: preview,
+                    stderr_preview: String::new(),
+                    truncated: data["matches_truncated"].as_bool().unwrap_or(false),
+                    data,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    changeset_id: None,
+                    verification: VerificationReport {
+                        state: VerificationState::RequestedUnverified,
+                        method: "authorized_system_history_metadata".into(),
+                        checks: vec!["metadata_only".into()],
+                        details: Some("系统应用报告的记录，并非成功打开或文件存在的证明".into()),
+                    },
+                    backend_mode: "recent_history".into(),
+                })
             }
             "file.recent" => {
                 let limit = args

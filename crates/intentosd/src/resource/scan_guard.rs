@@ -202,7 +202,11 @@ impl MountGuard {
         String::from_utf8(bytes).ok()
     }
 
-    pub(super) fn same_mount(&self, root: &Path, path: &Path) -> bool {
+    /// A lexical mountinfo check only; never resolves or touches the target.
+    pub(crate) fn known_local(&self, path: &Path) -> bool {
+        self.mount(path).is_some()
+    }
+    pub(crate) fn same_mount(&self, root: &Path, path: &Path) -> bool {
         matches!((self.mount(root),self.mount(path)),(Some(a),Some(b)) if a.id==b.id)
     }
     /// Enumerate installed desktop files through the same pinned directory/file
