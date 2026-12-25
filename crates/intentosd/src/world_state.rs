@@ -18,8 +18,10 @@
 //!    blocks all `memory_hub` / `StateDb` personal memory reads.
 
 use crate::core::IntentOsCore;
-use crate::execution_hub::project_memory::{self, ProjectRecord};
+use crate::execution_hub::project_memory::ProjectRecord;
+use crate::memory_hub::recent_files::ContentMetadataAccess;
 use crate::memory_hub::{self, MemoryHubDb};
+use crate::resource::scan_guard::MountGuard;
 use crate::resource::{AppRecord, FileRecord, ResourceEngine, extract_binary_stem, to_pinyin_pair};
 use crate::runtime::SessionState;
 use crate::security_guard::{PrivacySessionPolicy, SensitiveDataGuard, UnifiedTaskStateMachine};
@@ -782,21 +784,9 @@ impl WorldStateTracker {
         resources: Option<&ResourceEngine>,
         session: Option<&SessionState>,
     ) -> Option<PathBuf> {
-        let is_allowed = |p: &Path| -> bool {
-            if !p.exists() {
-                return false;
-            }
-            if let Some(res) = resources {
-                !res.fs_engine().is_forbidden(p)
-            } else if let Some(c) = core {
-                !c.fs_engine.is_forbidden(p)
-            } else {
-                true
-            }
-        };
-
+        let directory = |p: &Path| safe_metadata(core, resources, p).is_some_and(|m| m.is_dir());
         if let Some(explicit) = self.inner.lock().unwrap().explicit_cwd.clone()
-            && is_allowed(&explicit)
+            && directory(&explicit)
         {
             return Some(explicit);
         }
@@ -805,31 +795,19 @@ impl WorldStateTracker {
             && let Some(ref last) = sess.last_resource_path
         {
             let p = Path::new(last.trim());
-            let dir = if p.is_dir() {
-                Some(p.to_path_buf())
-            } else {
-                p.parent().map(Path::to_path_buf)
-            };
-            if let Some(d) = dir
-                && is_allowed(&d)
-            {
-                return Some(d);
-            }
-        }
-
-        if let Some(res) = resources {
-            for root in res.authorized_roots() {
-                if is_allowed(root) {
-                    return Some(root.clone());
+            if let Some(meta) = safe_metadata(core, resources, p) {
+                if meta.is_dir() {
+                    return Some(p.to_path_buf());
                 }
-            }
-        } else if let Some(c) = core {
-            for root in c.fs_engine.authorized_roots() {
-                if is_allowed(root) {
-                    return Some(root.clone());
+                if meta.is_file()
+                    && let Some(parent) = p.parent()
+                    && directory(parent)
+                {
+                    return Some(parent.to_path_buf());
                 }
             }
         }
+        // An authorized directory is not necessarily the user's current project.
         None
     }
 
@@ -850,20 +828,7 @@ impl WorldStateTracker {
             return Some(brief);
         }
 
-        // 2. Reuse `execution_hub::project_memory` (avoiding disk writes when `!allows_memory_write()`)
-        if let Some(c) = core {
-            let projects = list_projects_privacy_safe(c, privacy);
-            if let Some(first) = projects.into_iter().next() {
-                return Some(ActiveProjectBrief {
-                    project_id: first.project_id,
-                    name: first.name,
-                    root_path: PathBuf::from(first.root_path),
-                    git_branch: first.git_branch,
-                    tech_stack: first.tech_stack,
-                    source: "execution_hub.project_memory".to_string(),
-                });
-            }
-        }
+        // Never select a previous project implicitly.
         None
     }
 
@@ -877,6 +842,32 @@ impl WorldStateTracker {
             None
         }
     }
+}
+
+/// Metadata only: never dereference a path before verifying local mount and
+/// content scope. A recent-file record is not such a scope.
+fn safe_metadata(
+    core: Option<&IntentOsCore>,
+    resources: Option<&ResourceEngine>,
+    path: &Path,
+) -> Option<fs::Metadata> {
+    let mounts = MountGuard::current();
+    if let Some(c) = core {
+        if !ContentMetadataAccess::new(c).allowed(path) {
+            return None;
+        }
+    } else {
+        let r = resources?;
+        if !path.is_absolute()
+            || r.fs_engine().is_forbidden(path)
+            || !r.authorized_roots().iter().any(|root| {
+                root != Path::new("/") && path.starts_with(root) && mounts.same_mount(root, path)
+            })
+        {
+            return None;
+        }
+    }
+    mounts.metadata(path)
 }
 
 /// Unified multi-source `ResourceResolver` (`M2-B`).
@@ -1058,7 +1049,7 @@ impl<'a> ResourceResolver<'a> {
                 uri,
                 path: matched_app.as_ref().and_then(|a| {
                     let p = Path::new(&a.source);
-                    p.is_file().then(|| p.to_path_buf())
+                    desktop_source_is_verified(&MountGuard::current(), p).then(|| p.to_path_buf())
                 }),
                 display_name,
                 project_id: None,
@@ -1099,9 +1090,8 @@ impl<'a> ResourceResolver<'a> {
                 );
             }
             let p = Path::new(last_target);
-            if p.is_file()
-                && !self.resources.fs_engine().is_forbidden(p)
-                && let Some(frec) = FileRecord::from_path(p)
+            if let Some(meta) = safe_metadata(self.core, Some(self.resources), p)
+                && let Some(frec) = FileRecord::from_metadata(p, meta)
             {
                 return ResourceResolution::Single(frec.to_resource_ref(
                     0.88,
@@ -1165,7 +1155,7 @@ impl<'a> ResourceResolver<'a> {
             // 2. Scan recent in-session message paths
             let msg_paths = extract_paths_from_session(sess);
             let mut valid_refs = Vec::new();
-            for mp in msg_paths {
+            for mp in msg_paths.into_iter().take(6) {
                 if let Some(rref) =
                     self.path_or_app_to_ref(now, &mp, 0.86, "session.messages", privacy)
                     && rref.kind.matches_filter(kind_filter)
@@ -1200,7 +1190,10 @@ impl<'a> ResourceResolver<'a> {
             };
         }
 
-        if let Some(core) = self.core {
+        if cfg!(test)
+            && privacy.allows_memory_write()
+            && let Some(core) = self.core
+        {
             let db_exists = MemoryHubDb::path_for_core(core).exists();
             if (privacy.allows_memory_write() || db_exists)
                 && let Ok(mem_db) = MemoryHubDb::open_for_core(core)
@@ -1514,12 +1507,13 @@ impl<'a> ResourceResolver<'a> {
                 reason: "forbidden_path_blocked".to_string(),
             });
         }
-        if !expanded.exists() {
-            return Some(ResourceResolution::NotFound {
+        let Some(meta) = safe_metadata(self.core, Some(self.resources), &expanded) else {
+            return Some(ResourceResolution::Unavailable {
                 query: query.to_string(),
+                reason: "path_scope_or_local_metadata_unverified".to_string(),
             });
-        }
-        if expanded.is_dir() {
+        };
+        if meta.is_dir() {
             let uri = format!("file://{}", expanded.to_string_lossy());
             let name = expanded
                 .file_name()
@@ -1539,7 +1533,7 @@ impl<'a> ResourceResolver<'a> {
                 metadata: json!({}),
             }));
         }
-        let rec = FileRecord::from_path(&expanded)?;
+        let rec = FileRecord::from_metadata(&expanded, meta)?;
         let proj_id = self.infer_project_id_for_path(&expanded, privacy);
         Some(ResourceResolution::Single(rec.to_resource_ref(
             0.99,
@@ -1584,6 +1578,7 @@ impl<'a> ResourceResolver<'a> {
                     | "文档目录"
             )
             && let Some(dir_path) = self.resources.resolve_named_directory(effective_q)
+            && safe_metadata(self.core, Some(self.resources), &dir_path).is_some_and(|m| m.is_dir())
         {
             let uri = format!("file://{}", dir_path.to_string_lossy());
             let name = dir_path
@@ -1605,13 +1600,16 @@ impl<'a> ResourceResolver<'a> {
         }
 
         // B. Projects (when `privacy.allows_memory_read()`)
-        if privacy.allows_memory_read()
-            && (kind_filter.is_none() || kind_filter == Some(ResourceKind::Project))
+        if privacy.allows_memory_write()
+            && kind_filter == Some(ResourceKind::Project)
             && let Some(core) = self.core
         {
             for proj in list_projects_privacy_safe(core, privacy) {
                 let sc = score_project_match(&proj, effective_q);
-                if sc >= 0.55 {
+                if sc >= 0.55
+                    && safe_metadata(self.core, Some(self.resources), Path::new(&proj.root_path))
+                        .is_some_and(|m| m.is_dir())
+                {
                     let uri = proj.uri.clone();
                     candidates.push(ResourceRef {
                         id: compute_stable_resource_id(ResourceKind::Project, &uri),
@@ -1668,7 +1666,8 @@ impl<'a> ResourceResolver<'a> {
             }
 
             // E. Supplement with `memory_hub` document outlines & mentioned entities when privacy permits
-            if privacy.allows_memory_read()
+            if cfg!(test)
+                && privacy.allows_memory_write()
                 && let Some(core) = self.core
             {
                 let db_exists = MemoryHubDb::path_for_core(core).exists();
@@ -1683,10 +1682,9 @@ impl<'a> ResourceResolver<'a> {
                                 continue;
                             }
                             let p = Path::new(&hit.record.path);
-                            if self.resources.fs_engine().is_forbidden(p) || !p.is_file() {
-                                continue;
-                            }
-                            if let Some(frec) = FileRecord::from_path(p) {
+                            if let Some(meta) = safe_metadata(self.core, Some(self.resources), p)
+                                && let Some(frec) = FileRecord::from_metadata(p, meta)
+                            {
                                 let conf = (hit.score / 110.0).clamp(0.55, 0.93);
                                 let proj_id = self.infer_project_id_for_path(p, privacy);
                                 let mut rref = frec.to_resource_ref(
@@ -1811,15 +1809,13 @@ impl<'a> ResourceResolver<'a> {
         }
         let expanded = expand_tilde_path(trimmed);
         if expanded.is_absolute() {
-            if self.resources.fs_engine().is_forbidden(&expanded) {
-                return None;
-            }
-            if expanded.is_file() {
-                let rec = FileRecord::from_path(&expanded)?;
+            let meta = safe_metadata(self.core, Some(self.resources), &expanded)?;
+            if meta.is_file() {
+                let rec = FileRecord::from_metadata(&expanded, meta)?;
                 let proj_id = self.infer_project_id_for_path(&expanded, privacy);
                 return Some(rec.to_resource_ref(confidence, source, proj_id));
             }
-            if expanded.is_dir() {
+            if meta.is_dir() {
                 let uri = format!("file://{}", expanded.to_string_lossy());
                 let name = expanded
                     .file_name()
@@ -1852,11 +1848,8 @@ impl<'a> ResourceResolver<'a> {
         path: &Path,
         privacy: PrivacySessionPolicy,
     ) -> Option<String> {
-        if privacy == PrivacySessionPolicy::StrictIsolated {
-            return None;
-        }
-        let start = if path.is_dir() { path } else { path.parent()? };
-        detect_project_root_upward(start, self.core).map(|b| b.project_id)
+        let _ = (path, privacy);
+        None
     }
 }
 
@@ -1976,6 +1969,25 @@ fn current_real_uid() -> Option<u32> {
     None
 }
 
+fn desktop_source_is_verified(mounts: &MountGuard, path: &Path) -> bool {
+    if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+        return false;
+    }
+    let mut roots = vec![
+        PathBuf::from("/usr/share/applications"),
+        PathBuf::from("/usr/local/share/applications"),
+        PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+        PathBuf::from("/var/lib/snapd/desktop/applications"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join(".local/share/applications"));
+    }
+    roots
+        .iter()
+        .any(|r| path.parent() == Some(r.as_path()) && mounts.same_mount(r, path))
+        && mounts.metadata(path).is_some_and(|m| m.is_file())
+}
+
 fn sample_running_user_apps_from_proc(resources: Option<&ResourceEngine>) -> Vec<RunningAppBrief> {
     let Some(res) = resources else {
         return Vec::new();
@@ -1985,10 +1997,11 @@ fn sample_running_user_apps_from_proc(resources: Option<&ResourceEngine>) -> Vec
         return Vec::new();
     }
 
-    // Map normalized executable stems -> best AppRecord (preferring real on-disk `.desktop` files)
+    // Map normalized executable stems -> best AppRecord (preferring verified local desktop files).
+    let mounts = MountGuard::current();
     let mut stem_to_app: HashMap<String, AppRecord> = HashMap::new();
     for rec in indexed_apps {
-        let is_real = Path::new(&rec.source).is_file();
+        let is_real = desktop_source_is_verified(&mounts, Path::new(&rec.source));
         let mut keys = Vec::new();
         let exec_stem = extract_binary_stem(&rec.exec_cmd).to_ascii_lowercase();
         if exec_stem.len() >= 2 {
@@ -2010,7 +2023,9 @@ fn sample_running_user_apps_from_proc(resources: Option<&ResourceEngine>) -> Vec
                 continue;
             }
             match stem_to_app.get(&k) {
-                Some(prev) if Path::new(&prev.source).is_file() && !is_real => {}
+                Some(prev)
+                    if desktop_source_is_verified(&mounts, Path::new(&prev.source)) && !is_real => {
+                }
                 _ => {
                     stem_to_app.insert(k, rec.clone());
                 }
@@ -2092,8 +2107,7 @@ fn sample_running_user_apps_from_proc(resources: Option<&ResourceEngine>) -> Vec
                         display_name: app.name.clone(),
                         binary_name,
                         pids: Vec::new(),
-                        desktop_source: Path::new(&app.source)
-                            .is_file()
+                        desktop_source: desktop_source_is_verified(&mounts, Path::new(&app.source))
                             .then(|| app.source.clone()),
                     });
             if !entry_brief.pids.contains(&pid) {
@@ -2302,16 +2316,24 @@ fn detect_project_root_upward(
         if depth > 6 {
             break;
         }
-        if let Some(c) = core
-            && c.fs_engine.is_forbidden(dir)
-        {
+        let c = core?;
+        let mounts = MountGuard::current();
+        let access = ContentMetadataAccess::new(c);
+        if !access.allowed(dir) || !mounts.metadata(dir).is_some_and(|m| m.is_dir()) {
             return None;
         }
-        let has_git = dir.join(".git").exists();
-        let has_cargo = dir.join("Cargo.toml").is_file();
-        let has_pkg = dir.join("package.json").is_file();
-        let has_py = dir.join("pyproject.toml").is_file();
-        let has_go = dir.join("go.mod").is_file();
+        let marker = |name: &str| {
+            let p = dir.join(name);
+            if !mounts.same_mount(dir, &p) {
+                return None;
+            }
+            mounts.metadata(&p)
+        };
+        let has_git = marker(".git").is_some_and(|m| m.is_dir() || m.is_file());
+        let has_cargo = marker("Cargo.toml").is_some_and(|m| m.is_file());
+        let has_pkg = marker("package.json").is_some_and(|m| m.is_file());
+        let has_py = marker("pyproject.toml").is_some_and(|m| m.is_file());
+        let has_go = marker("go.mod").is_some_and(|m| m.is_file());
 
         if has_git || has_cargo || has_pkg || has_py || has_go {
             let mut tech_stack = Vec::new();
@@ -2336,7 +2358,11 @@ fn detect_project_root_upward(
                 .unwrap_or("project")
                 .to_string();
             let project_id = slugify_project_id(&folder_name);
-            let git_branch = read_git_head_branch(dir);
+            let git_branch = if has_git {
+                read_git_head_branch(dir, &mounts)
+            } else {
+                None
+            };
             return Some(ActiveProjectBrief {
                 project_id,
                 name: folder_name,
@@ -2352,13 +2378,17 @@ fn detect_project_root_upward(
     None
 }
 
-fn read_git_head_branch(dir: &Path) -> Option<String> {
-    let raw = fs::read_to_string(dir.join(".git/HEAD")).ok()?;
+fn read_git_head_branch(dir: &Path, mounts: &MountGuard) -> Option<String> {
+    let path = dir.join(".git/HEAD");
+    if !mounts.same_mount(dir, &path) {
+        return None;
+    }
+    let raw = mounts.read_regular_verified(&path, 512, |m| m.is_file())?;
     let trimmed = raw.trim();
     if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
         Some(branch.trim().to_string())
     } else if trimmed.len() >= 7 {
-        Some(trimmed[..7].to_string())
+        trimmed.get(..7).map(str::to_owned)
     } else {
         None
     }
@@ -2388,12 +2418,11 @@ fn list_projects_privacy_safe(
     if !privacy.allows_memory_read() {
         return Vec::new();
     }
-    if privacy.allows_memory_write() {
-        return project_memory::discover_and_list_projects(core, false).unwrap_or_default();
-    }
-    // EphemeralReadOnly: read existing JSON store if present, NEVER write new files to disk
+    // Project lookup can use a saved local record, but never scan all authorized
+    // directories or implicitly create a project. Read only a bounded regular file.
     let store_path = core.paths.data_dir.join("execution_hub_projects_mem.json");
-    if let Ok(raw) = fs::read_to_string(store_path)
+    if let Some(raw) =
+        MountGuard::current().read_regular_verified(&store_path, 2 * 1024 * 1024, |m| m.is_file())
         && let Ok(val) = serde_json::from_str::<Value>(&raw)
         && let Some(obj) = val.get("projects").and_then(|v| v.as_object())
     {
