@@ -4832,6 +4832,8 @@ def run_settings_ui(
             )
             from private_assistant_views import add_recent_panel
             self._assistant_recent_card=add_recent_panel(self,Gtk,GLib,page,call_module_rpc)
+            from local_document_view import add_local_document_panel
+            self._local_document_card=add_local_document_panel(self,Gtk,GLib,page,call_ui_rpc)
             rcfg = self.ov.get("resources", {})
             card_dirs = self._make_card(
                 f"授权文件目录（已索引 {rcfg.get('indexed_apps', 0)} 应用 · {rcfg.get('indexed_files', 0)} 文件 · {rcfg.get('indexed_fonts', 0)} 字体）"
