@@ -1189,7 +1189,16 @@ async fn wave5_test4_speech_hub_config_streaming_model_download_and_asr_runner_s
         runner_script.is_file(),
         "Missing scripts/intentos_asr_runner.py"
     );
-    let out = StdCommand::new("/usr/bin/python3")
+    // Match the documented application override for optional ASR dependencies.
+    // Default stays system Python; tests still execute the real runner.
+    let python = std::env::var_os("INTENTOS_ASR_PYTHON")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/usr/bin/python3".into());
+    assert!(
+        python.is_absolute() && python.is_file(),
+        "ASR test interpreter must be an absolute file"
+    );
+    let out = StdCommand::new(python)
         .arg(&runner_script)
         .arg("--self-test")
         .env_remove("LD_LIBRARY_PATH")
