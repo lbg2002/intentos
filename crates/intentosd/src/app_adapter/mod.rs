@@ -2009,15 +2009,14 @@ Exec=env BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/chrome.desktop /usr/bin/g
     async fn dynamic_desktop_profiler_sodam_verified_close_and_custom_apps_store() {
         let (tmp, core, _) = setup_test_core();
 
-        // Prepare a real non-root dummy binary `sodam-tray-dummy` (executable Python tray-app stand-in)
+        // Dedicated synthetic native ELF identity; a script/interpreter is not
+        // a verified process identity for a close operation.
         let bin_dir = tmp.path().join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
         let dummy_bin = bin_dir.join("sodam-tray-dummy");
-        std::fs::write(
-            &dummy_bin,
-            "#!/usr/bin/python3\nimport time\ntime.sleep(45)\n",
-        )
-        .unwrap();
+        // Placeholder for the static desktop registration; the private PID test
+        // compiles a dedicated native fixture below.
+        std::fs::write(&dummy_bin, "synthetic desktop fixture").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2079,95 +2078,123 @@ Exec=env BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/chrome.desktop /usr/bin/g
                 .contains(&AdaptationChannel::ProcessLifecycle)
         );
 
-        // 2. Honest not-running check on isolated `SodaMock` when no `sodam-tray-dummy` PID is alive
-        let not_running = close_application_verified(&core, "SODAMOCK音乐", false)
+        // 2. Unknown and fuzzy names must be explicitly rejected, even under force approval.
+        let not_running = close_application_verified(&core, "unknown-synthetic-name", true)
             .await
             .unwrap();
-        assert_eq!(not_running["ok"], true);
-        assert_eq!(not_running["already_closed"], true);
+        assert_eq!(not_running["ok"], false);
+        assert_eq!(not_running["requires_approval"], false);
 
-        // 3. Spawn real `sodam-tray-dummy 45` and close via `app_adapter_invoke` (`"汽水测试音乐"`, `"关闭"`)
-        let mut child = std::process::Command::new(&dummy_bin)
-            .arg("45")
-            .spawn()
-            .expect("spawn sodam-tray-dummy");
-        let child_pid = child.id();
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-
-        let close_tool = execute_adapter_tool(
-            &core,
-            "app_adapter_invoke",
-            &json!({
-                "app_hint": "汽水测试音乐",
-                "intent_action": "关闭"
-            }),
-        )
-        .await
-        .unwrap();
-        let _ = child.wait();
-
-        assert_eq!(close_tool["ok"], true, "close_tool: {}", close_tool);
-        assert_eq!(close_tool["channel_used"], "process_lifecycle");
-        assert_eq!(close_tool["verification"]["state"], "passed");
-        let closed_pids: Vec<u32> = close_tool["data"]["closed_pids"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|v| v.as_u64().map(|n| n as u32))
-            .collect();
-        assert!(
-            closed_pids.contains(&child_pid),
-            "expected PID {} in closed_pids {:?}",
-            child_pid,
-            closed_pids
-        );
-
-        // 4. Spawn a `SIGTERM`-ignoring tray process (`stubborn-tray-app.py`) -> requires_approval first, SIGKILL when approved
-        let stubborn_script = bin_dir.join("stubborn-tray-app.py");
-        std::fs::write(
-            &stubborn_script,
-            "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(45)\n",
-        )
-        .unwrap();
-        let stubborn_desktop = format!(
-            "[Desktop Entry]\n\
-             Type=Application\n\
-             Name=StubbornTray\n\
-             Exec=/usr/bin/python3 {}\n\
-             Categories=Utility;\n\
-             Keywords=stubborn;\n",
-            stubborn_script.display()
-        );
-        std::fs::write(apps_dir.join("stubborn-tray.desktop"), stubborn_desktop).unwrap();
-        clear_desktop_discovery_cache();
-
-        let mut stubborn_child = std::process::Command::new("/usr/bin/python3")
-            .arg(&stubborn_script)
-            .spawn()
-            .expect("spawn stubborn python tray process");
-        let stubborn_pid = stubborn_child.id();
-        // Give Python 120ms to install SIG_IGN handler
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-
-        let unapproved_kill = close_application_verified(&core, "stubborn-tray-app", false)
-            .await
+        // Run actual lifecycle regressions only under a caller-supplied private
+        // PID namespace with its own /proc. Never enumerate the host or close
+        // actual applications just to prove this testcase.
+        if std::env::var("QC_PRIVATE_PID_FIXTURE").as_deref() == Ok("1") {
+            // Confirm the namespace mount from within the test, not just an env flag.
+            assert_eq!(
+                std::fs::read_to_string("/proc/1/comm").unwrap().trim(),
+                "bwrap"
+            );
+            let c_source = bin_dir.join("sodam-fixture.c");
+            std::fs::write(
+                &c_source,
+                "#include <unistd.h>\nint main(void){sleep(45);return 0;}\n",
+            )
             .unwrap();
-        assert_eq!(unapproved_kill["ok"], false, "res: {}", unapproved_kill);
-        assert_eq!(unapproved_kill["requires_approval"], true);
-        let surviving: Vec<u32> = unapproved_kill["surviving_pids"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|v| v.as_u64().map(|n| n as u32))
-            .collect();
-        assert!(surviving.contains(&stubborn_pid));
+            let compiled = std::process::Command::new("/usr/bin/cc")
+                .arg(&c_source)
+                .arg("-o")
+                .arg(&dummy_bin)
+                .status()
+                .unwrap();
+            assert!(compiled.success());
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dummy_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let approved_kill = close_application_verified(&core, "stubborn-tray-app", true)
-            .await
-            .unwrap();
-        let _ = stubborn_child.wait();
-        assert_eq!(approved_kill["ok"], true, "res: {}", approved_kill);
-        assert_eq!(approved_kill["forced_kill"], true);
+            let mut child = std::process::Command::new(&dummy_bin)
+                .arg("45")
+                .spawn()
+                .unwrap();
+            let decoy_dir = tmp.path().join("other");
+            std::fs::create_dir(&decoy_dir).unwrap();
+            let decoy_bin = decoy_dir.join("sodam-tray-dummy");
+            std::fs::copy(&dummy_bin, &decoy_bin).unwrap();
+            let mut decoy = std::process::Command::new(&decoy_bin)
+                .arg("45")
+                .spawn()
+                .unwrap();
+            let mut keyword_decoy = std::process::Command::new("/usr/bin/python3")
+                .args([
+                    "-c",
+                    "import time;time.sleep(45)",
+                    "sodam-tray-dummy",
+                    "/sodam-tray-dummy/",
+                    "sodamock",
+                ])
+                .spawn()
+                .unwrap();
+            let child_pid = child.id();
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            let outcome = close_application_verified(&core, "SodaMock", false)
+                .await
+                .unwrap();
+            let decoy_alive = decoy.try_wait().unwrap().is_none();
+            let keyword_alive = keyword_decoy.try_wait().unwrap().is_none();
+            let _ = decoy.kill();
+            let _ = decoy.wait();
+            let _ = keyword_decoy.kill();
+            let _ = keyword_decoy.wait();
+            assert_eq!(outcome["ok"], true, "{outcome}");
+            assert_eq!(outcome["closed_pids"], json!([child_pid]));
+            assert!(decoy_alive && keyword_alive);
+            let _ = child.wait();
+            let mut instance1 = std::process::Command::new(&dummy_bin).spawn().unwrap();
+            let mut instance2 = std::process::Command::new(&dummy_bin).spawn().unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            let multi = close_application_verified(&core, "SodaMock", true)
+                .await
+                .unwrap();
+            let both_alive =
+                instance1.try_wait().unwrap().is_none() && instance2.try_wait().unwrap().is_none();
+            let _ = instance1.kill();
+            let _ = instance1.wait();
+            let _ = instance2.kill();
+            let _ = instance2.wait();
+            assert_eq!(multi["ok"], false);
+            assert!(both_alive);
+
+            let script = bin_dir.join("stubborn-tray-app.py");
+            std::fs::write(&script, "import time;time.sleep(45)\n").unwrap();
+            let desktop = format!(
+                "[Desktop Entry]\nType=Application\nName=StubbornTray\nExec=/usr/bin/python3 {}\n",
+                script.display()
+            );
+            std::fs::write(apps_dir.join("stubborn-tray.desktop"), desktop).unwrap();
+            clear_desktop_discovery_cache();
+            let mut stubborn = std::process::Command::new("/usr/bin/python3")
+                .arg(&script)
+                .spawn()
+                .unwrap();
+            for approval in [false, true] {
+                let out = close_application_verified(&core, "StubbornTray", approval)
+                    .await
+                    .unwrap();
+                assert_eq!(out["ok"], false);
+                assert_eq!(out["requires_approval"], false);
+                assert!(stubborn.try_wait().unwrap().is_none());
+            }
+            let _ = stubborn.kill();
+            let _ = stubborn.wait();
+            for name in [
+                "sleep",
+                "python3",
+                "sodam-tray-dummy",
+                "Soda",
+                "/usr/bin/python3",
+            ] {
+                let refused = close_application_verified(&core, name, true).await.unwrap();
+                assert_eq!(refused["ok"], false);
+            }
+        }
 
         // 5. User-customized software translation rules (`save_custom_adapter` & `delete_custom_adapter`)
         let saved = handle_module_rpc(
