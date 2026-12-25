@@ -966,7 +966,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.voice_started_ts: float = 0.0
             self.voice_timer_source_id: int = 0
             self.default_placeholder_text: str = (
-                "随问 AIOS… (Enter 发送 · Shift+Enter 换行 · @ 引用文件/软件 · 🎙 语音)"
+                "提问，或输入 @ 引用…"
             )
             self.inspect_app_query: str = ""
             self.last_inspected_app: dict[str, Any] | None = None
@@ -1041,7 +1041,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             overflow_pop.set_child(overflow)
             overflow_btn.set_popover(overflow_pop)
 
-            brand_lbl = Gtk.Label(label="✦ IntentOS", xalign=0.0)
+            brand_ring = Gtk.Image.new_from_file(str(Path(__file__).with_name("quick-chat-ring.svg")))
+            brand_ring.set_pixel_size(18)
+            top_bar.append(brand_ring)
+            brand_lbl = Gtk.Label(label="随问", xalign=0.0)
             brand_lbl.add_css_class("intentos-brand-mark")
             top_bar.append(brand_lbl)
 
@@ -1221,6 +1224,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
             input_overlay = Gtk.Overlay()
             input_overlay.set_hexpand(True)
+            input_overlay.set_valign(Gtk.Align.CENTER)
 
             self.input_buf = Gtk.TextBuffer()
             self.input_buf.connect("changed", self.on_input_buffer_changed)
@@ -2534,10 +2538,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.welcome_box.set_margin_top(36)
             self.welcome_box.set_margin_bottom(24)
 
-            t_lbl = Gtk.Label(label="✦ IntentOS · 随问", xalign=0.5)
+            t_lbl = Gtk.Label(label="想做什么？", xalign=0.5)
             t_lbl.add_css_class("intentos-welcome-title")
             s_lbl = Gtk.Label(
-                label="浮在桌面之上的高可信 AIOS 对话窗\n文档章节大纲召回 · 敏感路径交互审批 · 个性化软件转译层",
+                label="直接提问，或从下方开始。",
                 xalign=0.5,
                 justify=Gtk.Justification.CENTER,
             )
@@ -2561,6 +2565,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.message_count += 1
 
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+            row._qc_reading_size = ("question", text[:1024])
             spacer = Gtk.Box()
             spacer.set_hexpand(True)
             row.append(spacer)
@@ -2584,6 +2589,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _append_thinking_placeholder(self) -> Gtk.Box:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+            row._qc_reading_size = ("active", "")
             bub = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             bub.add_css_class("intentos-bubble-assistant")
 
@@ -2593,7 +2599,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             dot.set_sensitive(False)
             bub.append(dot)
 
-            lbl = Gtk.Label(label="正在思考…（Ctrl+. 停止）", xalign=0.0)
+            lbl = Gtk.Label(label="正在处理…  ·  Ctrl+. 停止", xalign=0.0)
             lbl.set_wrap(True)
             lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
             lbl.set_hexpand(True)
@@ -2645,6 +2651,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             if self.layout == "capsule" and (turn_data.get("pending_approval") or len(str(turn_data.get("reply_markdown") or "")) > 160):
                 self.quick_surface.apply(self.quick_surface.full_mode, transient=True)
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+            role = "detail" if turn_data.get("pending_approval") or turn_data.get("trace_dots") else "answer"
+            row._qc_reading_size = (role, str(turn_data.get("reply_markdown") or "")[:1024])
             bub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             bub.add_css_class("intentos-bubble-assistant")
             bub.set_hexpand(True)
@@ -3371,7 +3379,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 self.send_btn.set_label("■")
                 self.send_btn.remove_css_class("intentos-send-btn")
                 self.send_btn.add_css_class("intentos-stop-btn")
-                self.send_btn.set_tooltip_text("停止当前回合 (Ctrl+.)")
+                self.send_btn.set_tooltip_text("停止此回合 (Ctrl+.)")
                 self._set_status_dot("busy")
             else:
                 self.send_btn.set_label("➤")

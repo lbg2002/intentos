@@ -1231,3 +1231,22 @@ button.intentos-stop-btn:hover {
 window.qc-immersive, window.qc-immersive.background { background: #14151c; }
 window.qc-immersive.intentos-light-theme, window.qc-immersive.intentos-light-theme.background { background: #f2f3f7; }
 .qc-immersive .qc-surface { margin-top: 22px; margin-bottom: 22px; }
+
+/* One restrained accent across the classic and quick surfaces. Approval amber,
+   cancel red, verification status colors deliberately stay semantically distinct. */
+.intentos-brand-mark { color: #c3caff; }
+.intentos-light-theme .intentos-brand-mark { color: #364369; }
+.intentos-bubble-user { background: #41496b; color: #f6f7ff; }
+.intentos-light-theme .intentos-bubble-user { background: #e1e7fc; color: #222b46; }
+.intentos-input-shell:focus-within { border-color: #8798e2; box-shadow: 0 0 0 1px rgba(135,152,226,.25); }
+.intentos-light-theme .intentos-input-shell:focus-within { border-color: #5768a7; box-shadow: 0 0 0 1px rgba(87,104,167,.20); }
+button.intentos-send-btn, .intentos-light-theme button.intentos-send-btn { background: #d1d9ff; color: #222c4b; border: 1px solid #b1beed; }
+button.intentos-send-btn:hover, .intentos-light-theme button.intentos-send-btn:hover { background: #e1e7ff; color: #192440; }
+button.intentos-send-btn:focus-visible, .intentos-light-theme button.intentos-send-btn:focus-visible { outline: 2px solid #7387e9; outline-offset: 1px; }
+.qc-surface .intentos-input-shell:focus-within, .intentos-light-theme .qc-surface .intentos-input-shell:focus-within { border: none; box-shadow: none; }
+.qc-surface .intentos-bubble-assistant, .intentos-light-theme .qc-surface .intentos-bubble-assistant { background: transparent; border: none; box-shadow: none; padding: 8px 12px; }
+.qc-surface .intentos-md-body { font-size: 12pt; }
+.qc-choices .dim-label { color: #c2c8db; opacity: 1; }
+.intentos-light-theme .qc-choices .dim-label { color: #53607b; }
+button.intentos-starter-pill:hover { background: #333a53; border-color: #67759f; }
+.intentos-light-theme button.intentos-starter-pill:hover { background: #e7eaf8; border-color: #9ca9d5; color: #202b52; }

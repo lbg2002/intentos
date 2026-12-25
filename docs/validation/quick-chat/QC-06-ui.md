@@ -19,3 +19,10 @@
 | 沉浸全屏 | [暗](ui/gallery/immersive-dark.png) | [亮](ui/gallery/immersive-light.png) |
 
 **回退**：设置 → 交互与快捷键 → 恢复原布局，或 `intentos-launcher --show --layout=classic` 临时进入旧界面。保留旧数据与快捷键，不启用任何 Shell 扩展。
+
+### 录入、有候选和有正文的复核
+第三轮把经典工具与欢迎语收紧，并换成同一枚静态环；低饱和蓝紫用于品牌/发送，琥珀/红保留给审批与风险。没有移除旧工具。隔离 Wayland 用真实 GTK 接收**合成**的本机候选与回复数据，而不是调用模型或读取真实文稿：
+- 候选 680×228：[明](ui/gallery/choices-light.png) / [暗](ui/gallery/choices-dark.png)。主体为名称，右侧只给来源；同名时显示能区分的 desktop_id。系统默认浏览器仅在签发目录中才提示，不替代点击选择。
+- 简短回答 680×298（之前固定 450），长回答受视口上限约束并滚动：[明](ui/gallery/answer-light.png) / [暗](ui/gallery/answer-dark.png)。插入/移除回复行时作一次有界的 Pango 文本测量，无逐 token 尺寸轮询；工具和审批详卡使用完整受限视口。
+- 真实交互：在 Xvfb 真实点击环，得到 620×510 的“随问 · 显示与唤起”设置窗口，临时核心读回“原有方式”；[早期设置截图](ui/ring-settings-before-previews.png)为增补四布局预览前版本，不是最终设置稿。
+- 修改后隔离 Wayland 48/48，CSS 错误 0，本轮画廊/切换测试在应用侧未出现 Gtk-WARNING / Gtk-CRITICAL。未使用真实模型、真实个人信息或真实审批动作。

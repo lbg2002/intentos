@@ -68,11 +68,15 @@ class QuickSurface:
         for name,method in (("快捷提示","_qc_insert_template"),("选择文件引用","_qc_choose_hint_file")):
             action=getattr(app,method,None)
             if action: optional.append((name,action))
+        self.back_to_capsule=None
         for name,act in (*optional,("新建会话",app.start_new_session),("附加剪贴板",app._capture_clipboard_context),("语音输入",lambda:app.on_mic_clicked(None)),("经典工具",lambda:self.apply("classic")),("返回胶囊",lambda:self.apply("capsule")),("交互设置",self.show_settings)):
             def chosen(_btn,cb=act):
                 self.pop.popdown()
                 cb()
             b=Gtk.Button(label=name)
+            if name=="返回胶囊":
+                self.back_to_capsule=b
+                b.set_visible(False)
             b.connect("clicked",chosen)
             self.menubox.append(b)
         self.pop.set_child(self.menubox)
@@ -225,6 +229,8 @@ class QuickSurface:
         self.capsule_return=(transient and prev=="capsule")
         if layout in ("classic","launcher"): self.full_mode=layout
         self.a.layout=layout
+        if self.back_to_capsule: self.back_to_capsule.set_visible(self.capsule_return)
+        self.a.send_btn.set_valign(Gtk.Align.CENTER if self.compact else Gtk.Align.END)
         self.a.win.set_resizable(layout in ("classic","immersive"))
         self.ring.set_visible(self.compact)
         self.header.set_visible(not self.compact)
@@ -287,6 +293,10 @@ class QuickSurface:
             self.candidates.set_visible(False)
             a.send_btn.set_visible(True)
             a.chat_scroll.set_visible(True)
+            a.chat_scroll.set_min_content_height(-1)
+            a.chat_scroll.set_max_content_height(-1)
+            a.chat_scroll.set_propagate_natural_height(False)
+            a.chat_scroll.set_vexpand(True)
             if self.last_shape != "classic": a.win.set_default_size(*self.classic_size)
             self.last_shape="classic"
             return
@@ -294,18 +304,56 @@ class QuickSurface:
         a.chat_scroll.set_visible(has_reply)
         self.more.set_visible(not a._get_input_text().strip() and not a.turn_busy)
         a.send_btn.set_visible(not self.more.get_visible())
-        shape=(self.a.layout,has_reply)
+        count=self.children.get_n_items() if hasattr(self,"children") else 0
+        shape=(self.a.layout,has_reply,count)
         if self.last_shape != shape:
             self.last_shape=shape
             w,h=self.bounds()
             if a.layout=="immersive":
+                a.chat_scroll.set_min_content_height(-1)
+                a.chat_scroll.set_max_content_height(-1)
+                a.chat_scroll.set_propagate_natural_height(False)
+                a.chat_scroll.set_vexpand(True)
                 self.card.set_size_request(min(760,w),-1)
                 self.card.set_valign(Gtk.Align.FILL if has_reply else Gtk.Align.CENTER)
             else:
                 width=min(418 if a.layout=="capsule" else 680,w)
-                height=min(170 if a.layout=="capsule" else 450,h) if has_reply else 1
+                cap=min(150 if a.layout=="capsule" else 425,max(64,h-86))
+                a.chat_scroll.set_vexpand(False)
+                a.chat_scroll.set_max_content_height(-1)
+                a.chat_scroll.set_propagate_natural_height(False)
+                # Measure only after a transcript row was added/removed or the
+                # layout changed; long conversations use the cap without a scan.
+                if has_reply and count>8:
+                    needed=cap
+                elif has_reply:
+                    # GTK can report conflicting min/natural heights when probing a
+                    # live box of inline approval controls at a hypothetical width.
+                    # Measure bounded plain text using its actual Pango context;
+                    # complex approval/tool cards always get the full viewport.
+                    needed=24
+                    child=a.chat_stream.get_first_child()
+                    while child is not None and needed<cap:
+                        role,text=getattr(child,"_qc_reading_size",("detail",""))
+                        if role=="detail" or len(text)>=1024:
+                            needed=cap
+                            break
+                        if role=="active":
+                            needed+=120
+                        else:
+                            lines=child.create_pango_layout(text)
+                            lines.set_width(max(120,min(width-70,365) if role=="question" else width-80)*Pango.SCALE)
+                            lines.set_wrap(Pango.WrapMode.WORD_CHAR)
+                            lines.set_font_description(Pango.FontDescription("Sans 12"))
+                            _,pixels=lines.get_pixel_size()
+                            needed+=pixels+(26 if role=="question" else 66)
+                        child=child.get_next_sibling()
+                    needed=min(cap,max(90,needed))
+                else:
+                    needed=-1
+                a.chat_scroll.set_min_content_height(needed)
                 self.card.set_size_request(max(160,width-12),-1)
-                a.win.set_default_size(width,height)
+                a.win.set_default_size(width,1)
 
     def escape(self):
         if self.a.layout=="immersive" and self.return_to:
@@ -385,9 +433,17 @@ class QuickSurface:
             self.put("＝ "+val if val is not None else "无效表达式",lambda:self.copy_calc(gen,val),"复制" if val is not None else None)
         else:
             if not self.fresh(): self.ensure_catalog()
-            for hit in self.catalog.find(q) if self.fresh() else ():
+            visible=self.catalog.find(q) if self.fresh() else []
+            for hit in visible:
                 # Only core-authorized identity is actionable. Row index is never sent to RPC.
-                btn=self.put(hit.title,lambda h=hit:self.launch(gen,h),hit.source+" · "+hit.desktop_id, "application-x-executable-symbolic")
+                icon=hit.desktop_id.removesuffix(".desktop")
+                theme=Gtk.IconTheme.get_for_display(self.a.win.get_display())
+                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",icon) or not theme.has_icon(icon):
+                    icon="view-app-grid-symbolic"
+                name_collision=sum(row.title==hit.title for row in visible)>1
+                secondary=hit.desktop_id if name_collision else hit.source
+                btn=self.put(hit.title,lambda h=hit:self.launch(gen,h),secondary,icon)
+                btn.set_tooltip_text(hit.source+" · "+hit.desktop_id)
                 self.listed.append((hit,btn))
             if self.listed or self.app_query(q):
                 if not self.listed:
