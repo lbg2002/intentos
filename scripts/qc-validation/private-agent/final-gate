@@ -1,0 +1,30 @@
+#!/bin/bash
+# Exclusively synthetic. Usage: check-frozen <frozen checkout> <bin directory> <new result path> <expected source SHA> <expected binary SHA256>
+set -euo pipefail
+repo="$(realpath "$1")";bd="$(realpath "$2")";qt="$(realpath -m "$3")"
+test "$(git -C "$repo" rev-parse HEAD)" = "$4"
+test -z "$(git -C "$repo" status --porcelain)"
+test "$(sha256sum "$bd/intentosd"|cut -d' ' -f1)" = "$5"
+mkdir -m700 "$qt"
+mkdir -m700 "$qt"/{bin,native-home}
+cp "$bd"/{intentosd,intentosctl} "$qt/bin/"
+test "$(sha256sum "$qt/bin/intentosd"|cut -d' ' -f1)" = "$5"
+printf '%s  %s\n' "$4" "$5" > "$qt/provenance"
+runners="$repo/scripts/qc-validation/private-agent"
+"$runners/cross" "$repo" "$qt/bin/intentosd" "$qt/cross" >"$qt/cross.log" 2>&1
+if test -f "$runners/scoped-memory.py"; then "$runners/cross" "$repo" "$qt/bin/intentosd" "$qt/scoped" scoped >"$qt/scoped.log" 2>&1; fi
+"$runners/core-gtk" "$repo" "$qt/bin/intentosd" "$qt/gtk" >"$qt/gtk.log" 2>&1
+bash "$repo/scripts/qc-validation/test-recent-history.sh" "$repo" "$qt/bin/intentosd" "$qt/recent" >"$qt/recent.log" 2>&1
+/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1]));assert d["complete"] and d["native_gtk"]["complete"] and d["offline_user_turn"]["excluded_mtime"] and d["offline_user_turn"]["upstream_requests"]==0 and d["revocation_live"]["status"]=="disabled"' "$qt/recent/results.json"
+(cd "$qt/native-home" && env -i HOME="$qt/native-home" PATH=/usr/bin:/bin LANG=C.UTF-8 HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 ALL_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1,localhost /usr/bin/python3 "$repo/scripts/test-personal-memory-real.py" "$qt/bin/intentosd" "$repo") >"$qt/native-memory.log" 2>&1
+(cd "$qt/native-home" && env -i HOME="$qt/native-home" PATH=/usr/bin:/bin LANG=C.UTF-8 HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 ALL_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1,localhost /usr/bin/python3 "$repo/scripts/test-outbound-history.py" "$qt/bin/intentosd" "$repo") >"$qt/outbound-history.log" 2>&1
+(cd "$qt/native-home" && env -i HOME="$qt/native-home" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 "$repo/scripts/test-selected-document-local.py" "$qt/bin/intentosd" "$repo") >"$qt/selected-doc.log" 2>&1
+(cd "$qt/native-home" && env -i HOME="$qt/native-home" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 "$repo/scripts/test-private-memory-cas.py" "$qt/bin/intentosd" "$repo") >"$qt/cas.log" 2>&1
+/usr/bin/python3 "$repo/scripts/test-private-reminders.py" "$qt/bin" >"$qt/reminders.log" 2>&1
+bash "$repo/scripts/qc-validation/test-active-local-skill.sh" "$qt/bin/intentosd" > "$qt/skill.log" 2>&1
+"$repo/scripts/qc-validation/private-agent/document-gtk" "$repo" "$qt/bin/intentosd" "$qt/doc-ui" > "$qt/doc-ui.log" 2>&1
+bash "$repo/scripts/qc-validation/test-hotfix-gtk-e2e.sh" "$repo" "$qt/bin/intentosd" "$qt/launcher-legacy" > "$qt/launcher-legacy.log" 2>&1
+/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1]));assert d["complete"] and len(d["steps"])==5 and d["continuation_context_seen"] and d["launch"]["marker_count"]==1 and d["generic_notification_received"] and not d["synthetic_private_text_in_notification"]' "$qt/launcher-legacy/out.json"
+bash "$repo/scripts/test-zcode-local-skill.sh" >"$qt/zcode.log" 2>&1
+grep -E '^(real core|PASS|openai PASS|zcode PASS)' "$qt"/{cross,gtk,native-memory,outbound-history,selected-doc,cas,reminders,skill,doc-ui}.log
+tail -2 "$qt/zcode.log";printf 'FINAL_GATE_OK %s %s\n' "$4" "$5"
