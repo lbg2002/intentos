@@ -337,7 +337,9 @@ async fn read_dsh_output<R: tokio::io::AsyncRead + Unpin>(
             serde_json::from_slice(&line).map_err(|_| anyhow::anyhow!("DSH JSONL 无效"))?;
         match e["type"].as_str() {
             Some("text") => {
-                let t = e["text"].as_str().unwrap_or("");
+                let t = e["text"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("DSH 正文格式不受支持"))?;
                 anyhow::ensure!(display.len() + t.len() <= 256 * 1024, "DSH 正文超出上限");
                 display.push_str(t);
                 if !t.is_empty() {
@@ -356,7 +358,8 @@ async fn read_dsh_output<R: tokio::io::AsyncRead + Unpin>(
             Some("error" | "tool_call" | "tool_result") => {
                 anyhow::bail!("DSH 只读问答遇到工具/异常事件；未在 IntentOS 执行")
             }
-            _ => {}
+            Some("session" | "thinking") => {} // Known metadata is deliberately not exposed.
+            _ => anyhow::bail!("未知 DSH 事件，已停止且未派发工具"),
         }
     }
     result.ok_or_else(|| anyhow::anyhow!("DSH 缺少终态"))
@@ -383,6 +386,10 @@ mod qc07_contract {
             r#"{"type":"text","text":"no final"}"#,
             r#"{"type":"final","reason":{"kind":"error"},"text":"partial"}"#,
             r#"{"type":"tool_call","tool":"example-disabled"}"#,
+            r#"{"type":"future_action","text":"ignored?"}
+{"type":"final","reason":{"kind":"completed"},"text":"answer"}"#,
+            r#"{"type":"text","text":123}
+{"type":"final","reason":{"kind":"completed"},"text":"answer"}"#,
             "not JSON",
         ] {
             assert!(read_dsh_output(bad.as_bytes(), |_| {}).await.is_err());
