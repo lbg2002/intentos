@@ -841,8 +841,8 @@ fn classify_round0_aios_relevance(
         };
     }
 
-    let full_memory_cue = app_troubleshoot
-        || lc.contains("记忆")
+    // Troubleshooting an app is not consent or relevance for personal history.
+    let full_memory_cue = lc.contains("记忆")
         || lc.contains("之前")
         || lc.contains("上次")
         || lc.contains("刚才")
@@ -1198,7 +1198,9 @@ impl CapabilitySnapshot {
                 {
                     continue;
                 }
-                let want = if name == "memory_get_recently_opened_files" {
+                let want = if matches!(name.as_str(), "memory_search_past_chats" | "memory_inspect_document") {
+                    false // Local archive and unattended document contents are not model inputs.
+                } else if name == "memory_get_recently_opened_files" {
                     aios_sel.recent_open
                 } else if aios_sel.recent_open && name == "memory_get_frequent_files" {
                     false
@@ -1311,7 +1313,9 @@ impl CapabilitySnapshot {
                 continue;
             }
             let want = if is_mem {
-                if raw_spec.name == "memory_get_recently_opened_files" {
+                if matches!(raw_spec.name.as_str(), "memory_search_past_chats" | "memory_inspect_document") {
+                    false
+                } else if raw_spec.name == "memory_get_recently_opened_files" {
                     aios_sel.recent_open
                 } else if aios_sel.recent_open && raw_spec.name == "memory_get_frequent_files" {
                     false

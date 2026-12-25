@@ -531,12 +531,12 @@ async fn wave4_test2_sni_dbusmenu_sodam_wps_parsing_and_inspect_app_tool_loop() 
     core.gateway
         .set_mock_upstream_url(Some(format!("http://{}/v1", addr)));
 
-    // Verify `CapabilityBroker::aios_tool_specs()` exposes ALL 9 AIOS tools (5 memory_hub + 4 app_adapter)
+    // Verify `CapabilityBroker::aios_tool_specs()` exposes all catalogued tools (6 memory_hub + 4 app_adapter)
     let aios_specs = core.broker.aios_tool_specs();
     assert_eq!(
         aios_specs.len(),
-        9,
-        "expected 9 AIOS tools (5 memory_hub + 4 app_adapter), got: {:?}",
+        10,
+        "expected 10 registered AIOS tools (six memory + four adapters), got: {:?}",
         aios_specs.iter().map(|s| &s.name).collect::<Vec<_>>()
     );
     assert!(
@@ -611,6 +611,7 @@ async fn wave4_test2_sni_dbusmenu_sodam_wps_parsing_and_inspect_app_tool_loop() 
     let mut disc_opts = DiscoveryOptions::isolated_for_test(mock_home);
     disc_opts.opt_zcode_cjs = Some(mock_zcode_cjs);
 
+    let qc_start = mock_state.captured_requests.lock().unwrap().len();
     let qc_resp = send_quick_chat_turn_with_options(
         &core,
         &json!({
@@ -635,10 +636,10 @@ async fn wave4_test2_sni_dbusmenu_sodam_wps_parsing_and_inspect_app_tool_loop() 
     assert!(dots.iter().any(|d| d["kind"] == "thinking"));
     assert!(dots.iter().any(|d| d["kind"] == "adapter"));
 
-    // Verify system prompt hint & all 9 AIOS tools were delivered to the LLM in Quick-Chat!
+    // Verify the actual Quick Chat turn received its app tools, not personal memory tools.
     let reqs = mock_state.captured_requests.lock().unwrap();
     assert!(reqs.len() >= 2);
-    let first_req = &reqs[0];
+    let first_req = &reqs[qc_start];
     let sys_prompt = first_req["messages"][0]["content"].as_str().unwrap_or("");
     assert!(
         sys_prompt.contains("app_adapter_inspect_app"),
@@ -651,12 +652,9 @@ async fn wave4_test2_sni_dbusmenu_sodam_wps_parsing_and_inspect_app_tool_loop() 
         .iter()
         .filter_map(|t| t["function"]["name"].as_str())
         .collect();
+    assert!(sent_tool_names.iter().all(|n| !n.starts_with("memory_")),
+        "App troubleshooting does not need personal history: {sent_tool_names:?}");
     for expected_tool in [
-        "memory_recall_mentioned_files",
-        "memory_get_frequent_files",
-        "memory_get_software_catalog",
-        "memory_search_past_chats",
-        "memory_inspect_document",
         "app_adapter_invoke",
         "app_adapter_list",
         "app_adapter_now_playing",
