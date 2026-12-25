@@ -983,6 +983,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.message_count: int = 0
             self.suppress_buffer_signal: bool = False
             self.css_errors: list[str] = []
+            self._appearance_css_provider: Any = None
+            self._last_appearance_css: str = ""
             self._last_approval_ui_bundle: dict[str, Any] | None = None
 
         def _load_css(self) -> None:
@@ -1005,6 +1007,125 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 Gtk.StyleContext.add_provider_for_display(
                     display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
                 )
+            ap = Gtk.CssProvider()
+            ap.connect(
+                "parsing-error",
+                lambda _p, sec, err: self.css_errors.append(
+                    f"appearance line {sec.get_start_location().lines}: {err.message if hasattr(err, 'message') else err}"
+                ),
+            )
+            self._appearance_css_provider = ap
+            self._last_appearance_css = ""
+            if display is not None:
+                Gtk.StyleContext.add_provider_for_display(
+                    display, ap, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
+                )
+
+        def _sync_system_theme(self) -> None:
+            self._apply_theme(detect_system_light_theme())
+
+        def _apply_appearance_css(self, cfg: dict[str, Any] | None = None) -> None:
+            provider = getattr(self, "_appearance_css_provider", None)
+            if provider is None:
+                return
+            data = cfg if isinstance(cfg, dict) else {}
+
+            def _clamp_int(key: str, default: int, lo: int, hi: int) -> int:
+                raw = data.get(key, default)
+                if isinstance(raw, bool):
+                    return default
+                try:
+                    return max(lo, min(hi, int(raw)))
+                except (TypeError, ValueError):
+                    return default
+
+            style = data.get("quick_chat_glass_style")
+            if style not in ("crystal", "frosted", "obsidian", "minimal"):
+                style = "crystal"
+            opacity = _clamp_int("quick_chat_opacity", 91, 60, 100)
+            reading_opacity = _clamp_int("quick_chat_reading_opacity", 97, 75, 100)
+            corner_radius = _clamp_int("quick_chat_corner_radius", 24, 12, 34)
+            blur_off = data.get("quick_chat_blur") == "off"
+
+            a_pill = max(0.985, opacity / 100.0) if blur_off else opacity / 100.0
+            a_read = max(0.985, reading_opacity / 100.0) if blur_off else reading_opacity / 100.0
+            r_exp = corner_radius
+            r_pill = min(34, corner_radius + 6)
+            r_cap = min(30, corner_radius + 2)
+            r_cap_exp = max(12, corner_radius - 2)
+
+            if style == "frosted":
+                d_rgb, l_rgb = (32, 36, 46), (243, 246, 251)
+                d_sheen = "linear-gradient(180deg, rgba(255,255,255,0.105) 0%, rgba(255,255,255,0.032) 45%, rgba(255,255,255,0.010) 100%)"
+                l_sheen = "linear-gradient(180deg, rgba(255,255,255,0.92) 0%, rgba(244,247,253,0.52) 45%, rgba(232,238,248,0.28) 100%)"
+                d_border, l_border = "rgba(255,255,255,0.18)", "rgba(15,23,42,0.12)"
+            elif style == "obsidian":
+                d_rgb, l_rgb = (13, 16, 22), (235, 240, 248)
+                d_sheen = "linear-gradient(180deg, rgba(255,255,255,0.075) 0%, rgba(255,255,255,0.010) 22%, rgba(0,0,0,0.16) 100%)"
+                l_sheen = "linear-gradient(180deg, rgba(255,255,255,0.90) 0%, rgba(234,239,248,0.34) 28%, rgba(220,228,242,0.22) 100%)"
+                d_border, l_border = "rgba(255,255,255,0.17)", "rgba(15,23,42,0.15)"
+            elif style == "minimal":
+                d_rgb, l_rgb = (24, 27, 35), (250, 251, 254)
+                d_sheen, l_sheen = "none", "none"
+                d_border, l_border = "rgba(255,255,255,0.10)", "rgba(15,23,42,0.09)"
+            else:  # crystal
+                d_rgb, l_rgb = (24, 28, 38), (248, 250, 254)
+                d_sheen = "linear-gradient(180deg, rgba(255,255,255,0.085) 0%, rgba(255,255,255,0.018) 32%, rgba(0,0,0,0.05) 100%)"
+                l_sheen = "linear-gradient(180deg, rgba(255,255,255,0.96) 0%, rgba(246,249,255,0.46) 38%, rgba(235,241,250,0.18) 100%)"
+                d_border, l_border = "rgba(255,255,255,0.15)", "rgba(15,23,42,0.10)"
+
+            if blur_off:
+                d_sheen = "none"
+                l_sheen = "none"
+
+            css = (
+                f".intentos-floating-card {{\n"
+                f"  border-radius: {r_exp}px;\n"
+                f"  background-color: rgba({d_rgb[0]}, {d_rgb[1]}, {d_rgb[2]}, {a_read:.3f});\n"
+                f"  background-image: {d_sheen};\n"
+                f"  border-color: {d_border};\n"
+                f"}}\n"
+                f".intentos-light-theme .intentos-floating-card {{\n"
+                f"  background-color: rgba({l_rgb[0]}, {l_rgb[1]}, {l_rgb[2]}, {a_read:.3f});\n"
+                f"  background-image: {l_sheen};\n"
+                f"  border-color: {l_border};\n"
+                f"}}\n"
+                f".qc-surface.intentos-floating-card {{\n"
+                f"  border-radius: {r_pill}px;\n"
+                f"  background-color: rgba({d_rgb[0]}, {d_rgb[1]}, {d_rgb[2]}, {a_pill:.3f});\n"
+                f"  background-image: {d_sheen};\n"
+                f"  border-color: {d_border};\n"
+                f"}}\n"
+                f".intentos-light-theme .qc-surface.intentos-floating-card {{\n"
+                f"  background-color: rgba({l_rgb[0]}, {l_rgb[1]}, {l_rgb[2]}, {a_pill:.3f});\n"
+                f"  background-image: {l_sheen};\n"
+                f"  border-color: {l_border};\n"
+                f"}}\n"
+                f".qc-surface.intentos-floating-card.qc-expanded {{\n"
+                f"  border-radius: {r_exp}px;\n"
+                f"}}\n"
+                f".qc-surface.intentos-floating-card.qc-capsule {{\n"
+                f"  border-radius: {r_cap}px;\n"
+                f"}}\n"
+                f".qc-surface.intentos-floating-card.qc-capsule.qc-expanded {{\n"
+                f"  border-radius: {r_cap_exp}px;\n"
+                f"}}\n"
+                f".qc-surface.intentos-floating-card.qc-reading,\n"
+                f".qc-surface.intentos-floating-card.qc-opaque {{\n"
+                f"  background-color: rgba({d_rgb[0]}, {d_rgb[1]}, {d_rgb[2]}, {a_read:.3f});\n"
+                f"}}\n"
+                f".intentos-light-theme .qc-surface.intentos-floating-card.qc-reading,\n"
+                f".intentos-light-theme .qc-surface.intentos-floating-card.qc-opaque {{\n"
+                f"  background-color: rgba({l_rgb[0]}, {l_rgb[1]}, {l_rgb[2]}, {a_read:.3f});\n"
+                f"}}\n"
+            )
+            if css == self._last_appearance_css:
+                return
+            self._last_appearance_css = css
+            if hasattr(provider, "load_from_string"):
+                provider.load_from_string(css)
+            else:
+                provider.load_from_data(css.encode("utf-8"))
 
         def _apply_theme(self, light: bool) -> None:
             self.light_theme = light

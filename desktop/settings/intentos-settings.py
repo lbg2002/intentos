@@ -652,6 +652,68 @@ window.intentos-settings-win button:disabled {
   border: 1px solid rgba(15, 23, 42, 0.10);
   color: #4b5565;
 }
+
+/* Liquid Glass Appearance Sliders & Value Pills */
+.intentos-value-pill {
+  min-width: 54px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #e6ecf8;
+  font-size: 8.6pt;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.intentos-light-theme .intentos-value-pill {
+  background-color: rgba(15, 23, 42, 0.055);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: #1f2937;
+}
+
+window.intentos-settings-win scale.intentos-glass-scale trough {
+  min-width: 0;
+  min-height: 6px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.14);
+  background-image: none;
+  border: none;
+}
+
+window.intentos-settings-win.intentos-light-theme scale.intentos-glass-scale trough {
+  background-color: rgba(15, 23, 42, 0.13);
+}
+
+window.intentos-settings-win scale.intentos-glass-scale highlight {
+  min-width: 0;
+  min-height: 6px;
+  margin: 0;
+  border-radius: 999px;
+  background-color: #0a84ff;
+  background-image: none;
+  border: none;
+}
+
+window.intentos-settings-win.intentos-light-theme scale.intentos-glass-scale highlight {
+  background-color: #0071e3;
+}
+
+window.intentos-settings-win scale.intentos-glass-scale slider,
+window.intentos-settings-win scale.intentos-glass-scale slider:backdrop {
+  min-width: 16px;
+  min-height: 16px;
+  margin: -5px 0;
+  border-radius: 999px;
+  background-color: #f8fafc;
+  background-image: none;
+  border: 1px solid rgba(15, 23, 42, 0.18);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+
+window.intentos-settings-win scale.intentos-glass-scale slider:hover {
+  background-color: #ffffff;
+}
 """
 
 DEEP_SCAN_CATEGORIES: list[tuple[str, str]] = [
@@ -986,6 +1048,38 @@ QC_FIELDS = {
     "quick_chat_notifications": (False, True),
 }
 
+QC_APPEARANCE_CHOICES = {
+    "theme": ("system", "dark", "light"),
+    "quick_chat_glass_style": ("crystal", "frosted", "obsidian", "minimal"),
+}
+
+QC_APPEARANCE_RANGES = {
+    "quick_chat_opacity": (60, 100),
+    "quick_chat_reading_opacity": (75, 100),
+    "quick_chat_corner_radius": (12, 34),
+    "quick_chat_width": (520, 900),
+}
+
+QC_APPEARANCE_DEFAULTS = {
+    "theme": "system",
+    "quick_chat_glass_style": "crystal",
+    "quick_chat_opacity": 91,
+    "quick_chat_reading_opacity": 97,
+    "quick_chat_corner_radius": 24,
+    "quick_chat_width": 692,
+}
+
+
+def _is_valid_qc_pref(key, value):
+    if key in QC_FIELDS:
+        return value in QC_FIELDS[key]
+    if key in QC_APPEARANCE_CHOICES:
+        return value in QC_APPEARANCE_CHOICES[key]
+    if key in QC_APPEARANCE_RANGES:
+        lo, hi = QC_APPEARANCE_RANGES[key]
+        return isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+    return False
+
 
 def qc_supported_layouts(surface_path, display_name):
     """Only new, compatible GTK clients on a tested display family can persist a layout.
@@ -1067,8 +1161,12 @@ def patch_display_preferences(previous, changes, rpc=None):
     current = read()
     if not changes:
         return current
-    if any(k not in QC_FIELDS or v not in QC_FIELDS[k] for k, v in changes.items()):
+    if any(not _is_valid_qc_pref(k, v) for k, v in changes.items()):
         raise ValueError("不支持此显示偏好")
+    if any(k not in current for k in changes):
+        raise ValueError("核心版本较旧，暂不支持部分外观参数，请先更新核心服务")
+    if any(k not in previous for k in changes):
+        raise ValueError("请先刷新当前设置后再保存")
     expected = {k: previous[k] for k in changes}
     if any(current[k] != v for k, v in expected.items()):
         raise ValueError("另一窗口已修改此偏好，请刷新后再试")
@@ -1077,7 +1175,7 @@ def patch_display_preferences(previous, changes, rpc=None):
     if not response.get("ok"):
         raise ValueError("保存未确认，请刷新后再试")
     result = read()
-    if any(result[k] != v for k, v in changes.items()):
+    if any(result.get(k) != v for k, v in changes.items()):
         raise ValueError("读回与选择不同，请刷新；没有覆盖其他设置")
     return result
 
@@ -5111,6 +5209,7 @@ def run_settings_ui(
                     status.set_text("已有较新版本的偏好，当前按原有方式显示。")
                 else:
                     status.set_text("当前默认：" + layout_names[QC_FIELDS["quick_chat_layout"].index(info["quick_chat_layout"])])
+                sync_appearance_widgets(info)
                 sync_cards()
             for r_idx, (key, label, names) in enumerate([
                 ("quick_chat_layout", "默认布局", layout_names),
@@ -5234,6 +5333,148 @@ def run_settings_ui(
             refresh_btn.add_css_class("intentos-ghost-btn")
             card.append(rollback)
             card.append(status); page.append(card)
+
+            appearance_card = self._make_card("外观与玻璃材质")
+            appearance_controls = {}
+            appearance_pills = {}
+            appearance_status = Gtk.Label(xalign=0, wrap=True)
+            appearance_status.add_css_class("intentos-muted-lbl")
+            updating_appearance = False
+
+            theme_row = Gtk.Box(spacing=12)
+            theme_row.add_css_class("intentos-pref-row")
+            theme_row.append(Gtk.Label(label="外观主题", xalign=0, hexpand=True))
+            theme_dd = Gtk.DropDown.new_from_strings(["跟随系统", "深色", "浅色"])
+            theme_dd.update_property([Gtk.AccessibleProperty.LABEL], ["外观主题"])
+            appearance_controls["theme"] = theme_dd
+            theme_row.append(theme_dd)
+            appearance_card.append(theme_row)
+
+            glass_row = Gtk.Box(spacing=12)
+            glass_row.add_css_class("intentos-pref-row")
+            glass_row.append(Gtk.Label(label="玻璃风格预设", xalign=0, hexpand=True))
+            glass_dd = Gtk.DropDown.new_from_strings([
+                "清透液态玻璃",
+                "柔和磨砂雾面",
+                "深邃曜石玻璃",
+                "极简无光泽",
+            ])
+            glass_dd.update_property([Gtk.AccessibleProperty.LABEL], ["玻璃风格预设"])
+            appearance_controls["quick_chat_glass_style"] = glass_dd
+            glass_row.append(glass_dd)
+            appearance_card.append(glass_row)
+
+            slider_specs = [
+                ("quick_chat_opacity", "悬浮条不透明度", 60, 100, 1, "%"),
+                ("quick_chat_reading_opacity", "阅读态不透明度", 75, 100, 1, "%"),
+                ("quick_chat_corner_radius", "窗口圆角", 12, 34, 1, " px"),
+                ("quick_chat_width", "悬浮条宽度", 520, 900, 10, " px"),
+            ]
+            for s_idx, (s_key, s_label, s_min, s_max, s_step, s_unit) in enumerate(slider_specs):
+                s_row = Gtk.Box(spacing=12)
+                s_row.add_css_class("intentos-pref-row-last" if s_idx == len(slider_specs) - 1 else "intentos-pref-row")
+                s_lbl = Gtk.Label(label=s_label, xalign=0)
+                s_lbl.set_size_request(128, -1)
+                adj = Gtk.Adjustment(
+                    value=QC_APPEARANCE_DEFAULTS[s_key],
+                    lower=s_min,
+                    upper=s_max,
+                    step_increment=s_step,
+                    page_increment=s_step * 2,
+                    page_size=0,
+                )
+                scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adj)
+                scale.set_draw_value(False)
+                scale.set_hexpand(True)
+                scale.set_round_digits(0)
+                scale.add_css_class("intentos-glass-scale")
+                scale.update_property([Gtk.AccessibleProperty.LABEL], [s_label])
+                pill = Gtk.Label(label=f"{QC_APPEARANCE_DEFAULTS[s_key]}{s_unit}", xalign=0.5)
+                pill.add_css_class("intentos-value-pill")
+
+                def _on_scale_changed(sc, p=pill, u=s_unit, st=s_step):
+                    val = int(round(sc.get_value() / st) * st)
+                    p.set_text(f"{val}{u}")
+
+                scale.connect("value-changed", _on_scale_changed)
+                appearance_controls[s_key] = (scale, s_step)
+                appearance_pills[s_key] = (pill, s_unit)
+                s_row.append(s_lbl)
+                s_row.append(scale)
+                s_row.append(pill)
+                appearance_card.append(s_row)
+
+            def current_appearance(key):
+                if key in QC_APPEARANCE_CHOICES:
+                    return QC_APPEARANCE_CHOICES[key][appearance_controls[key].get_selected()]
+                scale, st = appearance_controls[key]
+                lo, hi = QC_APPEARANCE_RANGES[key]
+                return max(lo, min(hi, int(round(scale.get_value() / st) * st)))
+
+            def sync_appearance_widgets(info):
+                nonlocal updating_appearance
+                updating_appearance = True
+                try:
+                    for key, choices in QC_APPEARANCE_CHOICES.items():
+                        val = info.get(key, QC_APPEARANCE_DEFAULTS[key])
+                        appearance_controls[key].set_selected(
+                            choices.index(val) if val in choices else choices.index(QC_APPEARANCE_DEFAULTS[key])
+                        )
+                    for key, (lo, hi) in QC_APPEARANCE_RANGES.items():
+                        raw = info.get(key, QC_APPEARANCE_DEFAULTS[key])
+                        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                            raw = QC_APPEARANCE_DEFAULTS[key]
+                        val = max(lo, min(hi, int(raw)))
+                        scale, _st = appearance_controls[key]
+                        scale.set_value(val)
+                        pill, unit = appearance_pills[key]
+                        pill.set_text(f"{val}{unit}")
+                finally:
+                    updating_appearance = False
+                supported = all(k in info for k in QC_APPEARANCE_DEFAULTS)
+                save_appearance_btn.set_sensitive(supported)
+                reset_appearance_btn.set_sensitive(supported)
+                if not supported:
+                    appearance_status.set_text("当前核心版本较旧，尚未提供外观参数字段。升级并重启核心后可保存。")
+                else:
+                    appearance_status.set_text("保存后即时写入配置；关闭模糊时会自动提高不透明度以保证清晰可读。")
+
+            def apply_appearance(reset=False):
+                previous = dict(view["snapshot"])
+                if not all(k in previous for k in QC_APPEARANCE_DEFAULTS):
+                    appearance_status.set_text("核心尚未提供外观参数字段，请先刷新或升级核心服务。")
+                    return
+                targets = dict(QC_APPEARANCE_DEFAULTS) if reset else {
+                    k: current_appearance(k) for k in QC_APPEARANCE_DEFAULTS
+                }
+                changes = {k: v for k, v in targets.items() if previous.get(k) != v}
+                if not changes:
+                    appearance_status.set_text("当前已是默认外观。" if reset else "外观参数未变化。")
+                    return
+
+                def saved(info):
+                    update_widgets(info)
+                    if "theme" in changes:
+                        t = info.get("theme")
+                        if t == "light":
+                            self._apply_theme(True)
+                        elif t == "dark":
+                            self._apply_theme(False)
+                        elif t == "system":
+                            self._apply_theme(detect_system_light_theme())
+                    appearance_status.set_text("外观已保存并读回；随问下次唤起时即时生效。")
+
+                work(lambda: patch_display_preferences(previous, changes), saved)
+
+            ap_actions = Gtk.Box(spacing=6)
+            save_appearance_btn = control(ap_actions, "保存外观设置", lambda: apply_appearance(False))
+            save_appearance_btn.add_css_class("intentos-primary-btn")
+            reset_appearance_btn = control(ap_actions, "恢复默认外观", lambda: apply_appearance(True))
+            reset_appearance_btn.add_css_class("intentos-ghost-btn")
+            appearance_card.append(ap_actions)
+            appearance_card.append(appearance_status)
+            page.append(appearance_card)
+
             def sync_cards(*_args):
                 nonlocal updating
                 layout = current("quick_chat_layout")

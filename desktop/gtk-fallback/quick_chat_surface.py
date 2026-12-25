@@ -44,6 +44,7 @@ class QuickSurface:
         self.render_source = 0
         self.last_shape = None
         self.classic_size = (480, 640)
+        self.launcher_width = 692
         self.full_mode = "launcher"
         self.return_to = None
         self.capsule_return = False
@@ -321,7 +322,7 @@ class QuickSurface:
         self.restore_default = req_layout == "default" or (req_layout is None and self.pref_ticket == 1)
         if not self.restore_default:
             self.apply(req_layout)
-        if not self.pref_busy and (req_layout == "default" or time.monotonic() - self.pref_time > 60):
+        if not self.pref_busy and (req_layout == "default" or time.monotonic() - self.pref_time > 2):
             self.pref_busy = True
 
             def worker():
@@ -368,9 +369,23 @@ class QuickSurface:
             rev.set_transition_duration(0 if reduced else 150)
         if cfg.get("theme") in ("light", "dark"):
             self.a._apply_theme(cfg["theme"] == "light")
+        elif cfg.get("theme") == "system" and hasattr(self.a, "_sync_system_theme"):
+            self.a._sync_system_theme()
+        raw_w = cfg.get("quick_chat_width")
+        try:
+            new_w = 692 if raw_w is None or isinstance(raw_w, bool) else max(520, min(900, int(raw_w)))
+        except (TypeError, ValueError):
+            new_w = 692
+        width_changed = new_w != self.launcher_width
+        self.launcher_width = new_w
+        if hasattr(self.a, "_apply_appearance_css"):
+            self.a._apply_appearance_css(cfg)
         if self.restore_default:
             mode = cfg.get("quick_chat_layout")
             self.apply(mode if mode in ("classic", "launcher", "capsule", "immersive") else "classic")
+        elif width_changed and self.compact:
+            self.last_shape = None
+            self.sync_shape()
 
     def note_gesture(self, *_):
         self.user_gesture += 1
@@ -621,7 +636,7 @@ class QuickSurface:
                 self.card.set_size_request(min(740, w), -1)
                 self.card.set_valign(Gtk.Align.FILL if show_reply else Gtk.Align.CENTER)
             else:
-                base_w = 432 if a.layout == "capsule" else 692
+                base_w = 432 if a.layout == "capsule" else getattr(self, "launcher_width", 692)
                 width = min(base_w, w)
                 cap = min(160 if a.layout == "capsule" else 500, max(72, h - 116))
                 a.chat_scroll.set_vexpand(False)

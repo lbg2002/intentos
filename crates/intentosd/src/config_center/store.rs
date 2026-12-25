@@ -431,6 +431,11 @@ pub fn update_domain_in_store(
                 ),
                 ("quick_chat_blur", &["auto", "off"][..]),
                 ("quick_chat_motion", &["system", "reduced"][..]),
+                (
+                    "quick_chat_glass_style",
+                    &["crystal", "frosted", "obsidian", "minimal"][..],
+                ),
+                ("theme", &["system", "dark", "light"][..]),
             ] {
                 if let Some(value) = data.get(key) {
                     if key == "quick_chat_layout" && value.is_null() {
@@ -439,6 +444,19 @@ pub fn update_domain_in_store(
                     anyhow::ensure!(
                         value.as_str().is_some_and(|s| allowed.contains(&s)),
                         "不支持的随问偏好: {key}"
+                    );
+                }
+            }
+            for (key, min, max) in [
+                ("quick_chat_opacity", 60u64, 100u64),
+                ("quick_chat_reading_opacity", 75u64, 100u64),
+                ("quick_chat_corner_radius", 12u64, 34u64),
+                ("quick_chat_width", 520u64, 900u64),
+            ] {
+                if let Some(value) = data.get(key) {
+                    anyhow::ensure!(
+                        value.as_u64().is_some_and(|n| (min..=max).contains(&n)),
+                        "随问外观参数超出范围: {key} (允许 {min}..={max})"
                     );
                 }
             }

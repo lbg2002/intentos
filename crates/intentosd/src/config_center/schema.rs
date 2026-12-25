@@ -849,6 +849,16 @@ pub struct InteractionDomainConfig {
     pub quick_chat_motion: String,
     #[serde(default)]
     pub quick_chat_notifications: bool,
+    #[serde(default = "default_quick_chat_glass_style")]
+    pub quick_chat_glass_style: String,
+    #[serde(default = "default_quick_chat_opacity")]
+    pub quick_chat_opacity: u8,
+    #[serde(default = "default_quick_chat_reading_opacity")]
+    pub quick_chat_reading_opacity: u8,
+    #[serde(default = "default_quick_chat_corner_radius")]
+    pub quick_chat_corner_radius: u8,
+    #[serde(default = "default_quick_chat_width")]
+    pub quick_chat_width: u16,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default = "default_ui_scale")]
@@ -866,6 +876,21 @@ fn default_hotkey() -> String {
 }
 fn default_quick_chat_blur() -> String {
     "auto".to_string()
+}
+fn default_quick_chat_glass_style() -> String {
+    "crystal".to_string()
+}
+fn default_quick_chat_opacity() -> u8 {
+    91
+}
+fn default_quick_chat_reading_opacity() -> u8 {
+    97
+}
+fn default_quick_chat_corner_radius() -> u8 {
+    24
+}
+fn default_quick_chat_width() -> u16 {
+    692
 }
 fn default_surface_mode() -> String {
     "floating".to_string()
@@ -892,6 +917,11 @@ impl Default for InteractionDomainConfig {
             quick_chat_blur: default_quick_chat_blur(),
             quick_chat_motion: default_theme(),
             quick_chat_notifications: false,
+            quick_chat_glass_style: default_quick_chat_glass_style(),
+            quick_chat_opacity: default_quick_chat_opacity(),
+            quick_chat_reading_opacity: default_quick_chat_reading_opacity(),
+            quick_chat_corner_radius: default_quick_chat_corner_radius(),
+            quick_chat_width: default_quick_chat_width(),
             theme: default_theme(),
             ui_scale_percent: 100,
             auto_hide_on_focus_loss: true,

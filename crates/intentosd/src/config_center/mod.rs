@@ -107,6 +107,12 @@ pub async fn handle_module_rpc(
                                 | "quick_chat_motion"
                                 | "quick_chat_blur"
                                 | "quick_chat_notifications"
+                                | "quick_chat_glass_style"
+                                | "quick_chat_opacity"
+                                | "quick_chat_reading_opacity"
+                                | "quick_chat_corner_radius"
+                                | "quick_chat_width"
+                                | "theme"
                         ) && keys.contains_key(key)
                             && current.get(key) == Some(previous),
                         "偏好已由另一个窗口修改，请重新打开设置"
@@ -487,6 +493,65 @@ mod tests {
         assert_eq!(state["data"]["theme"], "dark");
         assert_eq!(state["data"]["default_surface_mode"], "workspace");
         assert_eq!(state["data"]["ui_scale_percent"], 112);
+
+        // Quick Chat appearance defaults, roundtrip, validation, and CAS
+        assert_eq!(state["data"]["quick_chat_glass_style"], "crystal");
+        assert_eq!(state["data"]["quick_chat_opacity"], 91);
+        assert_eq!(state["data"]["quick_chat_reading_opacity"], 97);
+        assert_eq!(state["data"]["quick_chat_corner_radius"], 24);
+        assert_eq!(state["data"]["quick_chat_width"], 692);
+
+        for bad in [
+            json!({"quick_chat_glass_style": "neon"}),
+            json!({"quick_chat_opacity": 59}),
+            json!({"quick_chat_opacity": 101}),
+            json!({"quick_chat_opacity": 80.5}),
+            json!({"quick_chat_opacity": "80"}),
+            json!({"quick_chat_reading_opacity": 74}),
+            json!({"quick_chat_reading_opacity": 101}),
+            json!({"quick_chat_corner_radius": 11}),
+            json!({"quick_chat_corner_radius": 35}),
+            json!({"quick_chat_width": 519}),
+            json!({"quick_chat_width": 901}),
+            json!({"theme": "sepia"}),
+        ] {
+            assert!(
+                handle_module_rpc(&core, "update_domain", patch(bad))
+                    .await
+                    .is_err()
+            );
+        }
+
+        let mut ap = patch(json!({
+            "quick_chat_glass_style": "frosted",
+            "quick_chat_opacity": 82,
+            "quick_chat_reading_opacity": 92,
+            "quick_chat_corner_radius": 20,
+            "quick_chat_width": 740,
+            "theme": "light",
+        }));
+        ap["expected_quick_chat"] = json!({
+            "quick_chat_glass_style": "obsidian",
+            "quick_chat_opacity": 91,
+            "quick_chat_reading_opacity": 97,
+            "quick_chat_corner_radius": 24,
+            "quick_chat_width": 692,
+            "theme": "dark",
+        });
+        assert!(
+            handle_module_rpc(&core, "update_domain", ap.clone())
+                .await
+                .is_err()
+        );
+        ap["expected_quick_chat"]["quick_chat_glass_style"] = json!("crystal");
+        handle_module_rpc(&core, "update_domain", ap).await.unwrap();
+        let after = get().await.unwrap();
+        assert_eq!(after["data"]["quick_chat_glass_style"], "frosted");
+        assert_eq!(after["data"]["quick_chat_opacity"], 82);
+        assert_eq!(after["data"]["quick_chat_reading_opacity"], 92);
+        assert_eq!(after["data"]["quick_chat_corner_radius"], 20);
+        assert_eq!(after["data"]["quick_chat_width"], 740);
+        assert_eq!(after["data"]["theme"], "light");
     }
 
     #[tokio::test]

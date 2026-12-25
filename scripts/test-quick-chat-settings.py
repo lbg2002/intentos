@@ -65,5 +65,52 @@ class Preferences(unittest.TestCase):
     def test_legacy_links(self):
         self.assertEqual(module.normalize_settings_page_name("quick-chat"),"interaction")
         self.assertEqual(module.normalize_settings_page_name("speech"),"overview")
+    def test_appearance_roundtrip_and_bounds(self):
+        self.state.update(
+            theme="system",
+            quick_chat_glass_style="crystal",
+            quick_chat_opacity=91,
+            quick_chat_reading_opacity=97,
+            quick_chat_corner_radius=24,
+            quick_chat_width=692,
+        )
+        changes = dict(
+            theme="dark",
+            quick_chat_glass_style="frosted",
+            quick_chat_opacity=82,
+            quick_chat_reading_opacity=93,
+            quick_chat_corner_radius=18,
+            quick_chat_width=760,
+        )
+        res = module.patch_display_preferences(self.state.copy(), changes, self.rpc)
+        for k, v in changes.items():
+            self.assertEqual(res[k], v)
+        for bad in (
+            {"quick_chat_opacity": 59},
+            {"quick_chat_opacity": 101},
+            {"quick_chat_opacity": True},
+            {"quick_chat_opacity": 80.5},
+            {"quick_chat_reading_opacity": 74},
+            {"quick_chat_corner_radius": 11},
+            {"quick_chat_corner_radius": 35},
+            {"quick_chat_width": 519},
+            {"quick_chat_width": 901},
+            {"quick_chat_glass_style": "neon"},
+            {"theme": "sepia"},
+        ):
+            with self.assertRaises(ValueError):
+                module.patch_display_preferences(self.state.copy(), bad, self.rpc)
+    def test_appearance_old_daemon_and_cas(self):
+        # Old daemon missing appearance keys rejects appearance writes cleanly
+        with self.assertRaises(ValueError):
+            module.patch_display_preferences(self.state.copy(), {"quick_chat_opacity": 80}, self.rpc)
+        self.assertFalse(self.requests)
+        # CAS conflict rejected when another window mutated opacity
+        self.state["quick_chat_opacity"] = 91
+        old = self.state.copy()
+        self.state["quick_chat_opacity"] = 85
+        with self.assertRaises(ValueError):
+            module.patch_display_preferences(old, {"quick_chat_opacity": 78}, self.rpc)
+        self.assertFalse(self.requests)
 
 if __name__=="__main__": unittest.main()
