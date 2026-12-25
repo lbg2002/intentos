@@ -165,7 +165,7 @@ impl Picker {
     }
     fn snapshot_at(&self, db: &IndexDb, roots: &[PathBuf]) -> Result<Value> {
         let mut guard = self.0.lock().map_err(|_| anyhow::anyhow!("候选不可用"))?;
-        if !guard.as_ref().is_some_and(|s| s.since.elapsed() < TTL) {
+        if guard.as_ref().is_none_or(|s| s.since.elapsed() >= TTL) {
             let rows = load_catalog(db, roots)?;
             let by_id = rows
                 .iter()
@@ -260,11 +260,14 @@ struct Status {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 #[derive(Deserialize)]
-#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+#[serde(tag = "method", content = "params")]
 enum Request {
-    QuickChatCatalog(Empty),
-    QuickChatLaunch(Launch),
-    QuickChatLaunchStatus(Status),
+    #[serde(rename = "quick_chat_catalog")]
+    Catalog(Empty),
+    #[serde(rename = "quick_chat_launch")]
+    Launch(Launch),
+    #[serde(rename = "quick_chat_launch_status")]
+    Status(Status),
 }
 #[derive(Deserialize)]
 struct Envelope {
@@ -276,15 +279,15 @@ struct Envelope {
 pub(crate) async fn private_request(core: &Arc<IntentOsCore>, raw: &str) -> Option<UiRpcResponse> {
     let env: Envelope = serde_json::from_str(raw).ok()?;
     let result = match env.request {
-        Request::QuickChatCatalog(_) => {
+        Request::Catalog(_) => {
             let core = core.clone();
             tokio::task::spawn_blocking(move || core.quick_chat.snapshot(&core.index_db))
                 .await
                 .map_err(anyhow::Error::from)
                 .and_then(|v| v)
         }
-        Request::QuickChatLaunchStatus(p) => Ok(core.quick_chat.status(&p)),
-        Request::QuickChatLaunch(p) => launch(core, p).await,
+        Request::Status(p) => Ok(core.quick_chat.status(&p)),
+        Request::Launch(p) => launch(core, p).await,
     };
     Some(match result {
         Ok(v) => UiRpcResponse {
