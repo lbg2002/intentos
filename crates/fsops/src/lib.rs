@@ -92,6 +92,17 @@ fn has_dot_normal_component(path: &Path, skip_tmp_tempdir_root: bool) -> bool {
     false
 }
 
+// A Quick Chat approval must not add directories to the daemon's process-wide allowlist.
+tokio::task_local! { static CHAT_ROOTS: std::cell::RefCell<Vec<PathBuf>>; }
+pub async fn with_quick_chat_roots<F: std::future::Future>(work: F) -> F::Output {
+    CHAT_ROOTS
+        .scope(std::cell::RefCell::new(Vec::new()), Box::pin(work))
+        .await
+}
+pub fn reset_quick_chat_roots() {
+    let _ = CHAT_ROOTS.try_with(|roots| roots.borrow_mut().clear());
+}
+
 /// Manages authorized directory boundaries, dynamically approved roots, forbidden path rules, and the Undo backup area.
 #[derive(Debug, Clone)]
 pub struct SafeFsEngine {
@@ -160,11 +171,28 @@ impl SafeFsEngine {
         if self.is_forbidden(&scope) {
             return Err(FsOpsError::ForbiddenPath(scope.display().to_string()));
         }
+        if CHAT_ROOTS
+            .try_with(|roots| {
+                let mut roots = roots.borrow_mut();
+                if !roots.contains(&scope) {
+                    roots.push(scope.clone());
+                }
+            })
+            .is_ok()
+        {
+            return Ok(scope);
+        }
         let mut guard = self.approved_roots.lock().unwrap();
         if !guard.iter().any(|r| r == &scope) {
             guard.push(scope.clone());
         }
         Ok(scope)
+    }
+
+    fn effective_approved_roots(&self) -> Vec<PathBuf> {
+        let mut out = self.list_approved_roots();
+        let _ = CHAT_ROOTS.try_with(|roots| out.extend(roots.borrow().iter().cloned()));
+        out
     }
 
     pub fn list_approved_roots(&self) -> Vec<PathBuf> {
@@ -249,7 +277,7 @@ impl SafeFsEngine {
         }
 
         {
-            let approved = self.approved_roots.lock().unwrap();
+            let approved = self.effective_approved_roots();
             if approved.iter().any(|root| candidate.starts_with(root)) {
                 return PathSensitivity::NormalUserSpace;
             }
@@ -319,7 +347,7 @@ impl SafeFsEngine {
             }
         }
         {
-            let approved = self.approved_roots.lock().unwrap();
+            let approved = self.effective_approved_roots();
             for root in approved.iter() {
                 if target.starts_with(root) {
                     match &best_root {

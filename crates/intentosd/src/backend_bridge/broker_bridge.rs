@@ -20,7 +20,7 @@ use crate::db::StepExecutionLogRow;
 use crate::intent_engine::cognitive_parser::parse_structured_intent;
 use crate::intent_engine::compound_splitter::split_compound_intent;
 use crate::intent_engine::goal_schema::CognitiveIntentKind;
-use crate::runtime::{SessionState, build_context_blocks};
+use crate::runtime::{SessionState, build_context_blocks_with_privacy};
 use crate::security_guard::PrivacySessionPolicy;
 use chrono::Utc;
 use intentos_protocol::{
@@ -2811,10 +2811,30 @@ pub fn prepare_turn_context_blocks_with_policy(
     extra_blocks: &[ContextBlock],
     privacy: PrivacySessionPolicy,
 ) -> (Vec<ContextBlock>, Vec<Taint>, DataClass) {
-    let (mut blocks, _, _) = build_context_blocks(&core.state_db, extra_blocks.to_vec());
-    if !privacy.allows_memory_read() {
-        // Strictly remove `StateDb` explicit preferences (`user_memories`) when `!allows_memory_read()`!
-        blocks.retain(|b| b.id != "user_memories");
+    let mut blocks =
+        build_context_blocks_with_privacy(&core.state_db, &[], extra_blocks.to_vec(), privacy);
+    // Never reuse preassembled personal guidance from a previous grant.
+    blocks.retain(|b| b.id != "user_assistant_preferences");
+    // The explicit-memory feature has a user-controlled switch. A malformed
+    // configuration is not permission to send any memory block.
+    if privacy == PrivacySessionPolicy::Standard {
+        if let Ok(policy) = crate::config_center::store::read_memory_config(core) {
+            if !policy.share_explicit_memories {
+                blocks.retain(|b| b.id != "user_memories" && b.id != "user_memories_curated");
+            }
+            if let Some(pref) = crate::config_center::personalization::prompt_block(&policy) {
+                blocks.push(pref);
+            }
+        } else {
+            blocks.retain(|b| b.id != "user_memories" && b.id != "user_memories_curated");
+        }
+    } else {
+        // No new personalization egress for temporary/private conversations.
+        blocks.retain(|b| {
+            b.id != "user_memories"
+                && b.id != "user_memories_curated"
+                && b.id != "user_assistant_preferences"
+        });
     }
 
     let mut taints = vec![Taint::User];
@@ -3419,6 +3439,17 @@ pub fn finalize_completed_turn_outcome(
 
     let (task_status, task_status_str, completed_steps, unresolved_goals, recovery_required) =
         evaluate_turn_goal_evidence(core, user_text, execution_mode, None, effect_ledger);
+    if effective_privacy == PrivacySessionPolicy::Standard && let Some(target)=&effect_ledger.outbound_target {
+        if data_class == DataClass::Public && taints.iter().all(|t| matches!(t,Taint::User | Taint::System)) && effect_ledger.records().is_empty() &&
+            effect_ledger.tool_steps_json.is_empty() && effect_ledger.task_steps.is_empty() &&
+            effect_ledger.adapter_actions.is_empty() && effect_ledger.chat_only_blocked_tools.is_empty() &&
+            effect_ledger.trace_dots.iter().all(|d| d.kind!="memory") &&
+            !incognito && execution_mode != BackendExecutionMode::OfflineCore {
+            core.outbound_history.record(&session.session_id,target,user_text,&final_reply);
+        } else {
+            core.outbound_history.clear(&session.session_id);
+        }
+    }
     let changeset_ids = effect_ledger.committed_changeset_ids();
     let task_steps = std::mem::take(&mut effect_ledger.task_steps);
     let last_resource_path = effect_ledger.last_resource_path.take();
@@ -3840,7 +3871,8 @@ mod tests {
     fn setup_bridge_test_core() -> (TempDir, PathBuf, Arc<IntentOsCore>) {
         let temp = TempDir::new().unwrap();
         let base = temp.path().join("base");
-        let ws = temp.path().join("workspace");
+        // Document-parser fixtures must be under BOTH the synthetic base and the permitted scope.
+        let ws = base.join("workspace");
         std::fs::create_dir_all(&ws).unwrap();
 
         let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

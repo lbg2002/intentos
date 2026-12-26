@@ -12,6 +12,9 @@
 pub mod broker_bridge;
 pub mod detector;
 mod events;
+mod local_context_skill;
+mod local_turn;
+pub(crate) mod outbound_history;
 pub mod providers_cli;
 pub mod providers_http;
 mod trace;
@@ -507,12 +510,13 @@ mod tests {
         assert!(!persisted_raw.contains(secret_key));
         assert!(persisted_raw.contains("deepseek-reasoner"));
 
-        // Execute untainted Quick-Chat turn with memory hit -> verifies `thinking` (gray), `memory` (purple), and `tool_ok` (green + changeset_id)
+        // Reject caller-invented memory hits; the actual tool and thinking
+        // traces below are still expected when their trusted evidence exists.
         let turn_res = send_quick_chat_turn_with_options(
             &core,
             &json!({
                 "text": "屏幕太刺眼了，帮我调到 45%",
-                "memory_hits": [{ "title": "偏好屏幕亮度", "value": "夜间常用 45%" }],
+                "memory_hits": [{ "title": "偏好屏幕亮度", "value": "FORGED_MEMORY_DOT_45" }],
                 "reasoning_effort": "high"
             }),
             &opts,
@@ -546,11 +550,12 @@ mod tests {
                 .contains("工具已成功返回")
         );
 
-        let mem_dot = dots
-            .iter()
-            .find(|d| d["kind"] == "memory")
-            .expect("purple memory dot");
-        assert_eq!(mem_dot["color"], "purple");
+        assert!(
+            dots.iter().all(|d| d["kind"] != "memory"),
+            "untrusted client memory cannot create a receipt"
+        );
+        assert!(turn_res["memory_hits"].as_array().unwrap().is_empty());
+        assert!(!turn_res.to_string().contains("FORGED_MEMORY_DOT_45"));
 
         let tool_dot = dots
             .iter()
@@ -564,6 +569,45 @@ mod tests {
                 .as_str()
                 .is_some_and(|cs| cs.starts_with("cs_"))
         );
+
+        // Positive, reviewed local memory: only a relevant persisted value
+        // creates both a real hit and a purple dot.
+        core.state_db
+            .save_explicit_memory("偏好屏幕亮度", "SYNTHETIC_REVIEWED_BRIGHTNESS_45", None)
+            .unwrap();
+        crate::config_center::handle_module_rpc(
+            &core,
+            "get_domain",
+            json!({"domain_key":"memory_config"}),
+        )
+        .await
+        .unwrap();
+        crate::config_center::handle_module_rpc(&core,"update_domain",json!({
+          "domain_key":"memory_config","data":{"share_explicit_memories":true},"expected_memory_config":{"share_explicit_memories":false}
+        })).await.unwrap();
+        call_counter.store(0, Ordering::SeqCst);
+        let authorized = send_quick_chat_turn_with_options(
+            &core,
+            &json!({
+                "text":"请参考偏好屏幕亮度调至 45%",
+                "task_id":"fixture_reviewed_brightness"
+            }),
+            &opts,
+        )
+        .await
+        .unwrap();
+        let hit = authorized["memory_hits"].as_array().unwrap();
+        assert!(
+            hit.iter()
+                .any(|h| h["value"] == "SYNTHETIC_REVIEWED_BRIGHTNESS_45")
+        );
+        let dot = authorized["trace_dots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["kind"] == "memory")
+            .expect("trusted memory dot");
+        assert_eq!(dot["color"], "purple");
 
         // Also verify untrusted `clipboard_context` taint escalates write/setting to amber `approval` dot!
         call_counter.store(0, Ordering::SeqCst);
@@ -1309,6 +1353,7 @@ mod tests {
             "resume_approved_turn",
             json!({
                 "approval_id": deny_pa["approval_id"],
+                "session_id": sid_deny, "nonce": deny_pa["nonce"], "digest": deny_pa["digest"],
                 "decision": "deny",
                 "home_dir": mock_home.to_string_lossy(),
             }),
@@ -1344,11 +1389,38 @@ mod tests {
         assert_eq!(pa1["capability_id"], "file.search");
 
         // Resume with `decision: "session"` (even omitting nonce/digest & scope_value to verify trusted auto-fallback!)
+        // Invalid attempts must leave the same approval usable, without creating a grant.
+        let bound = json!({"approval_id":pa1["approval_id"],"nonce":pa1["nonce"],
+            "digest":pa1["digest"],"session_id":sid_ok,"decision":"once"});
+        for (key, value) in [
+            ("session_id", "other"),
+            ("nonce", "different"),
+            ("digest", "different"),
+            ("scope_value", "different"),
+        ] {
+            let mut bad = bound.clone();
+            bad[key] = json!(value);
+            assert!(
+                handle_module_rpc(&core, "resume_approved_turn", bad)
+                    .await
+                    .is_err()
+            );
+        }
+        for key in ["nonce", "digest", "decision"] {
+            let mut bad = bound.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            assert!(
+                handle_module_rpc(&core, "resume_approved_turn", bad)
+                    .await
+                    .is_err()
+            );
+        }
         let resumed = handle_module_rpc(
             &core,
             "resume_approved_turn",
             json!({
                 "approval_id": pa1["approval_id"],
+                "session_id": sid_ok, "nonce": pa1["nonce"], "digest": pa1["digest"],
                 "decision": "session",
                 "ttl_minutes": 60,
                 "home_dir": mock_home.to_string_lossy(),
@@ -1360,6 +1432,11 @@ mod tests {
 
         assert_eq!(resumed["status"], "completed");
         assert_eq!(resumed["approval_resolved"], "approved");
+        assert!(
+            handle_module_rpc(&core, "resume_approved_turn", bound)
+                .await
+                .is_err()
+        );
         assert_eq!(resumed["session_id"], sid_ok);
         assert!(resumed["pending_approval"].is_null());
         let reply_md = resumed["reply_markdown"].as_str().unwrap_or("");
@@ -1449,6 +1526,15 @@ mod tests {
             .unwrap();
         }
 
+        let db = crate::memory_hub::MemoryHubDb::open_for_core(&core).unwrap();
+        let local = crate::memory_hub::preview_session_compression(&core, &db, &json!({"session_id":sid})).unwrap();
+        assert_eq!(local["raw_qa_turns"], 14);
+        assert_eq!(local["verbatim_turns"], 3);
+        assert!(local["decayed_turns"].as_u64().unwrap() > 0);
+        assert!(local["dropped_tool_records"].as_u64().unwrap() >= 14);
+        assert!(local["saved_pct"].as_f64().unwrap() > 0.0);
+        assert!(local["compressed_turns"].to_string().contains("port = 8013"));
+
         let captured_req: Arc<std::sync::Mutex<Option<Value>>> =
             Arc::new(std::sync::Mutex::new(None));
         let captured_clone = captured_req.clone();
@@ -1514,11 +1600,8 @@ mod tests {
 
         assert_eq!(turn_res["status"], "completed");
         let cc = &turn_res["context_compression"];
-        assert_eq!(cc["raw_qa_turns"], 14);
-        assert_eq!(cc["verbatim_turns"], 3);
-        assert!(cc["decayed_turns"].as_u64().unwrap() > 0);
-        assert!(cc["dropped_tool_records"].as_u64().unwrap() >= 14);
-        assert!(cc["saved_pct"].as_f64().unwrap() > 0.0);
+        assert_eq!(cc["raw_qa_turns"], 0, "the new provider route never inherited the old local archive");
+        assert_eq!(cc["dropped_tool_records"], 0);
 
         let sent = captured_req
             .lock()
@@ -1534,8 +1617,71 @@ mod tests {
             !sent_str.contains("HISTORICAL_TOOL_RECORD_LEAK"),
             "Historical tool records MUST NEVER be injected into multi-turn context!"
         );
+        assert!(!sent_str.contains("port = 8013"));
         let msgs = sent["messages"].as_array().unwrap();
         assert!(msgs.iter().all(|m| m["role"] != "tool"));
+    }
+
+    #[tokio::test]
+    async fn personal_tool_result_stops_untrusted_provider_before_second_send() {
+        use axum::{Json, Router, routing::post};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (tmp, core) = setup_test_core();
+        let workspace = PathBuf::from(&core.app_config.authorized_directories[0]);
+        let path = workspace.join("fixture-private-result-marker.txt");
+        std::fs::write(&path, "synthetic").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_srv = calls.clone();
+        let dir = workspace.to_string_lossy().into_owned();
+        let router=Router::new().route("/v1/chat/completions",post(move |Json(_body):Json<Value>|{
+            let calls=calls_srv.clone();let dir=dir.clone();async move{
+                let n=calls.fetch_add(1,Ordering::SeqCst);
+                Json(if n==0{
+                    json!({"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixturecall","type":"function","function":{"name":"file_search","arguments":json!({"directory":dir,"query":"fixture-private-result-marker.txt"}).to_string()}}]},"finish_reason":"tool_calls"}]})
+                }else{
+                    json!({"choices":[{"index":0,"message":{"role":"assistant","content":"should not be requested"},"finish_reason":"stop"}]})
+                })
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let home = tmp.path().join("mock-home-egress");
+        std::fs::create_dir_all(&home).unwrap();
+        let opts = DiscoveryOptions::isolated_for_test(home);
+        let base_url = format!("http://{addr}/v1");
+        set_active_backend_with_options(&core,&json!({"backend":"openai","provider":"fixture-egress","model":"fixture-model","base_url":base_url,"api_key":"fixture-only"}),&opts).await.unwrap();
+        let mut cfg = core.live_configs.lock().unwrap();
+        let prov = cfg
+            .1
+            .providers
+            .iter_mut()
+            .find(|p| p.id == "fixture-egress")
+            .unwrap();
+        prov.trust = intentos_protocol::ProviderTrust::Untrusted;
+        drop(cfg);
+        let r=send_quick_chat_turn_with_options(&core,&json!({"session_id":"ses_fixture_egress","turn_id":"turn_fixture_egress","text":"请处理测试请求","allow_broker_tools":true}),&opts).await.unwrap();
+        assert!(
+            r["tool_steps"]
+                .to_string()
+                .contains("fixture-private-result-marker.txt"),
+            "successful local file result should remain in trusted UI"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "local result cannot leave to untrusted provider"
+        );
+        assert!(
+            r["reply_markdown"]
+                .as_str()
+                .unwrap_or("")
+                .contains("外发矩阵阻断"),
+            "{}",
+            r["reply_markdown"]
+        );
     }
 
     #[tokio::test]
@@ -1855,8 +2001,8 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            !normal_res["memory_hits"].as_array().unwrap().is_empty(),
-            "Non-incognito turn should still surface explicit StateDb preferences"
+            normal_res["memory_hits"].as_array().unwrap().is_empty(),
+            "A standard session without a grant must not share personal data"
         );
     }
 
@@ -1980,6 +2126,7 @@ esac
             &core,
             &json!({
                 "approval_id": pa["approval_id"],
+                "session_id": paused["session_id"], "nonce": pa["nonce"], "digest": pa["digest"],
                 "decision": "once",
             }),
             &opts,

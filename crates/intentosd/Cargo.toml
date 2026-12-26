@@ -1,5 +1,6 @@
 [package]
 name = "intentosd"
+default-run = "intentosd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -33,7 +34,9 @@ uuid.workspace = true
 sha2.workspace = true
 hex.workspace = true
 libc.workspace = true
+rustix = { version = "1.1.6", features = ["process", "event", "fs", "time"] }
 regex.workspace = true
+roxmltree = "0.21.1"
 pinyin.workspace = true
 clap.workspace = true
 axum.workspace = true

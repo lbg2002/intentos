@@ -48,6 +48,9 @@ pub struct PassthroughResponse {
 }
 
 pub struct IntentOsCore {
+    pub(crate) quick_chat: crate::quick_chat::Picker,
+    pub(crate) document_tickets: crate::selected_document::Tickets,
+    pub(crate) outbound_history: crate::backend_bridge::outbound_history::OutboundHistory,
     pub paths: XdgPaths,
     pub app_config: AppConfig,
     pub brain_config: BrainConfig,
@@ -89,8 +92,15 @@ impl IntentOsCore {
             .iter()
             .map(PathBuf::from)
             .collect();
-        for r in &auth_roots {
-            let _ = std::fs::create_dir_all(r);
+        // Do not touch configured paths at startup: an explicit root may be offline.
+        // Hermetic fixtures create their own workspace roots; the ordinary installed
+        // daemon never creates arbitrary user directories.
+        if custom_base.is_some() {
+            for r in &auth_roots {
+                if custom_base.is_some_and(|base| r.starts_with(base)) {
+                    let _ = std::fs::create_dir_all(r);
+                }
+            }
         }
         if auth_roots.is_empty() {
             let fallback = paths.data_dir.join("workspace");
@@ -123,7 +133,10 @@ impl IntentOsCore {
             fs_engine.clone(),
             app_config.clone(),
         ));
-        let _ = resources.refresh_all();
+        if custom_base.is_some() {
+            // Existing hermetic tests explicitly supply a private synthetic root.
+            let _ = resources.refresh_all();
+        }
 
         let settings = Arc::new(
             SystemSettingsEngine::new(
@@ -162,6 +175,9 @@ impl IntentOsCore {
             .unwrap_or_else(|| PathBuf::from("/tmp"));
 
         let core = Arc::new(Self {
+            quick_chat: Default::default(),
+            document_tickets: Default::default(),
+            outbound_history: Default::default(),
             paths,
             live_configs: Mutex::new((app_config.clone(), brain_config.clone())),
             app_config,
@@ -185,6 +201,14 @@ impl IntentOsCore {
             passthrough_cwd: Mutex::new(init_cwd),
             started_at: Instant::now(),
         });
+        // Existing Ubuntu installs used umask 0002. Migrate their owned
+        // legacy config atomically, never carrying newly protected grants from
+        // an insecure old file. Missing/invalid policy cannot grant access.
+        if crate::config_center::store::migrate_legacy_domains(&core).is_err() {
+            tracing::warn!(
+                "Local memory configuration unavailable; protected features remain closed"
+            );
+        }
         core.broker.bind_core(Arc::downgrade(&core));
         core.agent.bind_core(Arc::downgrade(&core));
         Ok(core)
@@ -266,6 +290,25 @@ impl IntentOsCore {
                     let deleted = self.state_db.delete_memory(&id)?;
                     Ok(json!({ "id": id, "deleted": deleted }))
                 }
+                UiRpcRequest::UpsertMemoryChecked {
+                    subject,
+                    value,
+                    expected_memory,
+                } => {
+                    let mem_id = self.state_db.save_explicit_memory_checked(
+                        &subject,
+                        &value,
+                        &expected_memory,
+                    )?;
+                    Ok(json!({"id":mem_id,"subject":subject,"value":value}))
+                }
+                UiRpcRequest::DeleteMemoryChecked {
+                    id,
+                    expected_memory,
+                } => {
+                    let deleted = self.state_db.delete_memory_checked(&id, &expected_memory)?;
+                    Ok(json!({"id":id,"deleted":deleted}))
+                }
                 UiRpcRequest::ListScenes => Ok(json!(self.settings.list_all_scenes())),
                 UiRpcRequest::SaveScene { name } => {
                     let message = self.settings.snapshot_current_scene(&name)?;
@@ -286,6 +329,7 @@ impl IntentOsCore {
                         .filter(|d| !d.is_empty())
                         .collect();
                     let mut guard = self.live_configs.lock().unwrap();
+                    self.document_tickets.clear();
                     guard.0.authorized_directories = cleaned.clone();
                     let cfg_toml = toml::to_string_pretty(&guard.0)?;
                     drop(guard);
@@ -355,7 +399,8 @@ impl IntentOsCore {
                 }
                 UiRpcRequest::ReindexResources => {
                     let (apps, files) = self.resources.refresh_all()?;
-                    Ok(json!({ "apps": apps, "files": files }))
+                    Ok(json!({ "apps": apps, "files": files,
+                        "file_index_state": self.resources.file_index_state() }))
                 }
                 UiRpcRequest::ModuleRpc {
                     domain,
@@ -896,7 +941,13 @@ impl IntentOsCore {
                     SensitiveDataGuard::contains_sensitive_secret(&resolved_text).is_some()
                         || SensitiveDataGuard::contains_sensitive_secret(&subject).is_some()
                         || SensitiveDataGuard::contains_sensitive_secret(&value).is_some();
-                let save_res = if raw_secret_detected {
+                let save_res = if !crate::config_center::store::read_memory_config(self)
+                    .is_ok_and(|c| c.auto_save_explicit_preferences)
+                {
+                    Err(anyhow::anyhow!(
+                        "自动保存显式偏好/事实已关闭；请在设置中手动保存。"
+                    ))
+                } else if raw_secret_detected {
                     Err(anyhow::anyhow!(
                         "出于安全策略，禁止在记忆中心保存密钥、口令或认证凭据"
                     ))
@@ -2028,6 +2079,19 @@ impl IntentOsCore {
         }
     }
 
+    // Compatibility RPC carries no conversation identity. Old IDs from earlier
+    // releases are screened against authoritative checkpoints; unidentified
+    // checkpoints or storage errors must never fall back to standalone approvals.
+    fn require_standalone_approval(&self, id: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !id.starts_with("apr_qc_")
+                && crate::backend_bridge::turn_checkpoint::pending_binding(id).is_none()
+                && self.state_db.get_suspended_checkpoint_row(id)?.is_none(),
+            "该审批属于随问，请在原会话中处理；未执行或消费"
+        );
+        Ok(())
+    }
+
     /// Verify nonce + digest over private UI channel and execute the approved operation (§10.5).
     pub async fn approve_pending(
         &self,
@@ -2035,6 +2099,7 @@ impl IntentOsCore {
         nonce: &str,
         digest: &str,
     ) -> anyhow::Result<Task> {
+        self.require_standalone_approval(approval_id)?;
         self.approve_pending_internal(approval_id, nonce, digest, true)
             .await
     }
@@ -2042,7 +2107,7 @@ impl IntentOsCore {
     /// Execute an approved pending capability (`approve_task`) while preserving complete `TaskStep`
     /// output (`message`, `data`, `changeset_id`) for `backend_bridge::resume_approved_turn`,
     /// avoiding duplicate intermediate `"确认执行：..."` turn entries in `memory_hub` / `sessions`.
-    pub async fn approve_task(
+    pub(crate) async fn approve_task(
         &self,
         approval_id: &str,
         nonce: &str,
@@ -2352,6 +2417,11 @@ impl IntentOsCore {
     }
 
     pub fn deny_pending(&self, approval_id: &str) -> anyhow::Result<Task> {
+        self.require_standalone_approval(approval_id)?;
+        self.deny_pending_after_binding(approval_id)
+    }
+
+    pub(crate) fn deny_pending_after_binding(&self, approval_id: &str) -> anyhow::Result<Task> {
         let pa = self
             .policy
             .deny_and_remove(approval_id)
@@ -2588,6 +2658,7 @@ impl IntentOsCore {
                 "authorized_directories": app_cfg.authorized_directories,
                 "indexed_apps": apps,
                 "indexed_files": files,
+                "file_index_state": self.resources.file_index_state(),
                 "indexed_sites": sites,
                 "indexed_fonts": fonts.len(),
             },
@@ -2648,6 +2719,7 @@ impl IntentOsCore {
             uptime_seconds: self.started_at.elapsed().as_secs(),
             indexed_apps: apps,
             indexed_files: files,
+            file_index_state: self.resources.file_index_state().into(),
             indexed_sites: sites,
             registered_capabilities: self.broker.count(),
             active_sessions: self.sessions.active_count(),
@@ -3274,8 +3346,9 @@ fn resolve_conversational_memory_entity(
         return None;
     }
     let db = crate::memory_hub::MemoryHubDb::open_for_core(core).ok()?;
+    let scope = crate::memory_hub::recent_files::ContentMetadataAccess::new(core);
     let mut recalled: Vec<crate::memory_hub::EntityMention> =
-        crate::memory_hub::recall_mentioned_entities(&db, q, Some("file"), Some(session_id), 5)
+        crate::memory_hub::conversational_entities::recall_mentioned_entities_for_egress(&db, q, Some("file"), Some(session_id), 5, &scope)
             .unwrap_or_default()
             .into_iter()
             .map(|(ent, _)| ent)
@@ -3284,10 +3357,7 @@ fn resolve_conversational_memory_entity(
         recalled = crate::memory_hub::list_recent_mentions(&db, true, None, 5).unwrap_or_default();
     }
     let top = recalled.into_iter().find(|e| {
-        e.canonical_value.starts_with('/')
-            && !core
-                .fs_engine
-                .is_forbidden(std::path::Path::new(&e.canonical_value))
+        crate::memory_hub::session_rag::scoped_mention_name(&scope, e).is_some()
     })?;
 
     // Replace longest matching conversational reference phrase first
@@ -3577,4 +3647,91 @@ pub(crate) async fn try_execute_deterministic_adapter_intent(
         status_override: None,
         side_effect_replay_prevented: false,
     })
+}
+
+#[cfg(test)]
+mod quick_chat_legacy_boundary_tests {
+    use super::*;
+    use crate::db::SuspendedCheckpointRow;
+
+    // Trusted UI entry point; synthetic read-only descriptor and isolated DB;
+    // no model call, desktop input, process launch or user files.
+    #[tokio::test]
+    async fn qc05_legacy_routes_cannot_consume_chat_cards_and_keep_classic_deny() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let core = IntentOsCore::initialize(Some(dir.path()), repo).unwrap();
+        let d = core.broker.get_descriptor("file.search").unwrap();
+        let args = json!({"query": "synthetic", "directory":dir.path()});
+        for owner in ["synthetic-session", ""] {
+            let pa = crate::policy::with_chat_session(owner, async {
+                core.policy
+                    .issue_pending_approval("synthetic", d, &args, "fixture", false)
+            })
+            .await;
+            // Check the interval before *any* checkpoint exists, for incognito too.
+            for req in [
+                UiRpcRequest::Deny {
+                    approval_id: pa.approval_id.clone(),
+                },
+                UiRpcRequest::Approve {
+                    approval_id: pa.approval_id.clone(),
+                    nonce: pa.nonce.clone(),
+                    digest: pa.digest.clone(),
+                },
+            ] {
+                let r = core.handle_trusted_ui_rpc("fixture".into(), req).await;
+                assert!(!r.ok && r.error.as_deref().unwrap_or("").contains("原会话"));
+            }
+            assert!(core.policy.peek_pending_approval(&pa.approval_id).is_some());
+            assert!(core.state_db.get_task("synthetic").unwrap().is_none());
+        }
+        // An earlier release may have persisted a chat checkpoint without a typed ID.
+        let old = core
+            .policy
+            .issue_pending_approval("legacy-format", d, &args, "fixture", false);
+        let row = SuspendedCheckpointRow {
+            approval_id: old.approval_id.clone(),
+            turn_id: "turn".into(),
+            task_id: old.task_id.clone(),
+            session_id: "owner".into(),
+            approval_digest: old.digest.clone(),
+            capability_id: d.id.clone(),
+            target_scope: String::new(),
+            checkpoint_json: "{}".into(),
+            created_at: old.created_at,
+            expires_at: old.expires_at,
+        };
+        assert!(
+            core.state_db
+                .save_suspended_checkpoint_row(&row, PrivacySessionPolicy::Standard)
+                .unwrap()
+        );
+        assert!(core.deny_pending(&old.approval_id).is_err());
+        assert!(
+            core.approve_pending(&old.approval_id, &old.nonce, &old.digest)
+                .await
+                .is_err()
+        );
+        assert!(
+            core.policy
+                .peek_pending_approval(&old.approval_id)
+                .is_some()
+        );
+        assert_eq!(
+            core.state_db
+                .get_suspended_checkpoint_row(&old.approval_id)
+                .unwrap(),
+            Some(row)
+        );
+        let classic = core
+            .policy
+            .issue_pending_approval("standalone", d, &args, "fixture", false);
+        assert!(core.deny_pending(&classic.approval_id).is_ok());
+        assert!(
+            core.policy
+                .peek_pending_approval(&classic.approval_id)
+                .is_none()
+        );
+    }
 }

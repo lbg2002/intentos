@@ -1,0 +1,123 @@
+{
+  "metric": "entry process to GTK after-paint observed in primary; not physical shortcut; no backend execution",
+  "requested_hot": 0,
+  "cold": {
+    "n": 20,
+    "failures": 0,
+    "editable": 20,
+    "p50_ms": 359.465332,
+    "p95_ms": 408.234914,
+    "max_ms": 441.463656,
+    "samples": [
+      {
+        "ms": 408.234914,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 392.639989,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 354.186855,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 359.465332,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 365.52932,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 351.758026,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 353.92639,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 357.361469,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 363.250144,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 359.100629,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 356.236093,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 357.762138,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 354.625195,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 346.898261,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 379.544634,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 373.121013,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 401.912842,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 395.778239,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 392.125217,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 441.463656,
+        "editable_logical_focus": true,
+        "active": false
+      }
+    ]
+  },
+  "hot": {
+    "n": 0,
+    "failures": 0,
+    "editable": 0,
+    "p50_ms": null,
+    "p95_ms": null,
+    "max_ms": null,
+    "samples": []
+  }
+}

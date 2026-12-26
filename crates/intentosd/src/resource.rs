@@ -22,7 +22,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
-use walkdir::WalkDir;
+pub(crate) mod scan_guard;
+use scan_guard::MountGuard;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppRecord {
@@ -115,6 +117,10 @@ impl FileRecord {
     /// Construct a `FileRecord` directly from a live on-disk file path.
     pub fn from_path(path: &Path) -> Option<Self> {
         let meta = fs::symlink_metadata(path).ok()?;
+        Self::from_metadata(path, meta)
+    }
+
+    pub(crate) fn from_metadata(path: &Path, meta: fs::Metadata) -> Option<Self> {
         if !meta.is_file() {
             return None;
         }
@@ -290,6 +296,9 @@ pub struct ResourceEngine {
     index_db: Arc<IndexDb>,
     fs_engine: Arc<SafeFsEngine>,
     app_config: AppConfig,
+    // 0: cached/deferred, 1: scoped and bounded, 2: incomplete.
+    file_index_state: AtomicU8,
+    app_catalog_ready: AtomicBool,
 }
 
 impl ResourceEngine {
@@ -302,7 +311,58 @@ impl ResourceEngine {
             index_db,
             fs_engine,
             app_config,
+            file_index_state: AtomicU8::new(0),
+            app_catalog_ready: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn app_catalog_ready(&self) -> bool {
+        self.app_catalog_ready.load(Ordering::Acquire)
+    }
+
+    pub fn file_index_state(&self) -> &'static str {
+        match self.file_index_state.load(Ordering::Relaxed) {
+            1 => "scoped_snapshot",
+            2 => "partial_scoped_snapshot",
+            _ => "deferred_cached_only",
+        }
+    }
+
+    fn index_path_allowed(&self, p: &Path) -> bool {
+        !self.fs_engine.is_forbidden(p)
+            && self
+                .fs_engine
+                .authorized_roots()
+                .iter()
+                .any(|root| p.starts_with(root))
+    }
+
+    fn cached_path_allowed(&self, mounts: &MountGuard, p: &Path) -> bool {
+        self.index_path_allowed(p)
+            && self.scoped_roots().iter().any(|root| {
+                p.strip_prefix(root).is_ok_and(|rel| {
+                    !rel.components().any(|component| {
+                        let name = component.as_os_str().to_string_lossy();
+                        name.starts_with('.') || name == "target" || name == "node_modules"
+                    })
+                }) && mounts.same_mount(root, p)
+            })
+    }
+
+    fn scoped_roots(&self) -> Vec<PathBuf> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        self.fs_engine
+            .authorized_roots()
+            .iter()
+            // Home authorization remains valid for explicit user resolution; it is not
+            // a recursive indexing instruction. Select a specific directory instead.
+            .filter(|p| {
+                Some(*p) != home.as_ref()
+                    && p.as_path() != Path::new("/")
+                    && self.index_path_allowed(p)
+            })
+            .cloned()
+            .collect()
     }
 
     pub fn app_config(&self) -> &AppConfig {
@@ -355,89 +415,58 @@ impl ResourceEngine {
     pub fn collect_live_or_indexed_files(&self, extra_dirs: &[PathBuf]) -> Vec<FileRecord> {
         const MAX_LIVE_SCAN_FILES: usize = 5_000;
         let mut by_path: HashMap<String, FileRecord> = HashMap::new();
-
-        // 1. Seed from `index.db`, verifying on-disk existence & refreshing metadata
-        if let Ok(conn) = self.index_db.conn.lock()
-            && let Ok(mut stmt) = conn.prepare(
-                "SELECT path, name, stem, ext, category, parent_dir, size_bytes, mtime_secs FROM files LIMIT 5000",
-            )
-            && let Ok(rows) = stmt.query_map([], |r| {
-                Ok(FileRecord {
-                    path: r.get(0)?,
-                    name: r.get(1)?,
-                    stem: r.get(2)?,
-                    ext: r.get(3)?,
-                    category: r.get(4)?,
-                    parent_dir: r.get(5)?,
-                    size_bytes: r.get::<_, i64>(6)?.max(0) as u64,
-                    mtime_secs: r.get(7)?,
-                })
-            })
-        {
-            for rec in rows.flatten() {
-                let p = Path::new(&rec.path);
-                if self.fs_engine.is_forbidden(p) {
-                    continue;
-                }
-                if let Some(fresh) = FileRecord::from_path(p) {
-                    by_path.insert(fresh.path.clone(), fresh);
-                }
+        let mounts = MountGuard::current();
+        // Drop the SQLite guard before any filesystem lookup, and cap cached
+        // validation work just like the live walk.
+        let cached: Vec<String> = {
+            let mut paths = Vec::new();
+            if let Ok(conn) = self.index_db.conn.lock()
+                && let Ok(mut stmt) =
+                    conn.prepare("SELECT path FROM files ORDER BY mtime_secs DESC LIMIT 5000")
+                && let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0))
+            {
+                paths.extend(rows.flatten());
+            }
+            paths
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        for path in cached {
+            if std::time::Instant::now() >= deadline {
+                self.file_index_state.store(2, Ordering::Relaxed);
+                break;
+            }
+            let p = Path::new(&path);
+            if self.cached_path_allowed(&mounts, p)
+                && let Some(meta) = mounts.metadata(p)
+                && let Some(fresh) = FileRecord::from_metadata(p, meta)
+            {
+                by_path.insert(fresh.path.clone(), fresh);
             }
         }
-
-        // 2. Bounded incremental walk over authorized roots + authorized extra_dirs
-        let mut roots: Vec<PathBuf> = self.fs_engine.authorized_roots().to_vec();
+        let mut roots = self.scoped_roots();
         for extra in extra_dirs {
-            if !self.fs_engine.is_forbidden(extra)
-                && self
-                    .fs_engine
-                    .authorized_roots()
-                    .iter()
-                    .any(|r| extra.starts_with(r))
+            if self.index_path_allowed(extra)
+                && Some(extra.as_path()) != std::env::var_os("HOME").as_deref().map(Path::new)
+                && extra != Path::new("/")
                 && !roots.contains(extra)
             {
                 roots.push(extra.clone());
             }
         }
-
-        'scan: for root in &roots {
-            if !root.exists() || self.fs_engine.is_forbidden(root) {
-                continue;
-            }
-            for entry in WalkDir::new(root)
-                .max_depth(5)
-                .follow_links(false)
-                .into_iter()
-                .filter_entry(|e| {
-                    let name = e.file_name().to_string_lossy();
-                    if e.depth() > 0
-                        && (name == ".git"
-                            || name == "target"
-                            || name == "node_modules"
-                            || name == ".cache")
-                    {
-                        return false;
-                    }
-                    !self.fs_engine.is_forbidden(e.path())
-                })
-            {
-                let Ok(entry) = entry else { continue };
-                if entry.depth() == 0 || entry.path_is_symlink() {
-                    continue;
+        let complete = mounts.walk(
+            &roots,
+            5,
+            MAX_LIVE_SCAN_FILES,
+            |p| self.index_path_allowed(p),
+            |p, meta| {
+                if let Some(rec) = FileRecord::from_metadata(p, meta) {
+                    by_path.insert(rec.path.clone(), rec);
                 }
-                let p = entry.path();
-                let key = p.to_string_lossy().to_string();
-                if let std::collections::hash_map::Entry::Vacant(slot) = by_path.entry(key)
-                    && let Some(rec) = FileRecord::from_path(p)
-                {
-                    slot.insert(rec);
-                }
-                if by_path.len() >= MAX_LIVE_SCAN_FILES {
-                    break 'scan;
-                }
-            }
+            },
+        );
+        if !complete {
+            self.file_index_state.store(2, Ordering::Relaxed);
         }
-
         let mut list: Vec<FileRecord> = by_path.into_values().collect();
         list.sort_by(|a, b| {
             b.mtime_secs
@@ -661,46 +690,37 @@ impl ResourceEngine {
             }
         }
 
-        for dir in &app_dirs {
-            if !dir.exists() {
-                continue;
-            }
-            if let Ok(rd) = fs::read_dir(dir) {
-                for entry in rd.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|s| s.to_str()) != Some("desktop") {
-                        continue;
+        let mounts = MountGuard::current();
+        let complete = mounts.desktop_entries(&app_dirs, |path, content| {
+            let Some(app_id) = path.file_name().map(|s| s.to_string_lossy().to_string()) else {
+                return;
+            };
+            match parse_desktop_content(path, content, &alias_table) {
+                Some(mut rec) => {
+                    if let Some(prev) = discovered.get(&app_id) {
+                        if rec.generic_name.is_empty() && !prev.generic_name.is_empty() {
+                            rec.generic_name = prev.generic_name.clone();
+                        }
+                        if rec.keywords.is_empty() && !prev.keywords.is_empty() {
+                            rec.keywords = prev.keywords.clone();
+                        }
+                        let combined_py =
+                            format!("{} {} {}", rec.name, rec.aliases, rec.generic_name);
+                        let (pf, pi) = to_pinyin_pair(&combined_py);
+                        rec.pinyin_full = pf;
+                        rec.pinyin_init = pi;
                     }
-                    let app_id = match path.file_name().map(|s| s.to_string_lossy().to_string()) {
-                        Some(id) if !id.is_empty() => id,
-                        _ => continue,
-                    };
-                    match parse_desktop_entry(&path, &alias_table) {
-                        Some(mut rec) => {
-                            if let Some(prev) = discovered.get(&app_id) {
-                                if rec.generic_name.is_empty() && !prev.generic_name.is_empty() {
-                                    rec.generic_name = prev.generic_name.clone();
-                                }
-                                if rec.keywords.is_empty() && !prev.keywords.is_empty() {
-                                    rec.keywords = prev.keywords.clone();
-                                }
-                                let combined_py =
-                                    format!("{} {} {}", rec.name, rec.aliases, rec.generic_name);
-                                let (pf, pi) = to_pinyin_pair(&combined_py);
-                                rec.pinyin_full = pf;
-                                rec.pinyin_init = pi;
-                            }
-                            discovered.insert(rec.app_id.clone(), rec);
-                        }
-                        None => {
-                            // User override in `~/.local/share/applications` with `NoDisplay=true` / `Hidden=true` hides system entry
-                            if is_explicitly_hidden_desktop_entry(&path) {
-                                discovered.remove(&app_id);
-                            }
-                        }
+                    discovered.insert(rec.app_id.clone(), rec);
+                }
+                None => {
+                    if is_explicitly_hidden_desktop_entry(content) {
+                        discovered.remove(&app_id);
                     }
                 }
             }
+        });
+        if !complete {
+            tracing::warn!("local application index reached its bounded snapshot limit");
         }
 
         // Seed standard developer desktop catalog entries if missing (for headless / minimal test hosts)
@@ -731,86 +751,45 @@ impl ResourceEngine {
             )?;
         }
         tx.commit()?;
+        self.app_catalog_ready.store(true, Ordering::Release);
         Ok(discovered.len())
     }
 
     pub fn index_authorized_files(&self) -> anyhow::Result<usize> {
         let mut records = Vec::new();
-        const MAX_INDEXED_FILES: usize = 250_000;
-
-        'roots: for root in self.fs_engine.authorized_roots() {
-            if !root.exists() {
-                continue;
-            }
-            for entry in WalkDir::new(root)
-                .max_depth(8)
-                .follow_links(false)
-                .into_iter()
-                .filter_entry(|e| {
-                    let name = e.file_name().to_string_lossy();
-                    if e.depth() > 0
-                        && (name == ".git"
-                            || name == "target"
-                            || name == "node_modules"
-                            || name == ".cache")
-                    {
-                        return false;
-                    }
-                    !self.fs_engine.is_forbidden(e.path())
-                })
-            {
-                let Ok(entry) = entry else { continue };
-                if entry.depth() == 0 || entry.path_is_symlink() {
-                    continue;
+        let mounts = MountGuard::current();
+        let roots = self.scoped_roots();
+        let complete = mounts.walk(
+            &roots,
+            8,
+            20_000,
+            |p| self.index_path_allowed(p),
+            |p, meta| {
+                if let Some(rec) = FileRecord::from_metadata(p, meta) {
+                    let (py_full, py_init) = to_pinyin_pair(&rec.name);
+                    records.push((
+                        rec.path,
+                        rec.name,
+                        rec.stem,
+                        rec.ext,
+                        rec.category,
+                        rec.parent_dir,
+                        rec.size_bytes as i64,
+                        rec.mtime_secs,
+                        py_full,
+                        py_init,
+                    ));
                 }
-                let Ok(meta) = entry.metadata() else { continue };
-                if !meta.is_file() {
-                    continue;
-                }
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                let stem = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| name.clone());
-                let ext = path
-                    .extension()
-                    .map(|s| s.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                let category = classify_extension(&ext).to_string();
-                let parent_dir = path
-                    .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let mtime_secs = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                let (py_full, py_init) = to_pinyin_pair(&name);
-                records.push((
-                    path.to_string_lossy().to_string(),
-                    name,
-                    stem,
-                    ext,
-                    category,
-                    parent_dir,
-                    meta.len() as i64,
-                    mtime_secs,
-                    py_full,
-                    py_init,
-                ));
-                if records.len() >= MAX_INDEXED_FILES {
-                    break 'roots;
-                }
-            }
-        }
-
+            },
+        );
         let mut conn = self.index_db.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM files", [])?;
-        tx.execute("DELETE FROM files_fts", [])?;
+        // A bounded partial refresh must not erase unrelated verified cached rows.
+        // Every lookup revalidates current authorization and the local path.
+        if complete && !roots.is_empty() {
+            tx.execute("DELETE FROM files", [])?;
+            tx.execute("DELETE FROM files_fts", [])?;
+        }
         {
             let mut ins_file = tx.prepare(
                 "INSERT OR REPLACE INTO files (path, name, stem, ext, category, parent_dir, size_bytes, mtime_secs, pinyin_full, pinyin_init)
@@ -821,10 +800,15 @@ impl ResourceEngine {
             )?;
             for r in &records {
                 ins_file.execute(params![r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9])?;
+                tx.execute("DELETE FROM files_fts WHERE path=?1", [&r.0])?;
                 ins_fts.execute(params![r.0, r.1, r.8, r.9])?;
             }
         }
         tx.commit()?;
+        self.file_index_state.store(
+            if complete && !roots.is_empty() { 1 } else { 2 },
+            Ordering::Relaxed,
+        );
         Ok(records.len())
     }
 
@@ -1110,6 +1094,16 @@ impl ResourceEngine {
             }
         }
 
+        let mounts = MountGuard::current();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        candidates.retain(|(rec, _, _)| {
+            if std::time::Instant::now() >= deadline {
+                self.file_index_state.store(2, Ordering::Relaxed);
+                return false;
+            }
+            let p = Path::new(&rec.path);
+            self.cached_path_allowed(&mounts, p) && mounts.metadata(p).is_some_and(|m| m.is_file())
+        });
         let now = chrono::Utc::now().timestamp();
         let mut scored: Vec<(FileRecord, f64)> = candidates
             .into_iter()
@@ -1312,6 +1306,16 @@ impl ResourceEngine {
             ),
         ];
 
+        let mounts = MountGuard::current();
+        let safe_dir = |p: &Path| {
+            self.index_path_allowed(p)
+                && self
+                    .fs_engine
+                    .authorized_roots()
+                    .iter()
+                    .any(|r| r != Path::new("/") && p.starts_with(r) && mounts.same_mount(r, p))
+                && mounts.metadata(p).is_some_and(|m| m.is_dir())
+        };
         for (triggers, folder_names) in candidates {
             if triggers.iter().any(|t| h.contains(t)) {
                 // First match directly against configured authorized_roots by directory name
@@ -1320,30 +1324,14 @@ impl ResourceEngine {
                         && folder_names
                             .iter()
                             .any(|fnm| leaf.eq_ignore_ascii_case(fnm))
+                        && safe_dir(root)
                     {
                         return Some(root.clone());
                     }
                 }
                 for folder in *folder_names {
                     let p = home.join(folder);
-                    if p.exists()
-                        && self
-                            .fs_engine
-                            .authorized_roots()
-                            .iter()
-                            .any(|r| p.starts_with(r))
-                    {
-                        return Some(p);
-                    }
-                }
-                for folder in *folder_names {
-                    let p = home.join(folder);
-                    if self
-                        .fs_engine
-                        .authorized_roots()
-                        .iter()
-                        .any(|r| p.starts_with(r))
-                    {
+                    if safe_dir(&p) {
                         return Some(p);
                     }
                 }
@@ -1804,10 +1792,7 @@ fn score_app_record(
     0.0
 }
 
-fn is_explicitly_hidden_desktop_entry(path: &Path) -> bool {
-    let Ok(content) = fs::read_to_string(path) else {
-        return false;
-    };
+fn is_explicitly_hidden_desktop_entry(content: &str) -> bool {
     let mut in_entry = false;
     for line in content.lines() {
         let line = line.trim();
@@ -1843,6 +1828,14 @@ fn push_unique_token(list: &mut Vec<String>, candidate: &str) {
 
 pub fn parse_desktop_entry(path: &Path, alias_table: &HashMap<&str, &str>) -> Option<AppRecord> {
     let content = fs::read_to_string(path).ok()?;
+    parse_desktop_content(path, &content, alias_table)
+}
+
+fn parse_desktop_content(
+    path: &Path,
+    content: &str,
+    alias_table: &HashMap<&str, &str>,
+) -> Option<AppRecord> {
     let app_id = path.file_name()?.to_string_lossy().to_string();
     let stem = app_id.trim_end_matches(".desktop");
     let stem_lc = stem.to_ascii_lowercase();
@@ -2049,6 +2042,52 @@ pub fn parse_desktop_entry(path: &Path, alias_table: &HashMap<&str, &str>) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_index_keeps_local_file_search_and_rejects_unapproved_cached_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        let outside = tmp.path().join("not-authorized");
+        fs::create_dir(&workspace).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(workspace.join("visible.pdf"), "synthetic").unwrap();
+        fs::write(outside.join("outside.pdf"), "synthetic").unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.join("link")).unwrap();
+        let db = Arc::new(IndexDb::open_or_rebuild(&tmp.path().join("index.db")).unwrap());
+        let engine = Arc::new(
+            SafeFsEngine::new(
+                vec![workspace.clone()],
+                vec![],
+                tmp.path().join("undo"),
+                tmp.path().join("trash"),
+            )
+            .unwrap(),
+        );
+        let res = ResourceEngine::new(db.clone(), engine, AppConfig::default());
+        assert_eq!(res.file_index_state(), "deferred_cached_only");
+        assert_eq!(res.index_authorized_files().unwrap(), 1);
+        // Inject previous-version rows as a synthetic old cache. Data must not leave the
+        // current explicit scope, nor follow a renamed symlink ancestor.
+        {
+            let conn = db.conn.lock().unwrap();
+            for p in [
+                outside.join("outside.pdf"),
+                workspace.join("link/outside.pdf"),
+            ] {
+                conn.execute("INSERT INTO files (path,name,stem,ext,category,parent_dir,size_bytes,mtime_secs,pinyin_full,pinyin_init) VALUES (?1,'outside.pdf','outside','pdf','document',?2,9,0,'outside','o')",params![p.to_string_lossy(),p.parent().unwrap().to_string_lossy()]).unwrap();
+            }
+        }
+        let files = res.search_files(&FileSearchFilter {
+            extensions: vec!["pdf".into()],
+            limit: 30,
+            ..Default::default()
+        });
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0.name, "visible.pdf");
+        let live = res.collect_live_or_indexed_files(&[outside]);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].name, "visible.pdf");
+    }
 
     #[test]
     fn pinyin_full_and_initials_work_for_chinese_app_names() {

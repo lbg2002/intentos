@@ -6,15 +6,18 @@
 use crate::core::IntentOsCore;
 use crate::memory_hub::conversational_entities::{
     extract_entities_from_turn, is_conversational_entity_reference, list_recent_mentions,
-    recall_mentioned_entities, upsert_entity_mentions,
+    recall_mentioned_entities_for_egress, upsert_entity_mentions,
 };
 use crate::memory_hub::document_outline::{
-    ensure_document_outlines_synced, extract_chapter_number_hint, format_toc_preview,
-    get_document_outline_by_path, index_document_file, search_document_outlines,
+    extract_chapter_number_hint, format_toc_preview, get_document_outline_by_path,
+    index_document_file, search_document_outlines,
 };
 use crate::memory_hub::long_term_habits::{
-    ensure_lazy_synced, get_installed_apps_summary, query_frequent_files, query_software_catalog,
-    query_software_catalog_scored, record_app_launch, record_file_usage,
+    ensure_lazy_synced, get_installed_apps_summary, query_software_catalog,
+    query_software_catalog_scored, record_app_launch,
+};
+use crate::memory_hub::recent_files::{
+    ContentMetadataAccess, query_frequent_files_scoped, query_recently_opened_files,
 };
 use crate::memory_hub::schema_and_db::{
     ChatMessageRecord, ChatSessionRecord, DocumentOutlineHit, EntityMention, LongTermFileHabit,
@@ -91,6 +94,10 @@ pub fn create_session(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .unwrap_or_else(|| format!("ses_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    anyhow::ensure!(
+        !sid.starts_with("qcimport-"),
+        "导入的历史仅供查看，请新建会话"
+    );
     let clean_title = title
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -123,7 +130,7 @@ pub fn get_session_record(
         .query_row(
             "SELECT session_id, title, summary, message_count, last_message_preview,
                     pinned, created_at, updated_at, updated_epoch
-             FROM chat_sessions WHERE session_id = ?1",
+             FROM qc_history_sessions WHERE session_id = ?1",
             params![session_id],
             row_to_session,
         )
@@ -186,6 +193,15 @@ pub fn get_session_detail(
     session_id: &str,
     message_limit: usize,
 ) -> anyhow::Result<Option<SessionDetail>> {
+    get_session_detail_page(db, session_id, message_limit, 0)
+}
+
+pub fn get_session_detail_page(
+    db: &MemoryHubDb,
+    session_id: &str,
+    message_limit: usize,
+    offset: usize,
+) -> anyhow::Result<Option<SessionDetail>> {
     let Some(session) = get_session_record(db, session_id)? else {
         return Ok(None);
     };
@@ -196,12 +212,12 @@ pub fn get_session_detail(
         let mut stmt = conn.prepare(
             "SELECT id, session_id, role, content, thinking, trace_dots_json,
                     tool_steps_json, mentioned_entities_json, created_at, created_epoch
-             FROM chat_messages
+             FROM qc_history_messages
              WHERE session_id = ?1
-             ORDER BY created_epoch ASC, rowid ASC
-             LIMIT ?2",
+             ORDER BY created_epoch ASC, seq ASC
+             LIMIT ?2 OFFSET ?3",
         )?;
-        let rows = stmt.query_map(params![session_id, cap], |r| {
+        let rows = stmt.query_map(params![session_id, cap, offset.min(100000) as i64], |r| {
             let td_s: String = r.get(5)?;
             let ts_s: String = r.get(6)?;
             let me_s: String = r.get(7)?;
@@ -232,6 +248,10 @@ pub fn get_session_detail(
 
 /// Delete a persistent chat session and its messages (`chat_messages` + `chat_messages_fts`).
 pub fn delete_session(db: &MemoryHubDb, session_id: &str) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        !session_id.starts_with("qcimport-"),
+        "请通过迁移批次撤回只读归档"
+    );
     let mut conn = db.conn.lock().unwrap();
     let tx = conn.transaction()?;
     tx.execute(
@@ -275,6 +295,7 @@ pub(super) fn record_turn_once(
     if input.incognito
         || fallback_sid.starts_with("incog_")
         || fallback_sid.starts_with("ephemeral_ro_")
+        || fallback_sid.starts_with("qcimport-")
     {
         return Ok(RecordTurnOutcome {
             recorded: false,
@@ -442,18 +463,13 @@ pub(super) fn record_turn_once(
 
     let persisted_entities = upsert_entity_mentions(&db, &extracted_candidates, &session_id)?;
 
-    // Update long-term file & software usage counters for concrete actions
-    let mut updated_files = 0usize;
+    // Conversation references are not open/launch events. Preserve the entity
+    // mention history, but do not count a query, model answer or tool argument
+    // as a successful opening. Existing app catalog accounting stays separate.
+    let updated_files = 0usize;
     let mut updated_apps = 0usize;
     for ent in &persisted_entities {
-        if ent.entity_kind == "file"
-            && ent.canonical_value.starts_with('/')
-            && !core.fs_engine.is_forbidden(Path::new(&ent.canonical_value))
-            && ent.action_verb != "mention"
-        {
-            record_file_usage(&db, &ent.canonical_value, Some("IntentOS"), 1)?;
-            updated_files += 1;
-        } else if ent.entity_kind == "app"
+        if ent.entity_kind == "app"
             && ent.action_verb == "launch"
             && record_app_launch(&db, &ent.canonical_value, 1)?
         {
@@ -596,7 +612,7 @@ pub fn search_past_chats(
              FROM chat_messages_fts f
              JOIN chat_messages m ON m.id = f.msg_id
              LEFT JOIN chat_sessions s ON s.session_id = m.session_id
-             WHERE chat_messages_fts MATCH ?1
+             WHERE chat_messages_fts MATCH ?1 AND m.session_id NOT GLOB 'qcimport-*'
              LIMIT 60",
         ) && let Ok(rows) = stmt.query_map(params![fts_expr], |r| {
             Ok((
@@ -642,7 +658,7 @@ pub fn search_past_chats(
         "SELECT m.id, m.session_id, COALESCE(s.title, '对话'), m.role, m.content, m.created_at, m.created_epoch
          FROM chat_messages m
          LEFT JOIN chat_sessions s ON s.session_id = m.session_id
-         WHERE LOWER(m.content) LIKE ?1
+         WHERE LOWER(m.content) LIKE ?1 AND m.session_id NOT GLOB 'qcimport-*'
          ORDER BY m.created_epoch DESC
          LIMIT 80",
     )?;
@@ -1289,6 +1305,28 @@ fn has_direct_app_identity_match(
         || exec_lc.ends_with(&format!("/{}", c_lc))
 }
 
+/// Egress projection: local entity rows may contain arbitrary historical chat text.
+/// Keep only an independently scope-checked, lexical absolute path and its basename.
+/// This performs no filesystem traversal or content reads.
+pub(crate) fn scoped_mention_name<'a>(
+    scope: &ContentMetadataAccess<'_>,
+    ent: &'a EntityMention,
+) -> Option<&'a str> {
+    if !matches!(ent.entity_kind.as_str(), "file" | "directory" | "document_ref") {
+        return None;
+    }
+    let path = Path::new(&ent.canonical_value);
+    // Reject redundant separators/trailing slash rather than returning ambiguous
+    // textual representations. The scope rejects dot, dot-dot and unsafe paths.
+    if !path.is_absolute()
+        || path.components().collect::<std::path::PathBuf>().to_str()? != ent.canonical_value
+        || !scope.allowed(path)
+    {
+        return None;
+    }
+    path.file_name()?.to_str()
+}
+
 /// Branch 2: Explicit Memory Overview Queries — injects compact top-6 summary (`<= 900 chars`)
 /// ONLY for the requested category, never mashing unrelated categories together.
 fn build_explicit_overview_memory(
@@ -1300,52 +1338,41 @@ fn build_explicit_overview_memory(
     allow_sync: bool,
 ) -> (String, Vec<Value>) {
     let asks_pkg = query_asks_for_package(q_trim);
+    let content_scope = ContentMetadataAccess::new(core);
     let mut md = String::from(PERSONAL_MEMORY_HEADER);
     let mut hits = Vec::new();
 
     match category {
         MemoryOverviewCategory::MentionedFiles => {
-            if allow_sync {
-                ensure_document_outlines_synced(core, db);
-            }
             let mut list = list_recent_mentions(db, true, session_id, 10).unwrap_or_default();
             if list.is_empty() {
                 list = list_recent_mentions(db, true, None, 10).unwrap_or_default();
             }
+            list.retain(|e| scoped_mention_name(&content_scope, e).is_some());
             list.retain(|e| asks_pkg || !is_installer_or_package_artifact(&e.canonical_value));
             if list.is_empty() {
                 return (String::new(), Vec::new());
             }
             md.push_str("### 历史对话提及文件 (Top 6)\n");
             for (idx, ent) in list.into_iter().take(6).enumerate() {
-                let title_note = get_document_outline_by_path(db, &ent.canonical_value)
-                    .ok()
-                    .flatten()
-                    .map(|o| format!(" | 标题: {}", truncate_chars(&o.doc_title, 32)))
-                    .unwrap_or_default();
-                md.push_str(&format!(
-                    "- [{}] `{}` ({} · {}次{})\n",
-                    idx + 1,
-                    ent.canonical_value,
-                    ent.action_verb,
-                    ent.mention_count,
-                    title_note
-                ));
+                let Some(name) = scoped_mention_name(&content_scope, &ent) else { continue };
+                md.push_str(&format!("- [{}] `{}` (历史提及)\n", idx + 1, ent.canonical_value));
                 hits.push(json!({
                     "kind": "mentioned_file",
                     "relevance": "direct",
-                    "title": ent.display_name,
+                    "title": name,
                     "value": ent.canonical_value,
-                    "detail": format!("历史提及 {} 次 ({})", ent.mention_count, ent.action_verb),
+                    "detail": "历史提及；不代表文件已打开",
                     "score": 85.0,
                 }));
             }
         }
         MemoryOverviewCategory::FrequentFiles => {
-            if allow_sync {
-                ensure_document_outlines_synced(core, db);
-            }
-            let mut files = query_frequent_files(db, None, None, 12).unwrap_or_default();
+            let mut files = if allow_sync {
+                query_frequent_files_scoped(core, db, None, None, 12).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             files.retain(|f| asks_pkg || !is_installer_or_package_artifact(&f.path));
             if files.is_empty() {
                 return (String::new(), Vec::new());
@@ -1353,7 +1380,7 @@ fn build_explicit_overview_memory(
             md.push_str("### 长期高频使用文件 (Top 6)\n");
             for (idx, f) in files.into_iter().take(6).enumerate() {
                 md.push_str(&format!(
-                    "- [{}] `{}` (打开 {} 次 | Frecency {:.1} | {})\n",
+                    "- [{}] `{}` (记录 {} 次 | Frecency {:.1} | {})\n",
                     idx + 1,
                     f.path,
                     f.open_count,
@@ -1365,7 +1392,7 @@ fn build_explicit_overview_memory(
                     "relevance": "direct",
                     "title": f.title,
                     "value": f.path,
-                    "detail": format!("长期打开 {} 次 · Frecency {:.1}", f.open_count, f.frecency_score),
+                    "detail": format!("系统记录 {} 次 · Frecency {:.1}", f.open_count, f.frecency_score),
                     "score": f.frecency_score,
                 }));
             }
@@ -1415,21 +1442,19 @@ fn build_explicit_overview_memory(
 }
 
 /// Branch 3: Pronoun / Conversational Back-Reference (`"刚才那个文件"`, `"上次改的配置"`).
-/// Injects ONLY Top 1–3 `mentioned_ranked` entities (enriched with semantic title & TOC if indexed),
+/// Injects ONLY Top 1–3 independently scope-checked file paths and their basenames,
 /// plus up to 2 matching software items ONLY if the query also explicitly asks for apps/media.
 fn build_conversational_backref_memory(
     core: &IntentOsCore,
     db: &MemoryHubDb,
     q_trim: &str,
     session_id: Option<&str>,
-    allow_sync: bool,
+    _allow_sync: bool,
 ) -> (String, Vec<Value>) {
-    if allow_sync {
-        ensure_document_outlines_synced(core, db);
-    }
     let asks_pkg = query_asks_for_package(q_trim);
 
-    let mut ranked = recall_mentioned_entities(db, q_trim, None, session_id, 5).unwrap_or_default();
+    let scope = ContentMetadataAccess::new(core);
+    let mut ranked = recall_mentioned_entities_for_egress(db, q_trim, None, session_id, 5, &scope).unwrap_or_default();
     if ranked.is_empty()
         && let Ok(recent) = list_recent_mentions(db, true, session_id, 4)
     {
@@ -1440,6 +1465,7 @@ fn build_conversational_backref_memory(
     {
         ranked = recent_any.into_iter().map(|e| (e, 48.0)).collect();
     }
+    ranked.retain(|(e, _)| scoped_mention_name(&scope, e).is_some());
     ranked.retain(|(e, _)| asks_pkg || !is_installer_or_package_artifact(&e.canonical_value));
 
     let also_asks_software = q_trim.contains("软件")
@@ -1454,40 +1480,15 @@ fn build_conversational_backref_memory(
     if !ranked.is_empty() {
         md.push_str("### 历史指代目标 (Top 1-3)\n");
         for (idx, (ent, sc)) in ranked.into_iter().take(3).enumerate() {
-            let outline_opt = get_document_outline_by_path(db, &ent.canonical_value)
-                .ok()
-                .flatten();
-            let outline_suffix = if let Some(ref o) = outline_opt {
-                let toc = format_toc_preview(o, None, 80);
-                if toc.is_empty() {
-                    format!(" | 标题: {}", truncate_chars(&o.doc_title, 36))
-                } else {
-                    format!(" | 标题: {} {}", truncate_chars(&o.doc_title, 28), toc)
-                }
-            } else {
-                String::new()
-            };
-
+            let Some(name) = scoped_mention_name(&scope, &ent) else { continue };
             let prefix = if idx == 0 { "★ " } else { "" };
-            md.push_str(&format!(
-                "- {}`{}` (名称: {} | 动作: {} | {}次{})\n",
-                prefix,
-                ent.canonical_value,
-                ent.display_name,
-                ent.action_verb,
-                ent.mention_count,
-                outline_suffix
-            ));
+            md.push_str(&format!("- {}`{}` (名称: {} | 历史提及)\n", prefix, ent.canonical_value, name));
             hits.push(json!({
                 "kind": "mentioned_file",
                 "relevance": if idx == 0 { "direct" } else { "context" },
-                "title": if idx == 0 {
-                    format!("指代召回: {}", ent.display_name)
-                } else {
-                    ent.display_name
-                },
+                "title": name,
                 "value": ent.canonical_value,
-                "detail": format!("动作={} · 提及{}次", ent.action_verb, ent.mention_count),
+                "detail": "历史提及；不代表文件已打开",
                 "score": sc,
             }));
         }
@@ -1550,15 +1551,16 @@ fn build_document_topic_lookup_memory(
     session_id: Option<&str>,
     allow_sync: bool,
 ) -> (String, Vec<Value>) {
-    if allow_sync {
-        ensure_document_outlines_synced(core, db);
-    }
     let asks_pkg = query_asks_for_package(q_trim);
+    let content_scope = ContentMetadataAccess::new(core);
     let mut merged: HashMap<String, SemanticRecallCard> = HashMap::new();
 
     // 1. Semantic Document Outlines (`doc_title` + chapter headings + keywords + Chinese numeral normalization)
     if let Ok(outline_hits) = search_document_outlines(db, q_trim, None, 6) {
         for hit in outline_hits {
+            if !content_scope.allowed(Path::new(&hit.record.path)) {
+                continue;
+            }
             let mut sc = hit.score;
             if !asks_pkg && is_installer_or_package_artifact(&hit.record.path) {
                 sc -= 75.0;
@@ -1588,11 +1590,10 @@ fn build_document_topic_lookup_memory(
     }
 
     // 2. Previously mentioned files & document references
-    if let Ok(mentioned) = recall_mentioned_entities(db, q_trim, None, session_id, 6) {
+    if let Ok(mentioned) = recall_mentioned_entities_for_egress(db, q_trim, None, session_id, 6, &content_scope) {
         for (ent, ent_score) in mentioned {
-            if ent.entity_kind == "app" {
-                continue;
-            }
+            let Some(name) = scoped_mention_name(&content_scope, &ent) else { continue };
+            let name = name.to_string();
             let mut sc = ent_score;
             if !asks_pkg && is_installer_or_package_artifact(&ent.canonical_value) {
                 sc -= 70.0;
@@ -1607,18 +1608,27 @@ fn build_document_topic_lookup_memory(
                 })
                 .or_insert_with(|| SemanticRecallCard {
                     path: ent.canonical_value,
-                    display_title: ent.display_name,
+                    display_title: name,
                     score: sc,
                     source_kind: "mentioned_file",
-                    detail_note: format!("历史提及 {} 次 ({})", ent.mention_count, ent.action_verb),
+                    detail_note: "历史提及；不代表文件已打开".into(),
                     outline_hit: None,
                 });
         }
     }
 
     // 3. Long-term frequent files (strictly lexical relevance scored — NEVER global frecency padding!)
-    if let Ok(freq_candidates) = query_frequent_files(db, None, None, 50) {
+    let asks_history = ["常用", "高频", "经常打开"]
+        .iter()
+        .any(|s| q_trim.contains(s));
+    if allow_sync
+        && asks_history
+        && let Ok(freq_candidates) = query_frequent_files_scoped(core, db, None, None, 50)
+    {
         for f in freq_candidates {
+            if !content_scope.allowed(Path::new(&f.path)) {
+                continue;
+            }
             let sc = score_frequent_file_lexical(&f, q_trim, asks_pkg);
             if sc <= 0.0 {
                 continue;
@@ -1633,7 +1643,7 @@ fn build_document_topic_lookup_memory(
                     display_title: f.title,
                     score: sc,
                     source_kind: "frequent_file",
-                    detail_note: format!("高频打开 {} 次", f.open_count),
+                    detail_note: format!("系统记录 {} 次", f.open_count),
                     outline_hit: None,
                 });
         }
@@ -1658,13 +1668,18 @@ fn build_document_topic_lookup_memory(
 
     // Enrich any non-outline card with cached/lazy `DocumentOutlineRecord` if available
     for card in &mut qualified {
-        if card.outline_hit.is_none() && card.path.starts_with('/') {
+        if card.outline_hit.is_none() && card.source_kind != "mentioned_file" && card.path.starts_with('/') {
             let p = Path::new(&card.path);
             let rec_opt = get_document_outline_by_path(db, &card.path)
                 .ok()
                 .flatten()
                 .or_else(|| {
-                    if allow_sync && p.is_file() && !core.fs_engine.is_forbidden(p) {
+                    if cfg!(test)
+                        && allow_sync
+                        && content_scope.allowed(p)
+                        && p.is_file()
+                        && !core.fs_engine.is_forbidden(p)
+                    {
                         index_document_file(core, db, p).ok().flatten()
                     } else {
                         None
@@ -1866,7 +1881,7 @@ pub fn memory_tool_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "memory_recall_mentioned_files".to_string(),
-            description: "检索用户在当前或历史对话中之前提到过、打开过或修改过的文件、目录、文档（如《周报》）、网址或软件，支持自然语言指代如『我之前说的那个文件』『上次提到的文档』『刚才改的配置』。".to_string(),
+            description: "检索用户在当前或历史对话中提及的、已授权范围内的绝对文件/目录路径与名称；不返回对话内容、不证明文件已打开。".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1876,12 +1891,8 @@ pub fn memory_tool_specs() -> Vec<ToolSpec> {
                     },
                     "entity_kind": {
                         "type": "string",
-                        "enum": ["all", "file", "directory", "document_ref", "app", "url"],
+                        "enum": ["all", "file", "directory", "document_ref"],
                         "description": "可选实体类别过滤"
-                    },
-                    "session_id": {
-                        "type": "string",
-                        "description": "可选会话 ID"
                     },
                     "limit": {
                         "type": "integer",
@@ -1891,8 +1902,20 @@ pub fn memory_tool_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: "memory_get_recently_opened_files".to_string(),
+            description: "查询用户授权的 Ubuntu 今日/昨天/最近打开或使用过的文件元数据，按系统记录时间从最新到最旧；不扫描目录、不读取正文，不证明文件存在或已成功打开。仅最近修改应使用 file_recent。".to_string(),
+            parameters: json!({"type":"object","properties":{
+                "query":{"type":"string","description":"可选文件名关键词，不要传整个自然语言问题"},
+                "category":{"type":"string","enum":["all","document","pdf","word","spreadsheet","presentation","markdown","code","image","audio","video","archive","package","other"]},
+                "opened_after":{"type":"string","description":"包含起点，ISO RFC3339 或本地 YYYY-MM-DD"},
+                "opened_before":{"type":"string","description":"排除终点，ISO RFC3339 或本地 YYYY-MM-DD"},
+                "scope_path":{"type":"string","description":"可选已授权目录范围筛选；不能授权目录"},
+                "limit":{"type":"integer","minimum":1,"maximum":50}
+            }}),
+        },
+        ToolSpec {
             name: "memory_get_frequent_files".to_string(),
-            description: "获取用户长期高频使用的文件列表（融合 Ubuntu 系统 ~/.local/share/recently-used.xbel 历史打开记录、时间衰减 Frecency 与 IntentOS 操作频次）。".to_string(),
+            description: "仅在用户显式授予最近使用元数据后查询 Ubuntu 系统应用记录的高频文件，按记录频次与时间衰减排序；不是实际打开次数，也不包含文件内容。最近打开请用 memory_get_recently_opened_files。".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1981,6 +2004,7 @@ pub fn is_memory_tool(tool_name: &str) -> bool {
         normalize_tool_name(tool_name).as_str(),
         "memory_recall_mentioned_files"
             | "memory_get_frequent_files"
+            | "memory_get_recently_opened_files"
             | "memory_get_software_catalog"
             | "memory_search_past_chats"
             | "memory_inspect_document"
@@ -2006,6 +2030,13 @@ pub fn execute_memory_tool_with_sync(
     args: &Value,
     allow_sync: bool,
 ) -> anyhow::Result<Value> {
+    let normalized = normalize_tool_name(tool_name);
+    if normalized == "memory_get_recently_opened_files" {
+        return query_recently_opened_files(core, args, allow_sync);
+    }
+    if normalized == "memory_get_frequent_files" && !allow_sync {
+        return Ok(json!({"ok":true,"status":"privacy_blocked","count":0,"files":[]}));
+    }
     if !allow_sync && !MemoryHubDb::path_for_core(core).exists() {
         return Ok(json!({
             "ok": true,
@@ -2027,16 +2058,19 @@ pub fn execute_memory_tool_with_sync(
         "memory_recall_mentioned_files" => {
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
             let kind = args.get("entity_kind").and_then(|v| v.as_str());
-            let sid = args.get("session_id").and_then(|v| v.as_str());
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
-            let ranked = recall_mentioned_entities(&db, query, kind, sid, limit)?;
+            let content_scope = ContentMetadataAccess::new(core);
+            let ranked = recall_mentioned_entities_for_egress(&db, query, kind, None, limit, &content_scope)?;
             let items: Vec<Value> = ranked
                 .into_iter()
-                .map(|(ent, score)| {
-                    json!({
-                        "entity": ent,
-                        "score": score,
-                    })
+                .filter_map(|(ent, _)| {
+                    let name = scoped_mention_name(&content_scope, &ent)?;
+                    Some(json!({"entity": {
+                        "canonical_value": ent.canonical_value,
+                        "display_name": name,
+                        "source": "conversation_mention",
+                        "existence_verified": false
+                    }}))
                 })
                 .collect();
             Ok(json!({
@@ -2050,13 +2084,21 @@ pub fn execute_memory_tool_with_sync(
             let query = args.get("query").and_then(|v| v.as_str());
             let category = args.get("category").and_then(|v| v.as_str());
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15) as usize;
-            let files = query_frequent_files(&db, query, category, limit)?;
-            Ok(json!({
-                "ok": true,
-                "tool": "memory_get_frequent_files",
-                "count": files.len(),
-                "files": files,
-            }))
+            let files = query_frequent_files_scoped(core, &db, query, category, limit)?;
+            let files: Vec<Value> = files
+                .into_iter()
+                .map(|f| {
+                    json!({
+                        "path":f.path,"title":f.title,"category":f.category,
+                        "recorded_count":f.xbel_count,"last_recorded_at":f.last_used_at,
+                        "source":"ubuntu_xbel","existence_verified":false
+                    })
+                })
+                .collect();
+            Ok(
+                json!({"ok":true,"tool":"memory_get_frequent_files","count":files.len(),"files":files,
+                "note":"Ubuntu应用记录频次，不是经过验证的打开次数。"}),
+            )
         }
         "memory_get_software_catalog" => {
             let query = args.get("query").and_then(|v| v.as_str());
@@ -2066,6 +2108,12 @@ pub fn execute_memory_tool_with_sync(
                 .unwrap_or(false);
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(25) as usize;
             let apps = query_software_catalog(&db, query, only_frequent, limit)?;
+            let apps: Vec<_> = apps.into_iter().map(|app| json!({
+                "app_id": app.app_id,
+                "name": app.name,
+                "categories": app.categories,
+                "launch_count": app.launch_count,
+            })).collect();
             let summary = get_installed_apps_summary(&db)?;
             Ok(json!({
                 "ok": true,
@@ -2122,6 +2170,12 @@ pub fn inspect_document_with_sync(
     section: Option<&str>,
     allow_sync: bool,
 ) -> anyhow::Result<Value> {
+    if !cfg!(test) || !crate::memory_hub::schema_and_db::is_hermetic_test_core(core) {
+        return Ok(
+            json!({"ok":false,"found":false,"status":"content_permission_required","count":0,
+            "note":"文档正文和目录读取需要独立内容权限；最近文件元数据许可并不是正文授权。请使用文件权限与安全打开流程。"}),
+        );
+    }
     if !allow_sync && !MemoryHubDb::path_for_core(core).exists() {
         return Ok(json!({
             "ok": true,
@@ -2138,7 +2192,7 @@ pub fn inspect_document_with_sync(
     let db = MemoryHubDb::open_for_core(core)?;
     if allow_sync {
         ensure_lazy_synced(core, &db);
-        ensure_document_outlines_synced(core, &db);
+        crate::memory_hub::document_outline::ensure_document_outlines_synced(core, &db);
     }
 
     let q_trim = query.trim();
@@ -2334,34 +2388,27 @@ pub fn try_answer_memory_query_deterministically_with_sync(
     let mut sections = Vec::new();
 
     if asks_mentioned {
-        let mut ranked = recall_mentioned_entities(&db, q, Some("mentioned_files"), session_id, 10)
+        let scope = ContentMetadataAccess::new(core);
+        let mut ranked = recall_mentioned_entities_for_egress(&db, q, Some("mentioned_files"), session_id, 10, &scope)
             .unwrap_or_default();
+        ranked.retain(|(ent, _)| scoped_mention_name(&scope, ent).is_some());
         if ranked.is_empty()
             && let Ok(recent) = list_recent_mentions(&db, true, None, 10)
         {
-            ranked = recent.into_iter().map(|e| (e, 50.0)).collect();
+            ranked = recent.into_iter().filter(|ent| scoped_mention_name(&scope, ent).is_some()).map(|e| (e, 50.0)).collect();
         }
         if ranked.is_empty() {
-            sections.push(
-                "### 🕘 之前对话提及的文件\n当前还没有在非隐私对话中记录到已提及的文件。您可以在对话中直接提及文件路径或文档名（如 `/home/.../report.pdf` 或 `《周报》`），我会自动记住。".to_string(),
-            );
+            sections.push("### 🕘 之前对话提及的文件\n没有可在当前授权范围内召回的文件路径。".to_string());
         } else {
             let mut body = String::from("### 🕘 您之前在对话中提到的文件与文档\n");
             for (i, (ent, sc)) in ranked.iter().enumerate() {
-                body.push_str(&format!(
-                    "{}. **{}** (`{}`)\n   - 最近动作：`{}` · 提及次数：{} 次 · 上下文：{}\n",
-                    i + 1,
-                    ent.display_name,
-                    ent.canonical_value,
-                    ent.action_verb,
-                    ent.mention_count,
-                    ent.context_snippet
-                ));
+                let Some(name) = scoped_mention_name(&scope, ent) else { continue };
+                body.push_str(&format!("{}. **{}** (`{}`) · 历史提及\n", i + 1, name, ent.canonical_value));
                 hits.push(json!({
                     "kind": "mentioned_file",
-                    "title": ent.display_name,
+                    "title": name,
                     "value": ent.canonical_value,
-                    "detail": format!("动作={} · 提及{}次", ent.action_verb, ent.mention_count),
+                    "detail": "历史提及；不代表文件已打开",
                     "score": sc,
                 }));
             }
@@ -2370,12 +2417,15 @@ pub fn try_answer_memory_query_deterministically_with_sync(
     }
 
     if asks_frequent_files {
-        let files = query_frequent_files(&db, None, None, 10).unwrap_or_default();
+        let files = if allow_sync {
+            query_frequent_files_scoped(core, &db, None, None, 10).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         if files.is_empty() {
             sections.push("### 📂 长期高频使用的文件\n暂未检索到系统最近使用（XBEL）或授权目录中的高频文件记录。".to_string());
         } else {
-            let mut body =
-                String::from("### 📂 您长期与高频使用的文件（融合系统 XBEL 与 IntentOS 热度）\n");
+            let mut body = String::from("### 📂 您长期与高频使用的文件（Ubuntu 最近使用元数据）\n");
             for (i, f) in files.iter().enumerate() {
                 let apps_str = if f.preferred_apps.is_empty() {
                     "默认关联".to_string()
@@ -2383,7 +2433,7 @@ pub fn try_answer_memory_query_deterministically_with_sync(
                     f.preferred_apps.join(", ")
                 };
                 body.push_str(&format!(
-                    "{}. **{}** (`{}`)\n   - 累计打开：**{} 次** · Frecency：**{:.1}** · 类别：`{}` · 常用打开软件：{}\n",
+                    "{}. **{}** (`{}`)\n   - 系统记录频次：**{} 次** · Frecency：**{:.1}** · 类别：`{}` · 常用打开软件：{}\n",
                     i + 1,
                     f.title,
                     f.path,
@@ -2396,7 +2446,7 @@ pub fn try_answer_memory_query_deterministically_with_sync(
                     "kind": "frequent_file",
                     "title": f.title,
                     "value": f.path,
-                    "detail": format!("打开 {} 次 · Frecency {:.1}", f.open_count, f.frecency_score),
+                    "detail": format!("记录 {} 次 · Frecency {:.1}", f.open_count, f.frecency_score),
                     "score": f.frecency_score,
                 }));
             }
@@ -2466,6 +2516,7 @@ pub fn try_answer_memory_query_deterministically_with_sync(
 }
 
 fn build_known_file_lookup(core: &IntentOsCore, db: &MemoryHubDb) -> HashMap<String, String> {
+    let content_scope = ContentMetadataAccess::new(core);
     let mut map = HashMap::new();
     if let Ok(idx_conn) = core.index_db.conn.lock()
         && let Ok(mut stmt) = idx_conn
@@ -2479,25 +2530,12 @@ fn build_known_file_lookup(core: &IntentOsCore, db: &MemoryHubDb) -> HashMap<Str
         })
     {
         for (path, name, stem) in rows.flatten() {
+            if !content_scope.allowed(Path::new(&path)) {
+                continue;
+            }
             map.entry(name.to_ascii_lowercase())
                 .or_insert_with(|| path.clone());
             map.entry(stem.to_ascii_lowercase()).or_insert(path);
-        }
-    }
-
-    if let Ok(conn) = db.conn.lock()
-        && let Ok(mut stmt) = conn.prepare(
-            "SELECT path, title FROM long_term_files ORDER BY frecency_score DESC LIMIT 500",
-        )
-        && let Ok(rows) =
-            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-    {
-        for (path, title) in rows.flatten() {
-            if let Some(stem) = Path::new(&title).file_stem().and_then(|s| s.to_str()) {
-                map.entry(stem.to_ascii_lowercase())
-                    .or_insert_with(|| path.clone());
-            }
-            map.entry(title.to_ascii_lowercase()).or_insert(path);
         }
     }
 
@@ -2509,6 +2547,9 @@ fn build_known_file_lookup(core: &IntentOsCore, db: &MemoryHubDb) -> HashMap<Str
             stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
     {
         for (path, doc_title) in rows.flatten() {
+            if !content_scope.allowed(Path::new(&path)) {
+                continue;
+            }
             let clean = doc_title.trim().to_ascii_lowercase();
             if clean.chars().count() >= 2 {
                 map.entry(clean).or_insert(path);
@@ -2569,5 +2610,72 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         let mut out: String = single.chars().take(max_chars).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod mention_egress_tests {
+    use super::*;
+
+    #[test]
+    fn projected_memory_retains_authorized_paths_not_old_chat_or_launcher_details() {
+        let tmp = tempfile::Builder::new().prefix("intentos-egress-fixture-").tempdir().unwrap();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf();
+        let core = IntentOsCore::initialize(Some(tmp.path()), repo_root).unwrap();
+        let db = MemoryHubDb::open_for_core(&core).unwrap();
+        let path = tmp.path().join("workspace/fixture-report.md");
+        std::fs::write(&path, "# Local test report").unwrap();
+        let sibling = tmp.path().join("outside-report.md");
+        std::fs::write(&sibling, "# Another synthetic test report").unwrap();
+        const SENTINEL: &str = "ordinary old chat snippet alpha rainbow";
+        let now = Utc::now().timestamp();
+        {
+            let conn = db.conn.lock().unwrap();
+            for (id, file) in [("id1", path.to_str().unwrap()), ("id2", sibling.to_str().unwrap()), ("id3", "relative-report.md")] {
+                conn.execute(
+                    "INSERT INTO entity_mentions (id,entity_kind,canonical_value,display_name,action_verb,context_snippet,session_id,first_seen_at,last_seen_at,last_seen_epoch) VALUES (?1,'file',?2,?3,'old-action-private',?3,'old-history-id','2026','2026',?4)",
+                    params![id,file,SENTINEL,now],
+                ).unwrap();
+            }
+            conn.execute("INSERT INTO software_inventory (app_id,name,name_en,comment,exec,executable,desktop_file_path,categories_json,launch_count) VALUES ('fixture.desktop','Fixture Editor','Fixture Editor',?1,?1,?1,?1,'[\"Utility\"]',2)", [SENTINEL]).unwrap();
+        }
+        let recall = execute_memory_tool_with_sync(&core, "memory_recall_mentioned_files", &json!({"query":"刚才提到的文件","limit":10}), false).unwrap();
+        assert_eq!(recall["count"], 1);
+        assert_eq!(recall["items"][0]["entity"]["canonical_value"], path.to_str().unwrap());
+        assert_eq!(recall["items"][0]["entity"]["display_name"], "fixture-report.md");
+        let scope = ContentMetadataAccess::new(&core);
+        assert!(scope.allowed(&path));
+        let det = try_answer_memory_query_deterministically_with_sync(&core, "我之前提到的文件有哪些？", Some("old-history-id"), false).unwrap();
+        let overview = build_explicit_overview_memory(&core, &db, "历史提及文件有哪些", None, MemoryOverviewCategory::MentionedFiles, false);
+        let backref = build_conversational_backref_memory(&core, &db, "刚才提到的文件", None, false);
+        let topic = build_document_topic_lookup_memory(&core, &db, "fixture-report.md", None, false);
+        for pair in [&det, &overview, &backref, &topic] {
+            assert!(pair.0.contains("fixture-report.md"), "missing authorized path: {:?}", pair);
+            let serialized = serde_json::to_string(pair).unwrap();
+            for private in [SENTINEL, "old-history-id", "old-action-private", "outside-report.md", "relative-report.md"] {
+                assert!(!serialized.contains(private), "unexpected historical data");
+            }
+        }
+        let serialized = recall.to_string();
+        for private in [SENTINEL, "old-history-id", "old-action-private", "context_snippet", "session_id", "outside-report.md", "relative-report.md"] {
+            assert!(!serialized.contains(private), "unexpected historical data");
+        }
+        let by_old_phrase = execute_memory_tool_with_sync(&core, "memory_recall_mentioned_files", &json!({"query":"rainbow"}), false).unwrap();
+        assert_eq!(by_old_phrase["count"], 0);
+        let apps = execute_memory_tool_with_sync(&core, "memory_get_software_catalog", &json!({"query":"Fixture Editor"}), false).unwrap();
+        assert_eq!(apps["apps"][0]["app_id"], "fixture.desktop");
+        assert_eq!(apps["apps"][0]["name"], "Fixture Editor");
+        assert!(!apps.to_string().contains(SENTINEL));
+        assert!(apps["apps"][0].get("exec").is_none());
+        assert!(apps["apps"][0].get("desktop_file_path").is_none());
+        let local_rows = list_recent_mentions(&db, false, None, 10).unwrap();
+        assert!(local_rows.iter().any(|row| row.context_snippet == SENTINEL));
+        let local_apps = query_software_catalog(&db, Some("Fixture Editor"), false, 5).unwrap();
+        assert_eq!(local_apps[0].comment, SENTINEL);
+        // A revoked directory must not leave the old startup scope usable.
+        core.live_configs.lock().unwrap().0.authorized_directories.clear();
+        let revoked = execute_memory_tool_with_sync(&core, "memory_recall_mentioned_files", &json!({"query":"刚才提到的文件"}), false).unwrap();
+        assert_eq!(revoked["count"], 0);
+        assert!(list_recent_mentions(&db, false, None, 10).unwrap().iter().any(|row| row.context_snippet == SENTINEL));
     }
 }

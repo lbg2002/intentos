@@ -1,67 +1,19 @@
 //! Worker, E2 & External CLI Agent OS Sandbox Launcher (§6.6, §8.4, M1.1 H04).
 //! Primary: Bubblewrap (`bwrap --unshare-user --unshare-pid ... --tmpfs /tmp --clearenv`) when available.
-//! Fallback / Defense-in-depth: Linux Landlock (FS + ABI v4 TCP network block) + `PR_SET_NO_NEW_PRIVS` + clean environment.
+//! Landlock / Node information is diagnostic only, not a substitute for private mounts, masks or IPC isolation.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::ffi::CString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 use thiserror::Error;
 use tokio::process::Command;
 
-// Linux Landlock syscall numbers (x86_64 & aarch64 >= 5.13 / 6.7+)
-#[cfg(target_arch = "x86_64")]
+// A read-only ABI query remains available in diagnostics; it does not authorize execution.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
-#[cfg(target_arch = "x86_64")]
-const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
-#[cfg(target_arch = "x86_64")]
-const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
-
-#[cfg(target_arch = "aarch64")]
-const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
-#[cfg(target_arch = "aarch64")]
-const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
-#[cfg(target_arch = "aarch64")]
-const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
-
-const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
-const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
-
-// Landlock FS access rights (ABI v1)
-const LANDLOCK_ACCESS_FS_EXECUTE: u64 = 1 << 0;
-const LANDLOCK_ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
-const LANDLOCK_ACCESS_FS_READ_FILE: u64 = 1 << 2;
-const LANDLOCK_ACCESS_FS_READ_DIR: u64 = 1 << 3;
-const LANDLOCK_ACCESS_FS_REMOVE_DIR: u64 = 1 << 4;
-const LANDLOCK_ACCESS_FS_REMOVE_FILE: u64 = 1 << 5;
-const LANDLOCK_ACCESS_FS_MAKE_CHAR: u64 = 1 << 6;
-const LANDLOCK_ACCESS_FS_MAKE_DIR: u64 = 1 << 7;
-const LANDLOCK_ACCESS_FS_MAKE_REG: u64 = 1 << 8;
-const LANDLOCK_ACCESS_FS_MAKE_SOCK: u64 = 1 << 9;
-const LANDLOCK_ACCESS_FS_MAKE_FIFO: u64 = 1 << 10;
-const LANDLOCK_ACCESS_FS_MAKE_BLOCK: u64 = 1 << 11;
-const LANDLOCK_ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
-
-const FS_READ_EXEC: u64 =
-    LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-const FS_READ_WRITE_ALL: u64 = FS_READ_EXEC
-    | LANDLOCK_ACCESS_FS_WRITE_FILE
-    | LANDLOCK_ACCESS_FS_REMOVE_DIR
-    | LANDLOCK_ACCESS_FS_REMOVE_FILE
-    | LANDLOCK_ACCESS_FS_MAKE_CHAR
-    | LANDLOCK_ACCESS_FS_MAKE_DIR
-    | LANDLOCK_ACCESS_FS_MAKE_REG
-    | LANDLOCK_ACCESS_FS_MAKE_SOCK
-    | LANDLOCK_ACCESS_FS_MAKE_FIFO
-    | LANDLOCK_ACCESS_FS_MAKE_BLOCK
-    | LANDLOCK_ACCESS_FS_MAKE_SYM;
-
-// Landlock Network access rights (ABI v4, Linux 6.7+)
-const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1 << 0;
-const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
+const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
 
 /// Relative user credential directories/files that MUST NEVER be exposed inside a sandbox.
 pub const FORBIDDEN_CREDENTIAL_REL_PATHS: &[&str] = &[
@@ -101,18 +53,6 @@ pub const SENSITIVE_HOST_ENV_KEYS: &[&str] = &[
     "XAUTHORITY",
 ];
 
-#[repr(C)]
-struct LandlockRulesetAttr {
-    handled_access_fs: u64,
-    handled_access_net: u64,
-}
-
-#[repr(C, packed)]
-struct LandlockPathBeneathAttr {
-    allowed_access: u64,
-    parent_fd: i32,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxDriver {
@@ -123,10 +63,9 @@ pub enum SandboxDriver {
 }
 
 impl SandboxDriver {
-    /// Returns `true` ONLY when kernel-level OS filesystem isolation (`Bubblewrap` mount namespace
-    /// or Linux `Landlock` LSM) is actively enforced.
+    /// Only this driver can satisfy this runner's private mount/credential-mask contract.
     pub fn enforces_os_fs_isolation(self) -> bool {
-        matches!(self, Self::Bubblewrap | Self::Landlock)
+        matches!(self, Self::Bubblewrap)
     }
 }
 
@@ -143,6 +82,8 @@ impl SandboxProbe {
     /// Whether this host probe provides real kernel-enforced filesystem isolation.
     pub fn has_os_isolation(&self) -> bool {
         self.selected_driver.enforces_os_fs_isolation()
+            && self.bwrap_userns_ok
+            && self.bwrap_path.is_some()
     }
 
     /// Construct a probe representing an environment where OS sandboxing is unavailable/disabled.
@@ -177,13 +118,15 @@ pub struct BindMountPair {
 
 #[derive(Debug, Error)]
 pub enum SandboxError {
+    #[error(
+        "无法提供私有挂载、临时目录及凭据隔离；已拒绝运行。需要可用的 Bubblewrap 用户命名空间。"
+    )]
+    IsolationUnavailable,
     #[error("failed to configure sandbox: {0}")]
     Setup(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
-
-const NODE_ZERO_TCP_IMPORT: &str = "data:text/javascript,import net from \"node:net\";import dgram from \"node:dgram\";const orig=net.Socket.prototype.connect;const allowedSock=process.env.INTENTOS_GATEWAY_SOCK||\"\";net.Socket.prototype.connect=function(...args){const f=args[0];let sp=null;if(typeof f===\"string\"){sp=f;}else if(Array.isArray(f)&&f[0]&&typeof f[0]===\"object\"){sp=f[0].path||f[0].socketPath||null;}else if(f&&typeof f===\"object\"){sp=f.path||f.socketPath||null;}const ok=Boolean(sp)&&(!allowedSock||sp===allowedSock);if(!ok){const err=new Error(sp?\"Unauthorized Unix socket blocked by IntentOS sandbox\":\"TCP network disabled by IntentOS sandbox\");err.code=\"EACCES\";process.nextTick(()=>this.emit(\"error\",err));return this;}return orig.apply(this,args);};dgram.createSocket=()=>{const err=new Error(\"UDP disabled by IntentOS sandbox\");err.code=\"EACCES\";throw err;};globalThis.fetch=async()=>{const err=new Error(\"Fetch disabled by IntentOS sandbox\");err.code=\"EACCES\";throw err;};";
 
 /// Check whether `path` targets a forbidden host credential directory or secret file
 /// (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gcloud`, `~/.kube`, `~/.docker`, `/etc/shadow`, etc.).
@@ -313,7 +256,7 @@ pub fn query_landlock_abi() -> Option<i32> {
     let v = unsafe {
         libc::syscall(
             SYS_LANDLOCK_CREATE_RULESET,
-            std::ptr::null::<LandlockRulesetAttr>(),
+            std::ptr::null::<libc::c_void>(),
             0usize,
             LANDLOCK_CREATE_RULESET_VERSION,
         )
@@ -449,223 +392,7 @@ pub fn build_sandboxed_command_with_mounts(
         return Ok((cmd, SandboxDriver::Bubblewrap));
     }
 
-    let is_node_program = spec
-        .program
-        .file_name()
-        .and_then(|s| s.to_str())
-        .map(|n| n == "node" || n.starts_with("node"))
-        .unwrap_or(false);
-
-    let mut final_args = Vec::new();
-    let mut using_node_perm = false;
-    if is_node_program && probe.landlock_abi_version.is_none() && probe.node_permission_available {
-        using_node_perm = true;
-        final_args.push("--permission".to_string());
-        let mut read_allow = vec![
-            PathBuf::from("/usr"),
-            PathBuf::from("/lib"),
-            PathBuf::from("/lib64"),
-            PathBuf::from("/etc/ssl"),
-        ];
-        read_allow.extend(
-            spec.readonly_paths
-                .iter()
-                .filter(|p| !is_forbidden_credential_path(p))
-                .cloned(),
-        );
-        read_allow.extend(
-            spec.readwrite_paths
-                .iter()
-                .filter(|p| !is_forbidden_credential_path(p))
-                .cloned(),
-        );
-        read_allow.extend(
-            extra_ro_mounts
-                .iter()
-                .filter(|m| !is_forbidden_credential_path(&m.src))
-                .map(|m| m.src.clone()),
-        );
-        for rp in read_allow {
-            if rp.exists() {
-                let canon = std::fs::canonicalize(&rp).unwrap_or(rp);
-                final_args.push(format!("--allow-fs-read={}", canon.display()));
-            }
-        }
-        for wp in &spec.readwrite_paths {
-            if wp.exists() && !is_forbidden_credential_path(wp) {
-                let canon = std::fs::canonicalize(wp).unwrap_or_else(|_| wp.clone());
-                final_args.push(format!("--allow-fs-write={}", canon.display()));
-            }
-        }
-        if !spec.allow_tcp_network {
-            final_args.push("--import".to_string());
-            final_args.push(NODE_ZERO_TCP_IMPORT.to_string());
-        }
-    }
-    final_args.extend(spec.args.clone());
-
-    // Landlock + Clean Environment + New Process Group isolation
-    let mut cmd = Command::new(&spec.program);
-    cmd.args(&final_args)
-        .current_dir(&spec.work_dir)
-        .env_clear()
-        .envs(&clean_env)
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    if let Some(abi) = probe.landlock_abi_version {
-        let mut ro_list = vec![
-            PathBuf::from("/usr"),
-            PathBuf::from("/bin"),
-            PathBuf::from("/sbin"),
-            PathBuf::from("/lib"),
-            PathBuf::from("/lib64"),
-            PathBuf::from("/etc/ld.so.cache"),
-            PathBuf::from("/etc/ssl/certs"),
-            PathBuf::from("/etc/ssl/openssl.cnf"),
-            PathBuf::from("/etc/ca-certificates"),
-            PathBuf::from("/proc"),
-        ];
-        if spec.allow_tcp_network {
-            ro_list.push(PathBuf::from("/etc/hosts"));
-            ro_list.push(PathBuf::from("/etc/nsswitch.conf"));
-            if let Ok(canon_resolv) = std::fs::canonicalize("/etc/resolv.conf") {
-                ro_list.push(canon_resolv);
-            }
-        }
-        ro_list.extend(
-            spec.readonly_paths
-                .iter()
-                .filter(|p| !is_forbidden_credential_path(p))
-                .cloned(),
-        );
-        ro_list.extend(
-            extra_ro_mounts
-                .iter()
-                .filter(|m| !is_forbidden_credential_path(&m.src))
-                .map(|m| m.src.clone()),
-        );
-        let mut rw_list = vec![PathBuf::from("/dev/null"), PathBuf::from("/dev/urandom")];
-        rw_list.extend(
-            spec.readwrite_paths
-                .iter()
-                .filter(|p| !is_forbidden_credential_path(p))
-                .cloned(),
-        );
-        let block_tcp = !spec.allow_tcp_network && abi >= 4;
-
-        // SAFETY: `pre_exec` runs in the forked child before execve, using async-signal-safe syscalls
-        // to set PR_SET_NO_NEW_PRIVS, process group, and Landlock FS/TCP restrictions.
-        unsafe {
-            cmd.pre_exec(move || {
-                libc::setpgid(0, 0);
-                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                apply_landlock_in_child(&ro_list, &rw_list, block_tcp)?;
-                Ok(())
-            });
-        }
-        return Ok((cmd, SandboxDriver::Landlock));
-    }
-
-    // Enforce PR_SET_NO_NEW_PRIVS + process group + Node runtime permission sandbox
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setpgid(0, 0);
-            let _ = libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-            Ok(())
-        });
-    }
-    Ok((
-        cmd,
-        if using_node_perm {
-            SandboxDriver::NodePermission
-        } else {
-            SandboxDriver::ProcessCleanEnv
-        },
-    ))
-}
-
-fn apply_landlock_in_child(
-    ro_paths: &[PathBuf],
-    rw_paths: &[PathBuf],
-    block_tcp: bool,
-) -> std::io::Result<()> {
-    let attr = LandlockRulesetAttr {
-        handled_access_fs: FS_READ_WRITE_ALL,
-        handled_access_net: if block_tcp {
-            LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP
-        } else {
-            0
-        },
-    };
-    let ruleset_fd = unsafe {
-        libc::syscall(
-            SYS_LANDLOCK_CREATE_RULESET,
-            &attr as *const LandlockRulesetAttr,
-            std::mem::size_of::<LandlockRulesetAttr>(),
-            0u32,
-        )
-    };
-    if ruleset_fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let ruleset_fd = ruleset_fd as i32;
-
-    for p in ro_paths {
-        add_landlock_path_rule(ruleset_fd, p, FS_READ_EXEC);
-    }
-    for p in rw_paths {
-        add_landlock_path_rule(ruleset_fd, p, FS_READ_WRITE_ALL);
-    }
-
-    let rc = unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0u32) };
-    unsafe {
-        libc::close(ruleset_fd);
-    }
-    if rc < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-fn add_landlock_path_rule(ruleset_fd: i32, path: &Path, access: u64) {
-    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
-        return;
-    };
-    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return;
-    }
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    let is_dir = unsafe { libc::fstat(fd, &mut st as *mut libc::stat) == 0 }
-        && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
-    let effective_access = if is_dir {
-        access
-    } else {
-        // Regular/device files only permit file-level rights in Landlock
-        access
-            & (LANDLOCK_ACCESS_FS_EXECUTE
-                | LANDLOCK_ACCESS_FS_WRITE_FILE
-                | LANDLOCK_ACCESS_FS_READ_FILE)
-    };
-    let rule = LandlockPathBeneathAttr {
-        allowed_access: effective_access,
-        parent_fd: fd,
-    };
-    unsafe {
-        let _ = libc::syscall(
-            SYS_LANDLOCK_ADD_RULE,
-            ruleset_fd,
-            LANDLOCK_RULE_PATH_BENEATH,
-            &rule as *const LandlockPathBeneathAttr,
-            0u32,
-        );
-        libc::close(fd);
-    }
+    Err(SandboxError::IsolationUnavailable)
 }
 
 fn find_in_path(bin_name: &str) -> Option<String> {
@@ -999,23 +726,7 @@ pub fn build_terminal_sandbox_command(
         return Ok((cmd, SandboxDriver::Bubblewrap));
     }
 
-    // Fallback to Landlock + PR_SET_NO_NEW_PRIVS + process-group isolation
-    let legacy_spec = SandboxSpec {
-        program: spec.program.clone(),
-        args: spec.args.clone(),
-        readonly_paths: ro_sorted,
-        readwrite_paths: rw_sorted,
-        env_vars: clean_env,
-        work_dir: if spec.work_dir.is_dir() {
-            spec.work_dir.clone()
-        } else {
-            PathBuf::from("/")
-        },
-        allow_tcp_network: spec.allow_tcp_network,
-    };
-    let (mut cmd, driver) = build_sandboxed_command_with_mounts(&legacy_spec, &[], probe)?;
-    cmd.stdin(Stdio::null());
-    Ok((cmd, driver))
+    Err(SandboxError::IsolationUnavailable)
 }
 
 struct ProcessGroupKillGuard {
@@ -1156,8 +867,63 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    fn assert_refusal_before_spawn(probe: &SandboxProbe) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_owned();
+        // No child or secret file is needed to verify a gate that refuses to build a Command.
+        let spec = SandboxSpec {
+            program: "/bin/true".into(),
+            args: vec![],
+            readonly_paths: vec![],
+            readwrite_paths: vec![path.clone()],
+            env_vars: BTreeMap::new(),
+            work_dir: path.clone(),
+            allow_tcp_network: false,
+        };
+        let term = TerminalSandboxSpec {
+            program: spec.program.clone(),
+            args: vec![],
+            ro_bind_root: true,
+            readonly_paths: vec![],
+            readwrite_paths: vec![path.clone()],
+            masked_paths: vec![path.join("masked")],
+            env_vars: BTreeMap::new(),
+            work_dir: path,
+            allow_tcp_network: false,
+        };
+        assert!(matches!(
+            build_sandboxed_command_with_mounts(&spec, &[], probe),
+            Err(SandboxError::IsolationUnavailable)
+        ));
+        assert!(matches!(
+            build_terminal_sandbox_command(&term, probe),
+            Err(SandboxError::IsolationUnavailable)
+        ));
+    }
+
+    #[test]
+    fn qc_rejects_partial_isolation_before_constructing_worker_or_terminal() {
+        for driver in [
+            SandboxDriver::Landlock,
+            SandboxDriver::NodePermission,
+            SandboxDriver::ProcessCleanEnv,
+            SandboxDriver::Bubblewrap,
+        ] {
+            let mut probe = SandboxProbe::disabled_for_policy();
+            probe.selected_driver = driver;
+            probe.landlock_abi_version = Some(6);
+            assert!(!probe.has_os_isolation());
+            assert_refusal_before_spawn(&probe);
+        }
+    }
+
     #[tokio::test]
     async fn sandbox_blocks_unmounted_secret_directory_and_clears_env() {
+        let probe = probe_sandbox_support();
+        if !probe.has_os_isolation() {
+            assert_refusal_before_spawn(&probe);
+            return;
+        }
         let secret_dir = TempDir::new().unwrap();
         let secret_file = secret_dir.path().join("id_ed25519");
         std::fs::write(&secret_file, "PRIVATE_SSH_KEY").unwrap();
@@ -1219,7 +985,8 @@ except FileNotFoundError:
     #[tokio::test]
     async fn sandbox_blocks_direct_tcp_connect_when_disabled() {
         let probe = probe_sandbox();
-        if probe.landlock_abi_version.unwrap_or(0) < 4 && !probe.bwrap_userns_ok {
+        if !probe.has_os_isolation() {
+            assert_refusal_before_spawn(&probe);
             return;
         }
         let work_dir = TempDir::new().unwrap();
@@ -1251,16 +1018,16 @@ except FileNotFoundError:
         let probe = probe_sandbox_support();
         assert_eq!(
             probe.has_os_isolation(),
-            matches!(
-                probe.selected_driver,
-                SandboxDriver::Bubblewrap | SandboxDriver::Landlock
-            )
+            matches!(probe.selected_driver, SandboxDriver::Bubblewrap)
+                && probe.bwrap_userns_ok
+                && probe.bwrap_path.is_some()
         );
         let disabled = SandboxProbe::disabled_for_policy();
         assert!(!disabled.has_os_isolation());
         assert_eq!(disabled.selected_driver, SandboxDriver::ProcessCleanEnv);
 
         if !probe.has_os_isolation() {
+            assert_refusal_before_spawn(&probe);
             return;
         }
 
@@ -1366,6 +1133,7 @@ print("DONE_OK")
     async fn terminal_sandbox_bounded_enforces_timeout_killpg_and_output_cap() {
         let probe = probe_sandbox_support();
         if !probe.has_os_isolation() {
+            assert_refusal_before_spawn(&probe);
             return;
         }
         let tmp = TempDir::new().unwrap();

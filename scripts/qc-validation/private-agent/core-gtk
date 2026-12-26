@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(realpath "$1")";bin="$(realpath "$2")";out="$(realpath -m "$3")";mkdir -m700 "$out";mkdir -m700 "$out"/{run,home,base};touch "$out/base/.fixture"
+cat > "$out/inside" <<'INNER'
+#!/bin/bash
+set -euo pipefail
+export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=memory GDK_BACKEND=wayland NO_AT_BRIDGE=1 LIBGL_ALWAYS_SOFTWARE=1 GTK_USE_PORTAL=0 GSK_RENDERER=cairo GIO_USE_VFS=local WAYLAND_DISPLAY=qa
+dbus-update-activation-environment DBUS_SYSTEM_BUS_ADDRESS WAYLAND_DISPLAY GDK_BACKEND XDG_SESSION_TYPE XDG_CURRENT_DESKTOP
+gnome-shell --headless --wayland --no-x11 --virtual-monitor=1280x800 --wayland-display=qa >/lab/compositor.log 2>&1 &
+cmp=$!
+trap 'kill "$cmp" 2>/dev/null || true' EXIT
+for n in $(seq 1 100);do test -S "$XDG_RUNTIME_DIR/qa" && break;kill -0 "$cmp";sleep .1;done
+/candidate/intentosd --base-dir /lab/base --repo-root /source --no-web >/lab/core.log 2>&1 &
+daemon=$!
+trap 'kill "$daemon" "$cmp" 2>/dev/null || true' EXIT
+for n in $(seq 1 100);do test -S /lab/base/run/ui.sock && break;kill -0 "$daemon";sleep .1;done
+sleep 1
+/usr/bin/python3 /source/scripts/test-private-assistant-core-ui.py
+/usr/bin/python3 /lab/reminders-gtk.py
+/usr/bin/python3 /lab/memory-launcher.py
+INNER
+cp "$here/reminders-gtk.py" "$here/memory-launcher.py" "$out/"
+chmod 700 "$out/inside"
+timeout 65 bwrap --unshare-net --unshare-pid --unshare-ipc --new-session --die-with-parent --clearenv --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --dir /home --ro-bind "$repo" /source --dir /candidate --ro-bind "$bin" /candidate/intentosd --bind "$out" /lab --setenv HOME /lab/home --setenv XDG_RUNTIME_DIR /lab/run --setenv INTENTOS_BASE_DIR /lab/base --setenv QC_ISOLATED_DESKTOP 1 --setenv QC_ASSISTANT_REAL_FIXTURE 1 --setenv LANG C.UTF-8 --setenv PATH /usr/bin:/bin --chdir /lab dbus-run-session -- /lab/inside

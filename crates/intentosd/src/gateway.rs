@@ -171,6 +171,24 @@ impl ModelGateway {
         }
     }
 
+    /// Monotonic sensitivity floor for a live lease. Never downgrade even
+    /// when a later request omits a classification or changes transport.
+    pub(crate) fn raise_run_lease_class(
+        &self,
+        run_token: &str,
+        floor: DataClass,
+    ) -> Result<(), GatewayError> {
+        let mut leases = self.leases.lock().unwrap();
+        let lease = leases
+            .get_mut(run_token)
+            .ok_or(GatewayError::InvalidToken)?;
+        if lease.cancelled {
+            return Err(GatewayError::InvalidToken);
+        }
+        lease.data_class = lease.data_class.max(floor);
+        Ok(())
+    }
+
     pub fn revoke_lease(&self, run_token: &str) {
         self.leases.lock().unwrap().remove(run_token);
     }
@@ -236,10 +254,10 @@ impl ModelGateway {
 
         // 1. Egress Matrix Check (§5.4)
         let verdict = check_egress_matrix(lease.data_class, provider.trust);
-        if verdict == EgressVerdict::Deny {
+        if verdict != EgressVerdict::Allow {
             self.blocked_counter.fetch_add(1, Ordering::Relaxed);
             let msg = format!(
-                "外发矩阵阻断：任务数据分级 {:?} 不允许发往 {:?} 信任等级供应商 '{}'",
+                "外发矩阵阻断：任务数据分级 {:?} 未获得授权发往 {:?} 信任等级供应商 '{}'",
                 lease.data_class, provider.trust, provider.id
             );
             let _ = self.state_db.record_audit(

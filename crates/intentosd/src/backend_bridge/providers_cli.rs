@@ -20,7 +20,7 @@ use crate::backend_bridge::broker_bridge::{
 };
 use crate::backend_bridge::detector::{
     ActiveBackendSelection, DiscoveredBackend, DiscoveryOptions, build_search_dirs,
-    find_binary_in_dirs, is_local_url,
+    find_binary_in_dirs,
 };
 use crate::backend_bridge::turn_checkpoint::{
     ActiveTurnHandle, SuspendedDialectState, SuspendedTurnCheckpoint, TurnEffectLedger,
@@ -45,7 +45,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 pub const MAX_CLI_TOOL_ROUNDS: usize = 4;
 
@@ -233,6 +233,13 @@ fn executable_readonly_roots(
     canon_script: Option<&Path>,
     opts: &DiscoveryOptions,
 ) -> Vec<PathBuf> {
+    if let Some(script) =
+        canon_script.filter(|s| s.ends_with("node_modules/@deepseek-ai/dsh/lib/bin.js"))
+        && let Some(pkg) = script.parent().and_then(Path::parent)
+    {
+        // Only this published package and its Node executable, never the whole npm prefix.
+        return vec![canon_program.to_owned(), pkg.to_owned()];
+    }
     let mut roots: Vec<PathBuf> = Vec::new();
     let real_home = std::env::var_os("HOME").map(PathBuf::from);
     let canon_opts_home = std::fs::canonicalize(&opts.home_dir).ok();
@@ -294,6 +301,139 @@ fn executable_readonly_roots(
     roots
 }
 
+#[derive(Debug)]
+pub(super) struct QuickCliUnavailable(pub String);
+impl std::fmt::Display for QuickCliUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for QuickCliUnavailable {}
+
+/// Headless DSH JSONL, preserving only answer text and an affirmative structured final.
+async fn read_dsh_output<R: tokio::io::AsyncRead + Unpin>(
+    stdout: R,
+    mut show: impl FnMut(&str),
+) -> anyhow::Result<String> {
+    const MAX: u64 = 1024 * 1024;
+    let mut reader = BufReader::new(stdout.take(MAX + 1));
+    let mut total = 0;
+    let mut display = String::new();
+    let mut result = None;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line).await?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        anyhow::ensure!(total <= MAX && n <= 256 * 1024, "DSH 响应超出上限");
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        anyhow::ensure!(result.is_none(), "DSH 终态后出现多余事件");
+        let e: Value =
+            serde_json::from_slice(&line).map_err(|_| anyhow::anyhow!("DSH JSONL 无效"))?;
+        match e["type"].as_str() {
+            Some("text") => {
+                let t = e["text"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("DSH 正文格式不受支持"))?;
+                anyhow::ensure!(display.len() + t.len() <= 256 * 1024, "DSH 正文超出上限");
+                display.push_str(t);
+                if !t.is_empty() {
+                    show(t);
+                }
+            }
+            Some("final") => {
+                anyhow::ensure!(e["reason"]["kind"] == "completed", "DSH 未成功结束");
+                let authoritative = e["text"]
+                    .as_str()
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or(&display);
+                anyhow::ensure!(!authoritative.trim().is_empty(), "DSH 无正文");
+                result = Some(authoritative.to_owned());
+            }
+            Some("error" | "tool_call" | "tool_result") => {
+                anyhow::bail!("DSH 只读问答遇到工具/异常事件；未在 IntentOS 执行")
+            }
+            Some("session" | "thinking") => {} // Known metadata is deliberately not exposed.
+            _ => anyhow::bail!("未知 DSH 事件，已停止且未派发工具"),
+        }
+    }
+    result.ok_or_else(|| anyhow::anyhow!("DSH 缺少终态"))
+}
+
+#[cfg(test)]
+mod qc07_contract {
+    use super::*;
+    #[tokio::test]
+    async fn dsh_jsonl_requires_success_and_keeps_only_answer() {
+        let input = br#"{"type":"thinking","text":"hidden"}
+{"type":"text","text":"hello"}
+{"type":"final","reason":{"kind":"completed"},"text":"hello!"}
+"#;
+        let mut deltas = Vec::new();
+        assert_eq!(
+            read_dsh_output(input.as_slice(), |s| deltas.push(s.to_owned()))
+                .await
+                .unwrap(),
+            "hello!"
+        );
+        assert_eq!(deltas, ["hello"]);
+        for bad in [
+            r#"{"type":"text","text":"no final"}"#,
+            r#"{"type":"final","reason":{"kind":"error"},"text":"partial"}"#,
+            r#"{"type":"tool_call","tool":"example-disabled"}"#,
+            r#"{"type":"future_action","text":"ignored?"}
+{"type":"final","reason":{"kind":"completed"},"text":"answer"}"#,
+            r#"{"type":"text","text":123}
+{"type":"final","reason":{"kind":"completed"},"text":"answer"}"#,
+            "not JSON",
+        ] {
+            assert!(read_dsh_output(bad.as_bytes(), |_| {}).await.is_err());
+        }
+        let duplicate = br#"{"type":"final","reason":{"kind":"completed"},"text":"a"}
+{"type":"final","reason":{"kind":"completed"},"text":"a"}
+"#;
+        assert!(read_dsh_output(duplicate.as_slice(), |_| {}).await.is_err());
+        let huge = vec![b'x'; 1024 * 1024 + 2];
+        assert!(read_dsh_output(huge.as_slice(), |_| {}).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed DSH and functioning, network-isolated Bubblewrap"]
+    async fn real_headless_help_only() {
+        let opts = DiscoveryOptions::for_system();
+        let dirs = super::build_search_dirs(&opts);
+        let disc = super::super::detector::discover_dsh_backend(&dirs);
+        assert!(disc.installed, "DSH not installed");
+        let probe = probe_sandbox_support();
+        assert!(quick_chat_sandbox_ready(&probe), "no qualified sandbox");
+        let c = probe_cli_binary_capabilities("dsh", &disc, &opts).await;
+        assert!(
+            c.verified_from_help && c.supports_stdin_prompt,
+            "{}",
+            c.detail
+        );
+    }
+    #[test]
+    fn landlock_alone_is_not_sufficient_for_quick_chat() {
+        let mut probe = SandboxProbe::disabled_for_policy();
+        probe.selected_driver = SandboxDriver::Landlock;
+        assert!(!quick_chat_sandbox_ready(&probe));
+        probe.selected_driver = SandboxDriver::Bubblewrap;
+        assert!(!quick_chat_sandbox_ready(&probe));
+    }
+}
+
+pub(super) fn quick_chat_sandbox_ready(probe: &SandboxProbe) -> bool {
+    probe.selected_driver == SandboxDriver::Bubblewrap
+        && probe.bwrap_userns_ok
+        && probe.bwrap_path.is_some()
+}
+
 async fn run_sandboxed_probe_cmd(
     program: &Path,
     script: Option<&Path>,
@@ -329,8 +469,14 @@ async fn run_sandboxed_probe_cmd(
         allow_tcp_network: false,
     };
 
-    let (mut cmd, _) =
-        build_sandboxed_command_with_mounts(&spec, &[], &probe_sandbox_support()).ok()?;
+    let probe = probe_sandbox_support();
+    if !quick_chat_sandbox_ready(&probe) {
+        return None;
+    }
+    let (mut cmd, driver) = build_sandboxed_command_with_mounts(&spec, &[], &probe).ok()?;
+    if driver != SandboxDriver::Bubblewrap {
+        return None;
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -506,6 +652,29 @@ pub async fn probe_cli_binary_capabilities(
     )
     .await;
 
+    let help_res = if backend == "dsh" {
+        match help_res {
+            Some((true, mut launcher_help)) => {
+                let headless = run_sandboxed_probe_cmd(
+                    &resolved_program,
+                    resolved_script.as_deref(),
+                    &["--profile", "headless", "--help"],
+                    &ro_roots,
+                    &probe_work,
+                    &probe_home,
+                )
+                .await;
+                headless.map(|(ok, child_help)| {
+                    launcher_help.push('\n');
+                    launcher_help.push_str(&child_help);
+                    (ok, launcher_help)
+                })
+            }
+            other => other,
+        }
+    } else {
+        help_res
+    };
     let version_hint = run_sandboxed_probe_cmd(
         &resolved_program,
         resolved_script.as_deref(),
@@ -585,6 +754,27 @@ pub async fn probe_cli_binary_capabilities(
                 detail = "unverified_zcode_missing_disallowed_tools_flag".to_string();
             }
         }
+        "dsh" => {
+            verified_from_help = help_exit_ok
+                && !force_unverified
+                && [
+                    "--profile",
+                    "--permission-mode",
+                    "--approval-policy",
+                    "--patch",
+                    "--json",
+                ]
+                .iter()
+                .all(|f| help_lc.contains(f));
+            supports_native_tool_disable = verified_from_help;
+            supports_stdin_prompt = verified_from_help;
+            detail = if verified_from_help {
+                "dsh_headless_profile_flags"
+            } else {
+                "dsh_missing_readonly_protocol"
+            }
+            .into();
+        }
         "pi" => {
             let detected_flag = if help_lc.contains("--no-tools") {
                 Some("--no-tools".to_string())
@@ -654,7 +844,8 @@ pub fn resolve_cli_isolation_mode(
     sandbox_probe: &SandboxProbe,
     policy: CliExecutionPolicy,
 ) -> CliAgentIsolationMode {
-    if !caps.binary_exists || caps.is_desktop_gui_binary {
+    if !quick_chat_sandbox_ready(sandbox_probe) || !caps.binary_exists || caps.is_desktop_gui_binary
+    {
         return CliAgentIsolationMode::UnverifiedRejected;
     }
 
@@ -1033,20 +1224,7 @@ fn resolve_cli_provider_trust(
     core: &IntentOsCore,
     active: &ActiveBackendSelection,
 ) -> ProviderTrust {
-    if let Some(ref url) = active.base_url
-        && is_local_url(url)
-    {
-        return ProviderTrust::Trusted;
-    }
-    if let Some(prov) = core
-        .brain_config
-        .providers
-        .iter()
-        .find(|p| p.id == active.provider)
-    {
-        return prov.trust;
-    }
-    ProviderTrust::Standard
+    super::detector::selected_provider_trust(core, &active.provider, active.base_url.as_deref())
 }
 
 fn collect_readonly_workspace_dirs(core: &IntentOsCore, opts: &DiscoveryOptions) -> Vec<PathBuf> {
@@ -1201,9 +1379,9 @@ async fn invoke_cli_subprocess_once(
 
     let trust = resolve_cli_provider_trust(core, active);
     let egress_verdict = check_egress_matrix(data_class, trust);
-    if egress_verdict == EgressVerdict::Deny {
+    if egress_verdict != EgressVerdict::Allow {
         anyhow::bail!(
-            "安全拦截 (EgressMatrix::Deny)：禁止将 {:?} 等级数据发送至外部 CLI 后端 ({})",
+            "安全拦截：未经授权，禁止将 {:?} 等级数据发送至外部 CLI 后端 ({})",
             data_class,
             active.backend
         );
@@ -1229,7 +1407,10 @@ async fn invoke_cli_subprocess_once(
         caps.resolved_script.as_deref(),
         opts,
     );
-    for ws in collect_readonly_workspace_dirs(core, opts) {
+    for ws in collect_readonly_workspace_dirs(core, opts)
+        .into_iter()
+        .filter(|_| active.backend != "dsh")
+    {
         if !readonly_paths.iter().any(|p| p == &ws) {
             readonly_paths.push(ws);
         }
@@ -1317,6 +1498,60 @@ async fn invoke_cli_subprocess_once(
             }
             codex_msg_file = Some(out_file);
         }
+        "dsh" => {
+            anyhow::ensure!(allow_tcp_network, "DSH 当前内容不允许网络外发");
+            anyhow::ensure!(
+                active.provider == "deepseek-official"
+                    && matches!(active.model.as_str(), "deepseek-flash" | "deepseek-v4-pro"),
+                "DSH 只接受已选择的官方模型"
+            );
+            let key = super::detector::lookup_ephemeral_backend_key(
+                &core.paths,
+                "dsh",
+                "deepseek-official",
+                false,
+            )
+            .ok_or_else(|| {
+                anyhow::anyhow!("请先在随问模型设置中为 dsh:deepseek-official 单独授权密钥")
+            })?;
+            // bwrap exposes --setenv arguments to local process listings. Never put a secret there.
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let keypath = sandbox_dir.work_dir.join("dsh-auth-once");
+            let mut f = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(keypath)?;
+            f.write_all(key.as_bytes())?;
+            drop(f);
+            let overlay = sandbox_dir.work_dir.join("dsh-model.yml");
+            std::fs::write(
+                &overlay,
+                format!(
+                    "- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: {}\n",
+                    active.model
+                ),
+            )?;
+            args.extend(
+                [
+                    "--profile",
+                    "headless",
+                    "--patch",
+                    overlay
+                        .to_str()
+                        .ok_or_else(|| anyhow::anyhow!("无效沙箱路径"))?,
+                    "--json",
+                    "--permission-mode",
+                    "read-only",
+                    "--approval-policy",
+                    "never",
+                    "-",
+                ]
+                .into_iter()
+                .map(String::from),
+            );
+        }
         "pi" => {
             if let Some(ref disable_flag) = caps.pi_disable_tools_flag {
                 args.push(disable_flag.clone());
@@ -1333,8 +1568,23 @@ async fn invoke_cli_subprocess_once(
         other => anyhow::bail!("未知 CLI 后端: {}", other),
     }
 
+    let program = if active.backend == "dsh" {
+        // Fixed execve trampoline; no shell, no interpolation. The key is unlinked before dsh starts.
+        let helper = "import os,sys; f=open('dsh-auth-once','r'); k=f.read(); f.close(); os.unlink('dsh-auth-once'); e=dict(os.environ,DEEPSEEK_API_KEY=k); os.execve(sys.argv[1],sys.argv[1:],e)";
+        let mut wrapped = vec![
+            "-I".into(),
+            "-c".into(),
+            helper.into(),
+            caps.resolved_program.to_string_lossy().into_owned(),
+        ];
+        wrapped.append(&mut args);
+        args = wrapped;
+        PathBuf::from("/usr/bin/python3")
+    } else {
+        caps.resolved_program.clone()
+    };
     let spec = SandboxSpec {
-        program: caps.resolved_program.clone(),
+        program,
         args,
         readonly_paths,
         readwrite_paths: vec![sandbox_dir.root_dir.clone()],
@@ -1343,10 +1593,14 @@ async fn invoke_cli_subprocess_once(
         allow_tcp_network,
     };
 
-    let (mut cmd, _driver) =
+    let (mut cmd, actual_driver) =
         build_sandboxed_command_with_mounts(&spec, &extra_ro_mounts, sandbox_probe)
             .map_err(|e| anyhow::anyhow!("构建 CLI OS 沙箱失败: {}", e))?;
 
+    anyhow::ensure!(
+        actual_driver == SandboxDriver::Bubblewrap,
+        "CLI 隔离不可用，未启动"
+    );
     let pipe_stdin = !caps.legacy_positional_mock_script;
     cmd.stdin(if pipe_stdin {
         Stdio::piped()
@@ -1357,6 +1611,9 @@ async fn invoke_cli_subprocess_once(
     .stderr(Stdio::piped())
     .kill_on_drop(true);
 
+    if active.backend == "dsh" {
+        cmd.stderr(Stdio::null());
+    }
     let mut child = cmd.spawn()?;
     if pipe_stdin && let Some(mut child_stdin) = child.stdin.take() {
         let stdin_bytes = scrubbed_prompt.into_bytes();
@@ -1366,6 +1623,30 @@ async fn invoke_cli_subprocess_once(
         });
     }
 
+    if active.backend == "dsh" {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("缺少 DSH 输出"))?;
+        let run = async {
+            let reply = read_dsh_output(stdout, |delta| {
+                let _ = emit_turn_event(
+                    &turn_handle.turn_id,
+                    None,
+                    AgentEventKind::MessageDelta {
+                        delta: delta.to_string(),
+                    },
+                );
+            })
+            .await?;
+            anyhow::ensure!(child.wait().await?.success(), "DSH 进程未成功退出");
+            Ok(reply)
+        };
+        return tokio::select! {
+            _=turn_handle.wait_cancelled()=> Err(anyhow::anyhow!("turn_cancelled")),
+            r=tokio::time::timeout(Duration::from_secs(90),run)=>r.map_err(|_|anyhow::anyhow!("DSH 响应超时"))?,
+        };
+    }
     let output_res = tokio::select! {
         _ = turn_handle.wait_cancelled() => {
             Err(anyhow::anyhow!("turn_cancelled"))
@@ -1501,6 +1782,10 @@ pub async fn run_cli_backend_turn_with_policy(
     sandbox_probe: &SandboxProbe,
     effect_ledger: &mut TurnEffectLedger,
 ) -> anyhow::Result<TurnExecutionOutcome> {
+    anyhow::ensure!(
+        quick_chat_sandbox_ready(sandbox_probe),
+        "安全拒绝 (UnverifiedRejected)：本机未提供已验证的独立挂载/用户命名空间，未启动 CLI"
+    );
     let caps = probe_cli_binary_capabilities(&active.backend, disc, opts).await;
     let isolation_mode = resolve_cli_isolation_mode(&caps, sandbox_probe, policy);
 
@@ -1513,8 +1798,12 @@ pub async fn run_cli_backend_turn_with_policy(
         );
     }
 
-    let effective_allow_broker_tools =
-        policy.allow_broker_tools && isolation_mode == CliAgentIsolationMode::ManagedSandboxed;
+    let effective_allow_broker_tools = active.backend != "dsh"
+        && policy.allow_broker_tools
+        && isolation_mode == CliAgentIsolationMode::ManagedSandboxed;
+    if active.backend == "dsh" && (!caps.verified_from_help || !caps.supports_stdin_prompt) {
+        anyhow::bail!("DSH 未通过只读协议检查，未启动");
+    }
     let execution_mode = if effective_allow_broker_tools {
         BackendExecutionMode::CliBrokerBridged
     } else {
@@ -1526,7 +1815,7 @@ pub async fn run_cli_backend_turn_with_policy(
     } else {
         effect_ledger.privacy()
     };
-    let (sys_text, taints, data_class) = prepare_system_prompt_and_context_with_policy(
+    let (sys_text, taints, mut data_class) = prepare_system_prompt_and_context_with_policy(
         core,
         active,
         extra_blocks,
@@ -1728,6 +2017,7 @@ pub async fn run_cli_backend_turn_with_policy(
                         is_error,
                         duplicate_blocked,
                     } => {
+                        data_class = data_class.max(DataClass::Personal);
                         if !duplicate_blocked {
                             all_duplicates = false;
                         }
@@ -1785,7 +2075,7 @@ pub async fn run_cli_backend_turn_with_policy(
         } else {
             scrubbed_text
         };
-        if !final_reply.is_empty() {
+        if active.backend != "dsh" && !final_reply.is_empty() {
             let _ = emit_turn_event(
                 &effect_ledger.turn_id,
                 Some(task_id),
@@ -1872,6 +2162,7 @@ pub async fn continue_resumed_cli_turn(
         Vec::new()
     };
 
+    cp.data_class = cp.data_class.max(DataClass::Personal);
     prior_round_tool_results.push(format!(
         "<intentos_tool_result call_id=\"{}\" name=\"{}\" is_error=\"{}\">{}</intentos_tool_result>",
         cp.paused_call_id,
@@ -1967,6 +2258,7 @@ pub async fn continue_resumed_cli_turn(
                 QuickChatToolExecOutcome::ToolMessage {
                     content, is_error, ..
                 } => {
+                    cp.data_class = cp.data_class.max(DataClass::Personal);
                     let unlocked =
                         crate::meta_tools::extract_unlocked_capability_ids_from_tool_message(
                             rem_name, &content,
@@ -2172,6 +2464,7 @@ pub async fn continue_resumed_cli_turn(
                         is_error,
                         duplicate_blocked,
                     } => {
+                        cp.data_class = cp.data_class.max(DataClass::Personal);
                         if !duplicate_blocked {
                             all_duplicates = false;
                         }
@@ -2616,7 +2909,7 @@ printf '来自未验证 CLI 的纯文本回复 <intentos_tool_call>{"name":"disp
         //    - With `downgrade_unverified_to_readonly: false` -> `UnverifiedRejected` error.
         //    - With `downgrade_unverified_to_readonly: true` -> downgraded to `ExternalChatOnly`, zero Broker calls!
         let host_probe = probe_sandbox_support();
-        if host_probe.has_os_isolation() {
+        if quick_chat_sandbox_ready(&host_probe) {
             let mut strict_policy = CliExecutionPolicy::standard(true);
             strict_policy.downgrade_unverified_to_readonly = false;
             let mut strict_ledger = TurnEffectLedger::new("turn_h04_strict_unv");
@@ -2687,7 +2980,7 @@ printf '来自未验证 CLI 的纯文本回复 <intentos_tool_call>{"name":"disp
         let caps = probe_cli_binary_capabilities("pi", &disc, &opts).await;
         assert_eq!(
             resolve_cli_isolation_mode(&caps, &disabled_probe, delegated_policy),
-            CliAgentIsolationMode::ExternalDelegated
+            CliAgentIsolationMode::UnverifiedRejected
         );
     }
 

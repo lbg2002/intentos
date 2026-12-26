@@ -1,0 +1,53 @@
+{
+  "source": "5fc52a2b1e130e747c093cb5eac7a8098aea5a47",
+  "meta": {
+    "version_base": "0.1.0",
+    "version": "0.1.0+qc.5fc52a2b1e13",
+    "channel": "candidate",
+    "arch": "amd64",
+    "source_commit": "5fc52a2b1e130e747c093cb5eac7a8098aea5a47"
+  },
+  "files": {
+    "intentos_0.1.0+qc.5fc52a2b1e13_amd64_user.tar.gz": {
+      "bytes": 23997445,
+      "sha256": "31725480586578e4b77c3e820ae9f32b225d0e5d13affa547e661d414e92eba0"
+    },
+    "intentos_0.1.0+qc.5fc52a2b1e13_amd64.deb": {
+      "bytes": 17993972,
+      "sha256": "9a20ec031c560969625b742074b963e21be1bc77a9a0c3882b8d51ae74b9a55e"
+    }
+  },
+  "checks": {
+    "startup-slow": {
+      "ready_ms": 62.73545499971078,
+      "mock_hit": false,
+      "catalog_fixture_visible": true,
+      "file_index_state": "deferred_cached_only",
+      "explicit_authorized_root_count": 0,
+      "slow_dir_kernel_event": false
+    },
+    "startup-positive": {
+      "ready_ms": 41.851525000311085,
+      "mock_hit": false,
+      "catalog_fixture_visible": true,
+      "file_index_state": "deferred_cached_only",
+      "explicit_authorized_root_count": 0,
+      "slow_dir_kernel_event": false
+    },
+    "stacked-mount": {
+      "same_path_mounts": 2,
+      "indexed_expected_local": true,
+      "indexed_files": 1,
+      "claimed_file_index_state": "partial_scoped_snapshot"
+    }
+  },
+  "regular_payload_entries": [
+    202,
+    268
+  ],
+  "same_binary_hashes": {
+    "intentos-import-redact": "6ad32a85108d1f16cb77f5a2847506a8947a21a951f56c5a313de9b913c60357",
+    "intentosctl": "b20fdef0ab417a33bbf6fb363dd7178b0c6f362a3fb4147e57ef1dbc9d8f213e",
+    "intentosd": "fc3be31854295d7dec9da628b4d344fbdc52a3c59195fca11992e866adbcaa24"
+  }
+}

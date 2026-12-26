@@ -1,0 +1,60 @@
+{
+  "case": "native GTK widgets + real isolated daemon + loopback model",
+  "steps": [
+    {
+      "step": 0,
+      "reply_visible": true,
+      "error_visible": false,
+      "same_session": true,
+      "elapsed_ms": 458.56067998101935
+    },
+    {
+      "step": 1,
+      "reply_visible": true,
+      "error_visible": false,
+      "same_session": true,
+      "elapsed_ms": 397.142353001982
+    },
+    {
+      "step": 2,
+      "reply_visible": true,
+      "error_visible": false,
+      "same_session": true,
+      "elapsed_ms": 395.3857379965484
+    }
+  ],
+  "model_requests": [
+    {
+      "kind": 0,
+      "prior_user_in_context": true,
+      "messages": 2,
+      "stream": true
+    },
+    {
+      "kind": 1,
+      "prior_user_in_context": true,
+      "messages": 4,
+      "stream": true
+    },
+    {
+      "kind": 2,
+      "prior_user_in_context": true,
+      "messages": 6,
+      "stream": true
+    },
+    {
+      "kind": 3,
+      "prior_user_in_context": true,
+      "messages": 8,
+      "stream": true
+    },
+    {
+      "kind": 3,
+      "prior_user_in_context": false,
+      "messages": 2,
+      "stream": false
+    }
+  ],
+  "complete": false,
+  "error": "deadline at step 3"
+}

@@ -347,6 +347,16 @@ pub fn export_config_bundle(
     }
     // Clear ephemeral runtime overview metrics from the static export bundle
     sanitized.memory_config.memories.clear();
+    // Shared configuration exports must not disclose private response guidance
+    // or templates. Keep the user's local choices untouched.
+    sanitized.memory_config.assistant_prompt.clear();
+    sanitized.memory_config.quick_prompts = None;
+    sanitized.memory_config.share_explicit_memories = false;
+    sanitized.memory_config.share_assistant_prompt = false;
+    sanitized.memory_config.memory_egress_reviewed_v1 = false;
+    sanitized.memory_config.recent_file_history_enabled = false;
+    sanitized.memory_config.recent_file_history_all_local = false;
+    sanitized.memory_config.recent_file_history_roots.clear();
     sanitized.permissions_config.recent_audit.clear();
 
     let (app_cfg, brain_cfg) = sanitized.to_core_configs(allow_sim_fallback);
@@ -392,6 +402,20 @@ pub fn import_config_bundle(cfg: &mut FullDomainsConfig, payload: &Value) -> any
     for (role, prof) in &imported.brain.profiles {
         prof.validate(role)?;
     }
+
+    // A borrowed configuration cannot change locally authorized personalization.
+    imported.memory_config.assistant_prompt = cfg.memory_config.assistant_prompt.clone();
+    imported.memory_config.quick_prompts = cfg.memory_config.quick_prompts.clone();
+    imported.memory_config.share_explicit_memories = cfg.memory_config.share_explicit_memories;
+    imported.memory_config.share_assistant_prompt = cfg.memory_config.share_assistant_prompt;
+    imported.memory_config.memory_egress_reviewed_v1 = cfg.memory_config.memory_egress_reviewed_v1;
+    imported.memory_config.recent_file_history_enabled =
+        cfg.memory_config.recent_file_history_enabled;
+    imported.memory_config.recent_file_history_all_local =
+        cfg.memory_config.recent_file_history_all_local;
+    imported.memory_config.recent_file_history_roots =
+        cfg.memory_config.recent_file_history_roots.clone();
+    super::personalization::validate_personalization(&imported.memory_config)?;
 
     // Enforce security invariants (`forbidden` -> `deny`, scale bounds, 5 model roles)
     imported.enforce_invariants();

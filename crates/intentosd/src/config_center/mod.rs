@@ -12,6 +12,7 @@
 
 pub mod brain_manager;
 pub mod egress_matrix;
+pub mod personalization;
 pub mod provider_tester;
 pub mod schema;
 pub mod store;
@@ -35,6 +36,10 @@ use crate::config_center::web_and_sites::{
 };
 use crate::core::IntentOsCore;
 use serde_json::{Value, json};
+
+// Ordinary domain patches and compare-and-set layout patches share the
+// same read/modify/write boundary. No async operation occurs under this lock.
+static DOMAIN_PATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub async fn handle_module_rpc(
     core: &IntentOsCore,
@@ -69,6 +74,9 @@ pub async fn handle_module_rpc(
         }
 
         "update_domain" => {
+            let _guard = DOMAIN_PATCH
+                .lock()
+                .map_err(|_| anyhow::anyhow!("配置写入锁不可用"))?;
             let mut cfg = load_domains_config(core)?;
             let raw_key = payload
                 .get("domain_key")
@@ -76,6 +84,69 @@ pub async fn handle_module_rpc(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("update_domain 缺少 domain_key"))?;
             let data = payload.get("data").unwrap_or(&payload);
+            if let Some(expected) = payload.get("expected_quick_chat") {
+                anyhow::ensure!(
+                    normalize_domain_key(raw_key) == Some("interaction_config"),
+                    "仅支持交互配置条件更新"
+                );
+                let current = get_single_domain_value(&cfg, "interaction_config");
+                let expected = expected
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("无效的条件更新"))?;
+                let keys = data
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("无效的交互配置"))?;
+                anyhow::ensure!(
+                    !keys.is_empty() && keys.len() == expected.len(),
+                    "请重新读取偏好后再修改"
+                );
+                for (key, previous) in expected {
+                    anyhow::ensure!(
+                        matches!(
+                            key.as_str(),
+                            "quick_chat_layout"
+                                | "quick_chat_motion"
+                                | "quick_chat_blur"
+                                | "quick_chat_notifications"
+                                | "quick_chat_glass_style"
+                                | "quick_chat_opacity"
+                                | "quick_chat_reading_opacity"
+                                | "quick_chat_corner_radius"
+                                | "quick_chat_width"
+                                | "theme"
+                        ) && keys.contains_key(key)
+                            && current.get(key) == Some(previous),
+                        "偏好已由另一个窗口修改，请重新打开设置"
+                    );
+                }
+            }
+            if normalize_domain_key(raw_key) == Some("memory_config") {
+                // New local authorizations and personal preference edits require
+                // the reviewed fields, not an unconditioned whole-domain overwrite.
+                let protected = [
+                    "assistant_prompt",
+                    "share_assistant_prompt",
+                    "quick_prompts",
+                    "share_explicit_memories",
+                    "recent_file_history_enabled",
+                    "recent_file_history_all_local",
+                    "recent_file_history_roots",
+                ];
+                if protected.iter().any(|key| data.get(*key).is_some()) {
+                    anyhow::ensure!(
+                        payload.get("expected_memory_config").is_some(),
+                        "请先读取本机记忆配置再修改"
+                    );
+                }
+            }
+            if let Some(expected) = payload.get("expected_memory_config") {
+                anyhow::ensure!(
+                    normalize_domain_key(raw_key) == Some("memory_config"),
+                    "仅支持记忆配置条件更新"
+                );
+                let current = serde_json::to_value(&store::read_memory_config(core)?)?;
+                personalization::check_memory_cas(&current, data, expected)?;
+            }
             let res = update_domain_in_store(core, &mut cfg, raw_key, data)?;
             let _ = core.state_db.record_audit(
                 None,
@@ -238,6 +309,9 @@ pub async fn handle_module_rpc(
         }
 
         "reset_to_defaults" => {
+            let _guard = DOMAIN_PATCH
+                .lock()
+                .map_err(|_| anyhow::anyhow!("配置写入锁不可用"))?;
             let mut cfg = load_domains_config(core)?;
             reset_to_defaults(core, &mut cfg, &payload)
         }
@@ -392,6 +466,230 @@ mod tests {
             std::fs::read_to_string(core.paths.config_dir.join("config.toml")).unwrap();
         assert!(cfg_toml_raw.contains("quota_gb = 12"));
         assert!(core.paths.config_dir.join("domains.json").exists());
+    }
+
+    #[tokio::test]
+    async fn quick_chat_display_patch_preserves_legacy_and_rejects_stale_edits() {
+        let (_tmp, core) = setup_test_core();
+        let patch = |data: Value| json!({"domain_key": "interaction_config", "data": data});
+        let get = || {
+            handle_module_rpc(
+                &core,
+                "get_domain",
+                json!({"domain_key": "interaction_config"}),
+            )
+        };
+        handle_module_rpc(
+            &core,
+            "update_domain",
+            patch(
+                json!({"default_surface_mode":"workspace","theme":"dark","ui_scale_percent":112}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(get().await.unwrap()["data"]["quick_chat_layout"].is_null());
+        for layout in ["launcher", "classic", "immersive", "capsule"] {
+            handle_module_rpc(
+                &core,
+                "update_domain",
+                patch(json!({"quick_chat_layout":layout})),
+            )
+            .await
+            .unwrap();
+            assert_eq!(get().await.unwrap()["data"]["quick_chat_layout"], layout);
+        }
+        for data in [
+            json!({"quick_chat_layout":"workspace"}),
+            json!({"quick_chat_blur":true}),
+            json!({"quick_chat_motion":"fast"}),
+        ] {
+            assert!(
+                handle_module_rpc(&core, "update_domain", patch(data))
+                    .await
+                    .is_err()
+            );
+        }
+        let mut p = patch(json!({"quick_chat_layout":null}));
+        p["expected_quick_chat"] = json!({"quick_chat_layout":"classic"});
+        assert!(
+            handle_module_rpc(&core, "update_domain", p.clone())
+                .await
+                .is_err()
+        );
+        p["expected_quick_chat"] = json!({"quick_chat_layout":"capsule"});
+        handle_module_rpc(&core, "update_domain", p).await.unwrap();
+        let state = get().await.unwrap();
+        assert!(state["data"]["quick_chat_layout"].is_null());
+        assert_eq!(state["data"]["theme"], "dark");
+        assert_eq!(state["data"]["default_surface_mode"], "workspace");
+        assert_eq!(state["data"]["ui_scale_percent"], 112);
+
+        // Quick Chat appearance defaults, roundtrip, validation, and CAS
+        assert_eq!(state["data"]["quick_chat_glass_style"], "crystal");
+        assert_eq!(state["data"]["quick_chat_opacity"], 91);
+        assert_eq!(state["data"]["quick_chat_reading_opacity"], 97);
+        assert_eq!(state["data"]["quick_chat_corner_radius"], 24);
+        assert_eq!(state["data"]["quick_chat_width"], 692);
+
+        for bad in [
+            json!({"quick_chat_glass_style": "neon"}),
+            json!({"quick_chat_opacity": 59}),
+            json!({"quick_chat_opacity": 101}),
+            json!({"quick_chat_opacity": 80.5}),
+            json!({"quick_chat_opacity": "80"}),
+            json!({"quick_chat_reading_opacity": 74}),
+            json!({"quick_chat_reading_opacity": 101}),
+            json!({"quick_chat_corner_radius": 11}),
+            json!({"quick_chat_corner_radius": 35}),
+            json!({"quick_chat_width": 519}),
+            json!({"quick_chat_width": 901}),
+            json!({"theme": "sepia"}),
+        ] {
+            assert!(
+                handle_module_rpc(&core, "update_domain", patch(bad))
+                    .await
+                    .is_err()
+            );
+        }
+
+        let mut ap = patch(json!({
+            "quick_chat_glass_style": "frosted",
+            "quick_chat_opacity": 82,
+            "quick_chat_reading_opacity": 92,
+            "quick_chat_corner_radius": 20,
+            "quick_chat_width": 740,
+            "theme": "light",
+        }));
+        ap["expected_quick_chat"] = json!({
+            "quick_chat_glass_style": "obsidian",
+            "quick_chat_opacity": 91,
+            "quick_chat_reading_opacity": 97,
+            "quick_chat_corner_radius": 24,
+            "quick_chat_width": 692,
+            "theme": "dark",
+        });
+        assert!(
+            handle_module_rpc(&core, "update_domain", ap.clone())
+                .await
+                .is_err()
+        );
+        ap["expected_quick_chat"]["quick_chat_glass_style"] = json!("crystal");
+        handle_module_rpc(&core, "update_domain", ap).await.unwrap();
+        let after = get().await.unwrap();
+        assert_eq!(after["data"]["quick_chat_glass_style"], "frosted");
+        assert_eq!(after["data"]["quick_chat_opacity"], 82);
+        assert_eq!(after["data"]["quick_chat_reading_opacity"], 92);
+        assert_eq!(after["data"]["quick_chat_corner_radius"], 20);
+        assert_eq!(after["data"]["quick_chat_width"], 740);
+        assert_eq!(after["data"]["theme"], "light");
+    }
+
+    #[tokio::test]
+    async fn pre_review_defaults_are_not_an_outbound_permission() {
+        let (_tmp, core) = setup_test_core();
+        let _ = store::load_domains_config(&core).unwrap();
+        let path = store::domains_json_path(&core.paths);
+        let mut raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let m = raw["memory_config"].as_object_mut().unwrap();
+        m.remove("memory_egress_reviewed_v1");
+        m.insert("share_explicit_memories".into(), json!(true));
+        m.insert("assistant_prompt".into(), json!("SYNTHETIC_LOCAL_ONLY"));
+        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let cfg = store::read_memory_config(&core).unwrap();
+        assert!(!cfg.share_explicit_memories && !cfg.share_assistant_prompt);
+        assert_eq!(cfg.assistant_prompt, "SYNTHETIC_LOCAL_ONLY");
+        let untrusted =
+            json!({"domain_key":"memory_config","data":{"memory_egress_reviewed_v1":true}});
+        assert!(
+            handle_module_rpc(&core, "update_domain", untrusted)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn private_personalization_persists_locally_and_never_overrides_policy() {
+        use crate::security_guard::PrivacySessionPolicy;
+        use std::os::unix::fs::MetadataExt;
+        let (_tmp, core) = setup_test_core();
+        let initial = handle_module_rpc(&core, "get_domain", json!({"domain_key":"memory_config"}))
+            .await
+            .unwrap();
+        assert_eq!(initial["data"]["assistant_prompt"], "");
+        assert!(initial["data"]["quick_prompts"].is_null());
+        let mut stale_domain = store::load_domains_config(&core).unwrap();
+        let marker = "SYNTHETIC_STYLE_QC_TEST";
+        let change = json!({
+            "domain_key":"memory_config",
+            "data":{"assistant_prompt":marker, "share_assistant_prompt":true, "quick_prompts":[{"id":"draft1","label":"摘要","slash":"/summary","prompt":"SYNTHETIC_DRAFT_TEST"}]},
+            "expected_memory_config":{"assistant_prompt":"","share_assistant_prompt":false,"quick_prompts":null}
+        });
+        let r = handle_module_rpc(&core, "update_domain", change.clone())
+            .await
+            .unwrap();
+        assert_eq!(r["data"]["assistant_prompt"], marker);
+        assert_eq!(
+            store::read_memory_config(&core).unwrap().assistant_prompt,
+            marker
+        );
+        assert_eq!(
+            std::fs::metadata(store::domains_json_path(&core.paths))
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(
+            handle_module_rpc(&core, "update_domain", change)
+                .await
+                .is_err()
+        );
+        // An independently loaded provider/settings snapshot cannot restore old memory policy.
+        stale_domain.interaction_config.theme = "dark".into();
+        store::save_domains_config(&core, &mut stale_domain).unwrap();
+        assert_eq!(
+            store::read_memory_config(&core).unwrap().assistant_prompt,
+            marker
+        );
+        for (privacy, expected) in [
+            (PrivacySessionPolicy::Standard, true),
+            (PrivacySessionPolicy::EphemeralReadOnly, false),
+            (PrivacySessionPolicy::StrictIsolated, false),
+        ] {
+            let (blocks, _, _) =
+                crate::backend_bridge::broker_bridge::prepare_turn_context_blocks_with_policy(
+                    &core,
+                    &[],
+                    privacy,
+                );
+            assert_eq!(blocks.iter().any(|b| b.content.contains(marker)), expected);
+            assert!(
+                !blocks
+                    .iter()
+                    .any(|b| b.content.contains("SYNTHETIC_DRAFT_TEST"))
+            );
+        }
+        let exported = handle_module_rpc(&core, "export_config_bundle", json!({}))
+            .await
+            .unwrap();
+        assert!(!exported.to_string().contains(marker));
+        assert!(!exported.to_string().contains("SYNTHETIC_DRAFT_TEST"));
+        handle_module_rpc(&core, "import_config_bundle", json!({"bundle":exported}))
+            .await
+            .unwrap();
+        assert_eq!(
+            store::read_memory_config(&core).unwrap().assistant_prompt,
+            marker
+        );
+        // Restore default guidance only, without destroying local remembered facts.
+        handle_module_rpc(&core,"update_domain",json!({
+            "domain_key":"memory_config","data":{"assistant_prompt":""},"expected_memory_config":{"assistant_prompt":marker}
+        })).await.unwrap();
+        assert_eq!(
+            store::read_memory_config(&core).unwrap().assistant_prompt,
+            ""
+        );
     }
 
     #[tokio::test]

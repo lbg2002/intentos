@@ -1,0 +1,126 @@
+{
+  "source": "d60b0051ee756075c96d4edbea663b00aca61011",
+  "version": {
+    "version_base": "0.1.0",
+    "version": "0.1.0+qc.d60b0051ee75",
+    "channel": "candidate",
+    "arch": "amd64",
+    "source_commit": "d60b0051ee756075c96d4edbea663b00aca61011"
+  },
+  "packaged_regular_counts": [
+    213,
+    285
+  ],
+  "same_executable_hashes": {
+    "intentos-import-redact": "a7170d1132a3207e1fd6ef7863ae825b81e9e47417ef8c39df2fce58e0f4a6cc",
+    "intentosctl": "59907137cf56d6ba08fb1a6f7aeea94a5bc047bd204604c7e743cda6b987bca6",
+    "intentosd": "abba5f744d25975db7fa71799c117f13694dc798dc07c075a56353008cc78e8d"
+  },
+  "files": {
+    "intentos_0.1.0+qc.d60b0051ee75_amd64_user.tar.gz": {
+      "bytes": 23924508,
+      "sha256": "ff5da97b2d11b2d40b7a0d0bb317b19ef5fb7796e32abb2ac0a66afb21799443"
+    },
+    "intentos_0.1.0+qc.d60b0051ee75_amd64.deb": {
+      "bytes": 18040180,
+      "sha256": "929859a36059643b45445ad0a24ba2aa68fe6e0e0acb0cfa3e654a13636a2a96"
+    }
+  },
+  "native_e2e": {
+    "case": "native GTK widgets + real isolated displayless daemon + loopback model",
+    "steps": [
+      {
+        "step": 0,
+        "reply_visible": true,
+        "error_visible": false,
+        "same_session": true,
+        "elapsed_ms": 533.4141409839503
+      },
+      {
+        "step": 1,
+        "reply_visible": true,
+        "error_visible": false,
+        "same_session": true,
+        "elapsed_ms": 396.49347198428586
+      },
+      {
+        "step": 2,
+        "reply_visible": true,
+        "error_visible": false,
+        "same_session": true,
+        "elapsed_ms": 397.2384739900008
+      },
+      {
+        "step": 3,
+        "reply_visible": false,
+        "error_visible": true,
+        "same_session": true,
+        "elapsed_ms": 96.77366400137544
+      },
+      {
+        "step": 4,
+        "reply_visible": true,
+        "error_visible": false,
+        "same_session": true,
+        "elapsed_ms": 399.1272040293552
+      }
+    ],
+    "model_requests": [
+      {
+        "kind": 0,
+        "prior_user_in_context": true,
+        "messages": 2,
+        "stream": true
+      },
+      {
+        "kind": 1,
+        "prior_user_in_context": true,
+        "messages": 4,
+        "stream": true
+      },
+      {
+        "kind": 2,
+        "prior_user_in_context": true,
+        "messages": 6,
+        "stream": true
+      },
+      {
+        "kind": 3,
+        "prior_user_in_context": true,
+        "messages": 8,
+        "stream": true
+      },
+      {
+        "kind": 4,
+        "prior_user_in_context": true,
+        "messages": 8,
+        "stream": true
+      }
+    ],
+    "complete": true,
+    "continuation_context_seen": true,
+    "launch_probe": {
+      "layout": "launcher",
+      "compact": true,
+      "listed_fixture": true,
+      "catalog_fixture": true,
+      "clicked": true,
+      "security": "balanced",
+      "notice": "正在核验…",
+      "flight": false,
+      "verification": false
+    },
+    "launch": {
+      "notice": "启动请求已结束 · 未能确认应用窗口",
+      "marker_count": 1,
+      "elapsed_ms": 1201.343524036929,
+      "flight": false,
+      "verification": false,
+      "inline_notice_visible": false
+    },
+    "error": null,
+    "generic_notification_received": true,
+    "synthetic_private_text_in_notification": false
+  },
+  "installed": "actual disposable dpkg and unprivileged extracted user installation, thirteen-page Gtk smoke, candidate marker, reinstall+rollback and preference-preserving uninstall"
+}

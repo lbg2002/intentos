@@ -118,6 +118,43 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_session
 CREATE INDEX IF NOT EXISTS idx_chat_messages_created
     ON chat_messages(created_epoch DESC);
 
+CREATE TABLE IF NOT EXISTS qc_archive_sessions (
+    session_id TEXT PRIMARY KEY CHECK (session_id GLOB 'qcimport-*'),
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    message_count INTEGER NOT NULL DEFAULT 0,
+    last_message_preview TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_epoch INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_qc_archive_sessions_updated
+    ON qc_archive_sessions(pinned DESC, updated_epoch DESC);
+
+CREATE TABLE IF NOT EXISTS qc_archive_messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user','assistant')),
+    content TEXT NOT NULL,
+    thinking TEXT CHECK (thinking IS NULL),
+    trace_dots_json TEXT NOT NULL DEFAULT '[]',
+    tool_steps_json TEXT NOT NULL DEFAULT '[]',
+    mentioned_entities_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    created_epoch INTEGER NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES qc_archive_sessions(session_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_qc_archive_messages_session
+    ON qc_archive_messages(session_id, created_epoch ASC);
+CREATE INDEX IF NOT EXISTS idx_qc_archive_messages_created
+    ON qc_archive_messages(created_epoch DESC);
+
+
+-- Only interactive history uses these views; global memory never joins archives.
+CREATE VIEW IF NOT EXISTS qc_history_sessions AS SELECT session_id,title,summary,message_count,last_message_preview,pinned,created_at,updated_at,updated_epoch FROM chat_sessions UNION ALL SELECT session_id,title,summary,message_count,last_message_preview,pinned,created_at,updated_at,updated_epoch FROM qc_archive_sessions;
+CREATE VIEW IF NOT EXISTS qc_history_messages AS SELECT id,session_id,role,content,thinking,trace_dots_json,tool_steps_json,mentioned_entities_json,created_at,created_epoch,rowid AS seq FROM chat_messages UNION ALL SELECT id,session_id,role,content,thinking,trace_dots_json,tool_steps_json,mentioned_entities_json,created_at,created_epoch,rowid AS seq FROM qc_archive_messages;
+
 CREATE VIRTUAL TABLE IF NOT EXISTS chat_messages_fts USING fts5(
     msg_id UNINDEXED,
     session_id UNINDEXED,

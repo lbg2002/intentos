@@ -1,0 +1,28 @@
+Final regression evidence / 2026-12-25 / lbg GNOME 50.1
+Published build: 1138c65b517d7aae88aee80e82b7cf4a5128bebd
+Published build tree: 3d08a98df50dc1e1d31147b7a2b773f01f9739f2
+Source of final test-only update (same program and packaging): f1f3c4c
+Frozen baseline: 9d7ea82. stdout logs remain locally private; hashes below identify exact recordings.
+
+log | Rust passed,failed,ignored (not counting filtered) | raw sha256
+baseline-rust-final.log | 234,3,0 | 21507f0d9fbcff5fd05fa0e82f0b428d31397b7fb7d345b61f1c74d28ec77a8a
+final-rust.log | 241,4,1 | 24930bd0bff38b8f83f7976ee65780d308ab9bb08db12d4908b73151d166b991
+v2-pidns-rust.log | 228,19,1 | 656aee879a283c871e3614cefe824dfd738c20e16f3948cd993d9948b8ba0669
+final-fix-all.log | 248,1,1 | 4a2ced29dbade80bbd9490e9f128ee30727641ef40a7f18c6c1923641e93e18a
+final-storage-probe.log | 0,1,0 | 86e3398024d999760127cb982fa5cffbfe2fee6e52e75418d53ac7295a030694
+final-fsops-canonical.log | 1,0,0 | f9c9dccb5af89cb62a4ff2bfb2790830284477e7513ed68e2fe9b6eb7d51a8b8
+final-canonical-rust.log | 249,0,1 | 9eca4cd80582ffeca1dcf1590a9cec5a297664cdc8fc85876bf75407a87d79f9
+final-fix-pidns.log | 3,0,0 | 49c8f97923df4737a810c1518bcecac81d7475e2ad45de7e0f2e942cd4edad66
+public-clippy.log | - | a3bd629394df97e06e9348a137b452cd38eb1d4fe70bb6dda822c9d6a7e5c8f9
+final-all-frontend.log | - | c6c05736f1d570665dcdd9354acedbe7c63738fd2fb60a68a2b109a140e1c89f
+
+Context: private tmpfs quota interrupted an intermediate public-source run; never count that run as pass.
+The test suite correctly considers arbitrary hidden temporary directories to be sensitive; do not relax checks.
+Final normal run: native /tmp/.tmp* after build cache moved to local disk; verified over 8 GiB headroom.
+Cargo compilation on local disk, jobs=2, synthetic HOME/XDG, explicitly selected private ASR venv.
+Real NumPy 2.5.5 and ONNX Runtime 1.32.0; no microphone, private recordings, models or paid APIs used.
+cargo test --offline --locked --workspace --no-fail-fast -- --test-threads=1 -> 249 pass / 0 fail / 1 ignored.
+Own PID namespace, synthetic ELF and archive tested separately: unit identity + archive + Wave3 end-to-end, 3/3.
+cargo fmt --all -- --check, cargo clippy --offline --locked --workspace --all-targets -- -D warnings -> success.
+The ignored real DSH test requires local installation and usable isolation; no paid model request was made.
+Do not infer physical desktop, real input methods, keyboard, power or 24h certification from these logs.

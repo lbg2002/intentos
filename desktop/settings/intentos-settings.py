@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""IntentOS 11-Page Comprehensive GTK4 Settings Center (`WP14` + Wave 3 Upgrades).
+"""IntentOS Comprehensive GTK4 Settings Center (`WP14` + Wave 3 Upgrades).
 
-Full 11-domain native GTK4 desktop application (`Gtk.StackSidebar` + `Gtk.Stack`) with
+Native GTK4 desktop application (grouped navigation + `Gtk.Stack`) with
 high-contrast Dark & Light theme support, zero `PyGIWarning`, zero invalid `TextView` calls, and:
   - Page 2 (`_build_page_02_brain`): Live `/v1/models` auto-discovery & interactive searchable
     model selector (`backend_bridge.get_backends_catalog({"refresh_remote": True})`,
@@ -11,11 +11,12 @@ high-contrast Dark & Light theme support, zero `PyGIWarning`, zero invalid `Text
     (`strict` / `balanced` / `developer`), and Session Scope Grants with 1-click revoke.
   - Page 5 (`_build_page_05_capabilities`): Personalized Non-CLI Desktop Software Translation Center
     (`app_adapter.discover_personal_apps`, `save_custom_adapter`, `close_app_verified`).
-  - Supports `--smoke-ui` (instantiates all 11 pages on real GTK4 with 0 warnings) and `--dump-json`.
+  - Supports `--smoke-ui` (instantiates all settings pages on real GTK4 with 0 warnings) and `--dump-json`.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -30,19 +31,21 @@ from pathlib import Path
 from typing import Any
 
 SETTINGS_CSS = """
+/* IntentOS 设置中心 — Apple System Settings × Liquid Glass Studio Design System */
+
 window.intentos-settings-win {
-  background-color: #141824;
+  background-color: #141720;
   background-image: none;
-  color: #f1f5f9;
+  color: #f3f6fc;
 }
 
 window.intentos-settings-win.intentos-light-theme {
-  background-color: #f8fafc;
+  background-color: #f3f5f9;
   background-image: none;
-  color: #0f172a;
+  color: #141923;
 }
 
-/* Strip GTK4 Adwaita dark charcoal background-image gradients across custom settings controls */
+/* Strip GTK4 Adwaita default gradients across custom controls */
 window.intentos-settings-win button,
 window.intentos-settings-win button:hover,
 window.intentos-settings-win button:active,
@@ -59,143 +62,422 @@ window.intentos-settings-win dropdown > button {
   -gtk-icon-shadow: none;
 }
 
-window.intentos-settings-win button,
+/* Unified Buttons (exclude native window titlebar controls) */
+window.intentos-settings-win button:not(.titlebutton),
 window.intentos-settings-win dropdown > button {
   background-color: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(148, 163, 184, 0.26);
-  color: #f1f5f9;
-  border-radius: 8px;
-  padding: 5px 11px;
-  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  color: #f1f5fc;
+  border-radius: 9px;
+  padding: 5px 12px;
+  font-weight: 500;
+  transition: background-color 110ms ease, border-color 110ms ease;
 }
 
-window.intentos-settings-win button:hover,
+window.intentos-settings-win button:not(.titlebutton):hover,
 window.intentos-settings-win dropdown > button:hover {
-  background-color: rgba(249, 115, 22, 0.22);
-  border-color: rgba(249, 115, 22, 0.62);
+  background-color: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
   color: #ffffff;
 }
 
-window.intentos-settings-win.intentos-light-theme button,
+window.intentos-settings-win.intentos-light-theme button:not(.titlebutton),
 window.intentos-settings-win.intentos-light-theme dropdown > button {
-  background-color: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  color: #0f172a;
+  background-color: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  color: #1a2230;
 }
 
-window.intentos-settings-win.intentos-light-theme button:hover,
+window.intentos-settings-win.intentos-light-theme button:not(.titlebutton):hover,
 window.intentos-settings-win.intentos-light-theme dropdown > button:hover {
-  background-color: #fff7ed;
-  border-color: #ea580c;
-  color: #ea580c;
+  background-color: #f4f7fc;
+  border-color: rgba(0, 113, 227, 0.34);
+  color: #0058b3;
 }
 
 window.intentos-settings-win button.intentos-primary-btn {
-  background-color: #ea580c;
-  background-image: none;
-  border: 1px solid #f97316;
+  background-color: #0a84ff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   color: #ffffff;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 window.intentos-settings-win button.intentos-primary-btn:hover {
-  background-color: #f97316;
-  background-image: none;
+  background-color: #2994ff;
   color: #ffffff;
 }
 
+window.intentos-settings-win.intentos-light-theme button.intentos-primary-btn {
+  background-color: #0071e3;
+  border: 1px solid #0066cc;
+  color: #ffffff;
+}
+
+window.intentos-settings-win.intentos-light-theme button.intentos-primary-btn:hover {
+  background-color: #007cf5;
+}
+
+window.intentos-settings-win button.intentos-ghost-btn {
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: #9ba8bd;
+}
+
+window.intentos-settings-win button.intentos-ghost-btn:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #f3f6fc;
+}
+
+window.intentos-settings-win.intentos-light-theme button.intentos-ghost-btn {
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: #546074;
+}
+
+window.intentos-settings-win.intentos-light-theme button.intentos-ghost-btn:hover {
+  background-color: rgba(15, 23, 42, 0.06);
+  color: #141923;
+}
+
 window.intentos-settings-win button.intentos-mode-active {
-  background-color: rgba(234, 88, 12, 0.28);
-  background-image: none;
-  border: 1px solid #f97316;
-  color: #ffedd5;
+  background-color: rgba(10, 132, 255, 0.22);
+  border: 1px solid rgba(10, 132, 255, 0.52);
+  color: #cfe6ff;
+  font-weight: 600;
 }
 
 window.intentos-settings-win.intentos-light-theme button.intentos-mode-active {
-  background-color: #ffedd5;
-  background-image: none;
-  border: 1px solid #ea580c;
-  color: #c2410c;
+  background-color: rgba(0, 113, 227, 0.12);
+  border: 1px solid rgba(0, 113, 227, 0.36);
+  color: #0058b3;
 }
 
 window.intentos-settings-win button.intentos-danger-btn {
-  background-color: rgba(220, 38, 38, 0.85);
-  background-image: none;
-  border: 1px solid #ef4444;
+  background-color: rgba(255, 69, 58, 0.88);
+  border: 1px solid #ff6b63;
   color: #ffffff;
 }
 
 window.intentos-settings-win entry {
-  background-color: rgba(15, 23, 42, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  color: #f8fafc;
-  border-radius: 8px;
-  padding: 4px 8px;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f3f6fc;
+  border-radius: 9px;
+  padding: 5px 10px;
+}
+
+window.intentos-settings-win entry:focus {
+  border-color: #0a84ff;
 }
 
 window.intentos-settings-win.intentos-light-theme entry {
   background-color: #ffffff;
-  border: 1px solid #cbd5e1;
-  color: #0f172a;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  color: #141923;
 }
 
+window.intentos-settings-win.intentos-light-theme entry:focus {
+  border-color: #0071e3;
+}
+
+/* Sidebar (Apple System Settings style) */
 .intentos-sidebar-panel {
-  background-color: #10141f;
-  background-image: none;
-  border-right: 1px solid rgba(148, 163, 184, 0.18);
+  background-color: #10131a;
+  background-image: linear-gradient(180deg, rgba(255,255,255,0.02) 0%, rgba(0,0,0,0.06) 100%);
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .intentos-light-theme .intentos-sidebar-panel {
-  background-color: #f1f5f9;
-  background-image: none;
-  border-right: 1px solid #cbd5e1;
+  background-color: #eaedf4;
+  background-image: linear-gradient(180deg, #eef1f7 0%, #e7ebf2 100%);
+  border-right: 1px solid rgba(15, 23, 42, 0.09);
 }
 
 .intentos-sidebar {
   background-color: transparent;
 }
 
+.intentos-nav-brand {
+  font-size: 14.5pt;
+  font-weight: 700;
+  color: #f3f6fc;
+}
+
+.intentos-light-theme .intentos-nav-brand {
+  color: #141923;
+}
+
+.intentos-nav-list {
+  background: transparent;
+  padding: 2px 10px;
+}
+
+.intentos-nav-heading {
+  color: #7d89a0;
+  font-size: 7.8pt;
+  font-weight: 700;
+  padding: 7px 10px 2px;
+}
+
+.intentos-light-theme .intentos-nav-heading {
+  color: #6a7588;
+}
+
+.intentos-nav-row {
+  background-color: transparent;
+  border-radius: 9px;
+  margin: 1px 0;
+  padding: 4px 8px;
+  transition: background-color 110ms ease;
+}
+
+.intentos-nav-row:focus-visible {
+  outline: 2px solid #0a84ff;
+  outline-offset: -2px;
+}
+
+.intentos-nav-row:hover {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+.intentos-nav-row:selected {
+  background-color: rgba(10, 132, 255, 0.22);
+  color: #ffffff;
+}
+
+.intentos-light-theme .intentos-nav-row:hover {
+  background-color: rgba(15, 23, 42, 0.05);
+}
+
+.intentos-light-theme .intentos-nav-row:selected {
+  background-color: rgba(0, 113, 227, 0.14);
+  color: #004c99;
+}
+
+/* Colorful macOS-style Rounded Square Icon Badges */
+.intentos-nav-badge {
+  min-width: 22px;
+  min-height: 22px;
+  border-radius: 6px;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+.badge-blue   { background-color: #0a84ff; }
+.badge-indigo { background-color: #5e5ce6; }
+.badge-purple { background-color: #af52de; }
+.badge-teal   { background-color: #30b0c7; }
+.badge-green  { background-color: #30d158; }
+.badge-amber  { background-color: #ff9f0a; }
+.badge-orange { background-color: #ff7a30; }
+.badge-red    { background-color: #ff453a; }
+.badge-slate  { background-color: #6c788e; }
+
+/* Segmented Theme Toggle in Sidebar Footer */
+.intentos-theme-seg {
+  padding: 2px;
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.intentos-light-theme .intentos-theme-seg {
+  background-color: rgba(15, 23, 42, 0.06);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+window.intentos-settings-win .intentos-theme-seg button.intentos-theme-seg-btn {
+  border-radius: 8px;
+  padding: 4px 10px;
+  min-height: 26px;
+  border: none;
+  background-color: transparent;
+  color: #9ba8bd;
+  font-size: 8.6pt;
+  font-weight: 500;
+}
+
+window.intentos-settings-win .intentos-theme-seg button.intentos-theme-seg-btn:checked {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+window.intentos-settings-win.intentos-light-theme .intentos-theme-seg button.intentos-theme-seg-btn {
+  background-color: transparent;
+  border: none;
+  color: #556074;
+}
+
+window.intentos-settings-win.intentos-light-theme .intentos-theme-seg button.intentos-theme-seg-btn:checked {
+  background-color: #ffffff;
+  color: #141923;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+/* Content Page Titles & Grouped Cards */
 .intentos-page-title {
-  font-size: 15pt;
-  font-weight: 800;
-  color: #fb923c;
-  margin-bottom: 4px;
+  font-size: 15.5pt;
+  font-weight: 700;
+  color: #f3f6fc;
+  margin-bottom: 2px;
 }
 
 .intentos-light-theme .intentos-page-title {
-  color: #ea580c;
+  color: #141923;
+}
+
+.qc-settings .intentos-page-title {
+  color: #f3f6fc;
+}
+
+.intentos-light-theme .qc-settings .intentos-page-title {
+  color: #141923;
 }
 
 .intentos-section-card {
-  background-color: #1c2230;
-  background-image: none;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 12px;
-  padding: 12px 14px;
-  margin-bottom: 8px;
+  background-color: #1b1f2a;
+  background-image: linear-gradient(180deg, rgba(255,255,255,0.03) 0%, rgba(255,255,255,0) 40%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  padding: 12px 15px;
+  margin-bottom: 6px;
 }
 
 .intentos-light-theme .intentos-section-card {
   background-color: #ffffff;
   background-image: none;
-  border: 1px solid rgba(15, 23, 42, 0.12);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
 .intentos-section-header {
-  font-size: 11pt;
+  font-size: 9.8pt;
   font-weight: 700;
-  color: #93c5fd;
-  margin-bottom: 6px;
+  color: #b7c2d6;
+  margin-bottom: 4px;
 }
 
 .intentos-light-theme .intentos-section-header {
-  color: #1e40af;
+  color: #465164;
 }
 
+.intentos-pref-row {
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.intentos-light-theme .intentos-pref-row {
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.intentos-pref-row-last {
+  padding: 6px 0 2px 0;
+  border-bottom: none;
+}
+
+/* 4-Layout Selection Cards */
+window.intentos-settings-win .qc-settings button.qc-layout-card {
+  background-color: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 13px;
+  padding: 8px 10px;
+  color: #edf2fa;
+  font-weight: 600;
+}
+
+window.intentos-settings-win .qc-settings button.qc-layout-card:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  border-color: rgba(10, 132, 255, 0.45);
+}
+
+window.intentos-settings-win .qc-settings button.qc-layout-card:checked {
+  background-color: rgba(10, 132, 255, 0.18);
+  border: 2px solid #0a84ff;
+  color: #ffffff;
+}
+
+window.intentos-settings-win .qc-settings button.qc-layout-card:focus-visible {
+  outline: 2px solid #66b2ff;
+  outline-offset: 2px;
+}
+
+window.intentos-settings-win.intentos-light-theme .qc-settings button.qc-layout-card {
+  background-color: #f6f8fc;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: #1a2230;
+}
+
+window.intentos-settings-win.intentos-light-theme .qc-settings button.qc-layout-card:hover {
+  background-color: #eef3fb;
+  border-color: rgba(0, 113, 227, 0.36);
+}
+
+window.intentos-settings-win.intentos-light-theme .qc-settings button.qc-layout-card:checked {
+  background-color: rgba(0, 113, 227, 0.10);
+  border: 2px solid #0071e3;
+  color: #004c99;
+}
+
+.qc-layout-sub {
+  font-size: 8pt;
+  font-weight: 400;
+  color: #8f9bb0;
+}
+
+.intentos-light-theme .qc-layout-sub {
+  color: #626d80;
+}
+
+/* Compact Ring Deep-Link Footer Bar */
+.intentos-compact-footer {
+  padding: 10px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background-color: rgba(16, 19, 26, 0.85);
+}
+
+.intentos-light-theme .intentos-compact-footer {
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  background-color: rgba(248, 250, 254, 0.96);
+}
+
+/* About & Update Hero */
+.intentos-about-hero {
+  padding: 4px 2px;
+}
+
+.intentos-version-label {
+  font-size: 16pt;
+  font-weight: 700;
+  color: #d7e3f7;
+}
+
+.intentos-light-theme .intentos-version-label {
+  color: #1c2432;
+}
+
+.intentos-update-status {
+  font-weight: 600;
+  font-size: 10.5pt;
+}
+
+.intentos-update-confirm {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background-color: rgba(10, 132, 255, 0.12);
+  border: 1px solid rgba(10, 132, 255, 0.34);
+}
+
+.intentos-light-theme .intentos-update-confirm {
+  background-color: rgba(0, 113, 227, 0.08);
+  border: 1px solid rgba(0, 113, 227, 0.24);
+}
+
+/* Semantic Status Tiers */
 .intentos-tier-ok {
   background-color: rgba(16, 185, 129, 0.12);
-  border: 1px solid rgba(16, 185, 129, 0.40);
-  border-radius: 8px;
+  border: 1px solid rgba(16, 185, 129, 0.36);
+  border-radius: 10px;
   padding: 8px 10px;
 }
 
@@ -207,8 +489,8 @@ window.intentos-settings-win.intentos-light-theme entry {
 
 .intentos-tier-warn {
   background-color: rgba(245, 158, 11, 0.12);
-  border: 1px solid rgba(245, 158, 11, 0.42);
-  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  border-radius: 10px;
   padding: 8px 10px;
 }
 
@@ -219,9 +501,9 @@ window.intentos-settings-win.intentos-light-theme entry {
 }
 
 .intentos-tier-deny {
-  background-color: rgba(239, 68, 68, 0.12);
-  border: 1px solid rgba(239, 68, 68, 0.42);
-  border-radius: 8px;
+  background-color: rgba(255, 69, 58, 0.12);
+  border: 1px solid rgba(255, 69, 58, 0.38);
+  border-radius: 10px;
   padding: 8px 10px;
 }
 
@@ -231,87 +513,72 @@ window.intentos-settings-win.intentos-light-theme entry {
   color: #991b1b;
 }
 
-.intentos-status-ok {
-  color: #34d399;
-  font-weight: 700;
-}
-
-.intentos-light-theme .intentos-status-ok {
-  color: #047857;
-}
-
-.intentos-status-warn {
-  color: #fbbf24;
-  font-weight: 700;
-}
-
-.intentos-light-theme .intentos-status-warn {
-  color: #b45309;
-}
+.intentos-status-ok { color: #34d399; font-weight: 600; }
+.intentos-light-theme .intentos-status-ok { color: #047857; }
+.intentos-status-warn { color: #fbbf24; font-weight: 600; }
+.intentos-light-theme .intentos-status-warn { color: #b45309; }
 
 .intentos-mono-scroll {
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 8px;
-  background-color: #0f131d;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 10px;
+  background-color: #0f131c;
 }
 
 .intentos-light-theme .intentos-mono-scroll {
-  border: 1px solid #e2e8f0;
-  background-color: #f8fafc;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  background-color: #f6f8fc;
 }
 
 textview.intentos-mono-box,
 textview.intentos-mono-box text {
   font-family: monospace;
-  font-size: 9.5pt;
-  background-color: #0f131d;
+  font-size: 9.2pt;
+  background-color: #0f131c;
   background-image: none;
   color: #e2e8f0;
-  padding: 6px;
+  padding: 8px;
 }
 
 .intentos-light-theme textview.intentos-mono-box,
 .intentos-light-theme textview.intentos-mono-box text {
-  background-color: #f8fafc;
+  background-color: #f6f8fc;
   background-image: none;
   color: #1e293b;
 }
 
 .intentos-muted-lbl {
   font-size: 9pt;
-  color: #94a3b8;
+  color: #929eb4;
 }
 
 .intentos-light-theme .intentos-muted-lbl {
-  color: #475569;
+  color: #5b6678;
 }
 
 .intentos-tray-card {
   background-color: rgba(15, 23, 42, 0.55);
-  border: 1px solid rgba(56, 189, 248, 0.30);
-  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 10px;
   padding: 8px 10px;
 }
 
 .intentos-light-theme .intentos-tray-card {
   background-color: #f8fafc;
-  border: 1px solid rgba(2, 132, 199, 0.30);
+  border: 1px solid rgba(2, 132, 199, 0.28);
 }
 
 button.intentos-tray-btn {
-  padding: 2px 8px;
-  border-radius: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
   background-color: rgba(56, 189, 248, 0.14);
-  background-image: none;
-  border: 1px solid rgba(56, 189, 248, 0.42);
+  border: 1px solid rgba(56, 189, 248, 0.40);
   color: #7dd3fc;
-  font-size: 9pt;
-  font-weight: 700;
+  font-size: 8.8pt;
+  font-weight: 600;
 }
 
 button.intentos-tray-btn:hover {
-  background-color: rgba(56, 189, 248, 0.26);
-  color: #e0f2fe;
+  background-color: rgba(56, 189, 248, 0.24);
 }
 
 .intentos-light-theme button.intentos-tray-btn {
@@ -321,47 +588,47 @@ button.intentos-tray-btn:hover {
 }
 
 window.intentos-settings-win button:disabled {
-  opacity: 0.48;
+  opacity: 0.45;
 }
 
 .intentos-asr-card,
 .intentos-app-inv-card {
-  background-color: rgba(15, 23, 42, 0.58);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 11px;
   padding: 9px 12px;
 }
 
 .intentos-light-theme .intentos-asr-card,
 .intentos-light-theme .intentos-app-inv-card {
-  background-color: #f8fafc;
-  border: 1px solid #cbd5e1;
+  background-color: #f6f8fc;
+  border: 1px solid rgba(15, 23, 42, 0.09);
 }
 
 .intentos-badge-pill {
-  background-color: rgba(249, 115, 22, 0.18);
-  border: 1px solid rgba(249, 115, 22, 0.45);
-  color: #fdba74;
+  background-color: rgba(10, 132, 255, 0.16);
+  border: 1px solid rgba(10, 132, 255, 0.38);
+  color: #9bcaff;
   border-radius: 999px;
-  padding: 1px 8px;
-  font-size: 8.5pt;
-  font-weight: 700;
+  padding: 2px 8px;
+  font-size: 8.2pt;
+  font-weight: 600;
 }
 
 .intentos-light-theme .intentos-badge-pill {
-  background-color: #ffedd5;
-  border: 1px solid #fb923c;
-  color: #c2410c;
+  background-color: rgba(0, 113, 227, 0.10);
+  border: 1px solid rgba(0, 113, 227, 0.26);
+  color: #0058b3;
 }
 
 .intentos-badge-running {
-  background-color: rgba(16, 185, 129, 0.18);
-  border: 1px solid rgba(16, 185, 129, 0.48);
+  background-color: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.40);
   color: #6ee7b7;
   border-radius: 999px;
-  padding: 1px 8px;
-  font-size: 8.5pt;
-  font-weight: 700;
+  padding: 2px 8px;
+  font-size: 8.2pt;
+  font-weight: 600;
 }
 
 .intentos-light-theme .intentos-badge-running {
@@ -371,19 +638,81 @@ window.intentos-settings-win button:disabled {
 }
 
 .intentos-badge-source {
-  background-color: rgba(148, 163, 184, 0.16);
-  border: 1px solid rgba(148, 163, 184, 0.34);
+  background-color: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.26);
   color: #cbd5e1;
-  border-radius: 6px;
-  padding: 1px 7px;
-  font-size: 8.5pt;
-  font-weight: 600;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 8.2pt;
+  font-weight: 500;
 }
 
 .intentos-light-theme .intentos-badge-source {
-  background-color: #e2e8f0;
-  border: 1px solid #94a3b8;
-  color: #334155;
+  background-color: rgba(15, 23, 42, 0.06);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: #4b5565;
+}
+
+/* Liquid Glass Appearance Sliders & Value Pills */
+.intentos-value-pill {
+  min-width: 54px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #e6ecf8;
+  font-size: 8.6pt;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.intentos-light-theme .intentos-value-pill {
+  background-color: rgba(15, 23, 42, 0.055);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: #1f2937;
+}
+
+window.intentos-settings-win scale.intentos-glass-scale trough {
+  min-width: 0;
+  min-height: 6px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.14);
+  background-image: none;
+  border: none;
+}
+
+window.intentos-settings-win.intentos-light-theme scale.intentos-glass-scale trough {
+  background-color: rgba(15, 23, 42, 0.13);
+}
+
+window.intentos-settings-win scale.intentos-glass-scale highlight {
+  min-width: 0;
+  min-height: 6px;
+  margin: 0;
+  border-radius: 999px;
+  background-color: #0a84ff;
+  background-image: none;
+  border: none;
+}
+
+window.intentos-settings-win.intentos-light-theme scale.intentos-glass-scale highlight {
+  background-color: #0071e3;
+}
+
+window.intentos-settings-win scale.intentos-glass-scale slider,
+window.intentos-settings-win scale.intentos-glass-scale slider:backdrop {
+  min-width: 16px;
+  min-height: 16px;
+  margin: -5px 0;
+  border-radius: 999px;
+  background-color: #f8fafc;
+  background-image: none;
+  border: 1px solid rgba(15, 23, 42, 0.18);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+
+window.intentos-settings-win scale.intentos-glass-scale slider:hover {
+  background-color: #ffffff;
 }
 """
 
@@ -454,6 +783,18 @@ DEFAULT_SPEECH_MODELS_CATALOG: list[dict[str, Any]] = [
 ]
 
 
+def file_index_status(resources: dict[str, Any]) -> str:
+    state = resources.get("file_index_state")
+    status = {
+        "deferred_cached_only": "文件索引未开始；目前仅使用已有缓存。",
+        "scoped_snapshot": "已建立授权目录范围内的有限快照。",
+        "partial_scoped_snapshot": "授权目录快照不完整（可能受远程挂载、权限或扫描预算限制）。",
+    }.get(state, "当前核心未提供文件索引状态。")
+    if resources.get("authorized_directories") == []:
+        status += " 请先主动设置要检索的授权目录。"
+    return status + " 没有检索到不代表文件不存在。"
+
+
 def normalize_settings_page_name(raw_page: str) -> str:
     key = (raw_page or "").strip().lower()
     if not key:
@@ -500,6 +841,14 @@ def normalize_settings_page_name(raw_page: str) -> str:
         "automation": "automation",
         "11": "maintenance",
         "maintenance": "maintenance",
+        "quick-chat": "interaction",
+        "interaction": "interaction",
+        "prompts": "interaction",
+        "about": "about",
+        "update": "about",
+        "updates": "about",
+        "13": "about",
+        "page13": "about",
     }
     return alias_map.get(key, key)
 
@@ -693,6 +1042,145 @@ def call_module_rpc(
     )
 
 
+QC_FIELDS = {
+    "quick_chat_layout": (None, "launcher", "classic", "immersive", "capsule"),
+    "quick_chat_blur": ("auto", "off"),
+    "quick_chat_motion": ("system", "reduced"),
+    "quick_chat_notifications": (False, True),
+}
+
+QC_APPEARANCE_CHOICES = {
+    "theme": ("system", "dark", "light"),
+    "quick_chat_glass_style": ("crystal", "frosted", "obsidian", "minimal"),
+}
+
+QC_APPEARANCE_RANGES = {
+    "quick_chat_opacity": (60, 100),
+    "quick_chat_reading_opacity": (75, 100),
+    "quick_chat_corner_radius": (12, 34),
+    "quick_chat_width": (520, 900),
+}
+
+QC_APPEARANCE_DEFAULTS = {
+    "theme": "system",
+    "quick_chat_glass_style": "crystal",
+    "quick_chat_opacity": 91,
+    "quick_chat_reading_opacity": 97,
+    "quick_chat_corner_radius": 24,
+    "quick_chat_width": 692,
+}
+
+
+def _is_valid_qc_pref(key, value):
+    if key in QC_FIELDS:
+        return value in QC_FIELDS[key]
+    if key in QC_APPEARANCE_CHOICES:
+        return value in QC_APPEARANCE_CHOICES[key]
+    if key in QC_APPEARANCE_RANGES:
+        lo, hi = QC_APPEARANCE_RANGES[key]
+        return isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+    return False
+
+
+def qc_supported_layouts(surface_path, display_name):
+    """Only new, compatible GTK clients on a tested display family can persist a layout.
+    Parse declarations without importing or executing the launcher.
+    """
+    if not any(name in display_name.lower() for name in ("wayland", "x11")):
+        return frozenset()
+    try:
+        path = Path(surface_path)
+        if path.stat().st_size > 512 * 1024:
+            return frozenset()
+        assignments = {}
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                key = node.targets[0].id
+                if key in ("QUICK_CHAT_PERSISTABLE_LAYOUTS","QUICK_CHAT_LAYOUT_CONTRACT"):
+                    assignments[key] = ast.literal_eval(node.value)
+        keys = assignments.get("QUICK_CHAT_PERSISTABLE_LAYOUTS")
+        if assignments.get("QUICK_CHAT_LAYOUT_CONTRACT") != 1 or not isinstance(keys, (tuple,list)):
+            return frozenset()
+        return frozenset(k for k in keys if isinstance(k,str) and k in QC_FIELDS["quick_chat_layout"][1:])
+    except (OSError, SyntaxError, ValueError, TypeError):
+        return frozenset()
+
+
+def qc_preview_svg(layout):
+    """Tiny static Liquid Glass illustration of the four real views; no screenshots, timers or GL."""
+    backdrop = (
+        '<defs><linearGradient id="g-bg" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0" stop-color="#2c3548"/><stop offset="1" stop-color="#1b2232"/></linearGradient>'
+        '<linearGradient id="g-accent" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0" stop-color="#38d4f0"/><stop offset="1" stop-color="#5e9eff"/></linearGradient></defs>'
+        '<rect x="1" y="1" width="118" height="62" rx="8" fill="url(#g-bg)" stroke="#404c64" stroke-width="1"/>'
+        '<rect x="9" y="8" width="102" height="48" rx="4" fill="#374258" opacity=".55"/>'
+        '<path d="M16 16h26m-26 7h46m-46 7h34m-34 7h42" stroke="#98a6c0" opacity=".4" stroke-linecap="round" stroke-width="2"/>'
+    )
+    if layout == "launcher":
+        panel = (
+            '<rect x="14" y="23" width="92" height="17" rx="8.5" fill="#1b2130" stroke="#7aaeff" stroke-width="1"/>'
+            '<circle cx="24" cy="31.5" r="3.8" fill="none" stroke="url(#g-accent)" stroke-width="1.8"/>'
+            '<path d="M33 31.5h48" stroke="#dce5f5" stroke-width="2" stroke-linecap="round" opacity=".82"/>'
+            '<circle cx="96" cy="31.5" r="4" fill="#5e9eff"/>'
+        )
+    elif layout == "classic":
+        panel = (
+            '<rect x="44" y="5" width="66" height="54" rx="7" fill="#1b2130" stroke="#62718e" stroke-width="1"/>'
+            '<path d="M51 12h52" stroke="#8fb9ff" stroke-width="2" stroke-linecap="round" opacity=".7"/>'
+            '<path d="M51 22h36m-36 6h44m-44 6h28" stroke="#b9c6db" stroke-width="2" stroke-linecap="round" opacity=".55"/>'
+            '<rect x="51" y="45" width="52" height="8" rx="4" fill="#2b354b"/>'
+            '<circle cx="98" cy="49" r="2.6" fill="#5e9eff"/>'
+        )
+    elif layout == "immersive":
+        panel = (
+            '<rect x="1" y="1" width="118" height="62" rx="8" fill="#121723" stroke="#39445b" stroke-width="1"/>'
+            '<rect x="58" y="10" width="38" height="9" rx="4.5" fill="#2a4068"/>'
+            '<path d="M22 28h76m-76 6h58m-58 6h68" stroke="#c8d4e8" stroke-width="2" stroke-linecap="round" opacity=".72"/>'
+            '<rect x="22" y="48" width="76" height="8" rx="4" fill="#21293c" stroke="#5e9eff" stroke-width=".8"/>'
+        )
+    else:
+        panel = (
+            '<rect x="33" y="26" width="54" height="12" rx="6" fill="#1b2130" stroke="#7aaeff" stroke-width="1"/>'
+            '<circle cx="40.5" cy="32" r="2.6" fill="none" stroke="url(#g-accent)" stroke-width="1.4"/>'
+            '<path d="M48 32h24" stroke="#dce5f5" stroke-width="1.8" stroke-linecap="round" opacity=".82"/>'
+            '<circle cx="80" cy="32" r="2.5" fill="#5e9eff"/>'
+        )
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="64" viewBox="0 0 120 64">' + backdrop + panel + '</svg>'
+
+
+def patch_display_preferences(previous, changes, rpc=None):
+    """Write only explicit edits, require server CAS + exact readback."""
+    rpc = rpc or call_module_rpc
+    def read():
+        response = rpc("config_center", "get_domain", {"domain_key": "interaction_config"}, timeout=3)
+        info = response.get("result", {}).get("data", {})
+        if not response.get("ok") or not isinstance(info, dict) or not QC_FIELDS.keys() <= info.keys():
+            raise ValueError("核心尚不支持随问偏好，原设置未更改")
+        return info
+
+    current = read()
+    if not changes:
+        return current
+    if any(not _is_valid_qc_pref(k, v) for k, v in changes.items()):
+        raise ValueError("不支持此显示偏好")
+    if any(k not in current for k in changes):
+        raise ValueError("核心版本较旧，暂不支持部分外观参数，请先更新核心服务")
+    if any(k not in previous for k in changes):
+        raise ValueError("请先刷新当前设置后再保存")
+    expected = {k: previous[k] for k in changes}
+    if any(current[k] != v for k, v in expected.items()):
+        raise ValueError("另一窗口已修改此偏好，请刷新后再试")
+    response = rpc("config_center", "update_domain", {"domain_key": "interaction_config",
+        "data": changes, "expected_quick_chat": expected}, timeout=4)
+    if not response.get("ok"):
+        raise ValueError("保存未确认，请刷新后再试")
+    result = read()
+    if any(result.get(k) != v for k, v in changes.items()):
+        raise ValueError("读回与选择不同，请刷新；没有覆盖其他设置")
+    return result
+
+
 def fetch_combined_settings() -> dict[str, Any]:
     """Fetch legacy `get_settings_overview` merged with `config_center`, `memory_hub`, `app_adapter`, and `backend_bridge`."""
     try:
@@ -704,12 +1192,6 @@ def fetch_combined_settings() -> dict[str, Any]:
         dom_res = call_module_rpc("config_center", "get_all_domains", {}, timeout=4.0)
         if dom_res.get("ok") and isinstance(dom_res.get("result"), dict):
             overview["domains"] = dom_res["result"]
-    except Exception:
-        pass
-    try:
-        mem_dash = call_module_rpc("memory_hub", "get_memory_dashboard", {}, timeout=4.0)
-        if mem_dash.get("ok") and isinstance(mem_dash.get("result"), dict):
-            overview["memory_hub"] = mem_dash["result"]
     except Exception:
         pass
     try:
@@ -856,6 +1338,7 @@ def run_settings_ui(
     smoke_ui: bool = False,
     initial_page: str = "",
     initial_inspect_app: str = "",
+    inspect_ui=None,
 ) -> int:
     if smoke_ui and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         print(json.dumps({"ok": True, "skipped": "no DISPLAY or WAYLAND_DISPLAY"}, ensure_ascii=False))
@@ -869,7 +1352,7 @@ def run_settings_ui(
         gi.require_version("Gtk", "4.0")
         gi.require_version("Gdk", "4.0")
         gi.require_version("Pango", "1.0")
-        from gi.repository import Gdk, GLib, Gtk, Pango  # type: ignore
+        from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # type: ignore
     except Exception as exc:
         sys_py = "/usr/bin/python3"
         if (
@@ -891,15 +1374,20 @@ def run_settings_ui(
 
     class SettingsCenterApp(Gtk.Application):
         def __init__(self, is_smoke: bool = False) -> None:
-            super().__init__(application_id="org.intentos.Settings")
+            super().__init__(application_id="org.intentos.Settings", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
             self.smoke_mode: bool = is_smoke
             self.initial_page: str = normalize_settings_page_name(initial_page)
+            self._show_prompt_subpanel = initial_page == "prompts"
             self.initial_inspect_app: str = initial_inspect_app
             self.light_theme: bool = detect_system_light_theme()
             self.ov: dict[str, Any] = {}
             self.domains: dict[str, Any] = {}
             self.css_errors: list[str] = []
             self.win: Gtk.Window | None = None
+            self._stack = None
+            self._compact = False
+            self._compact_page = ""
+            self._dispose_update_page = None
             self._page01_speech_switch: Any = None
             self._page01_asr_models_count: int = 0
             self._page03_save_decay_btn: Any = None
@@ -939,6 +1427,13 @@ def run_settings_ui(
                     self.win.add_css_class("intentos-light-theme")
                 else:
                     self.win.remove_css_class("intentos-light-theme")
+            bd = getattr(self, "_theme_btn_dark", None)
+            bl = getattr(self, "_theme_btn_light", None)
+            if bd is not None and bl is not None:
+                if light and not bl.get_active():
+                    bl.set_active(True)
+                elif not light and not bd.get_active():
+                    bd.set_active(True)
 
         def _refresh_state(self) -> None:
             if self.smoke_mode:
@@ -1018,77 +1513,9 @@ def run_settings_ui(
                 flow.remove(child)
                 child = nxt
 
-        def _check_software_update(self, button, win):
-            if not button.get_sensitive():
-                return
-            button.set_sensitive(False)
-            button.set_label("正在检查…")
-            helper = "/usr/lib/intentos/software_update.py"
-
-            def show(data):
-                button.set_label("检查更新")
-                button.set_sensitive(True)
-                if not win.get_visible():
-                    return False
-                item = data.get("offer")
-                dialog = Gtk.Window(title="软件更新", transient_for=win, modal=True, resizable=True)
-                dialog.set_default_size(410, -1)
-                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
-                for side in ("top", "bottom", "start", "end"):
-                    getattr(box, "set_margin_" + side)(22)
-                dialog.set_child(box)
-                title = Gtk.Label(xalign=0, wrap=True, css_classes=["title-2"])
-                title.set_text(("更新至 " + item["tag"]) if item else
-                               ("检查未完成" if data.get("error") else "暂无正式更新"))
-                box.append(title)
-                summary = data.get("error") or ("当前版本 " + data.get("current", ""))
-                if item:
-                    summary += f"   ·   {item['size'] / 1000000:.1f} MB"
-                box.append(Gtk.Label(label=summary, xalign=0, wrap=True, css_classes=["dim-label"]))
-                if item:
-                    notes = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
-                                      max_width_chars=40, selectable=True)
-                    notes.set_text(item["notes"])
-                    scroll = Gtk.ScrolledWindow(max_content_height=260, propagate_natural_height=True,
-                                                 hscrollbar_policy=Gtk.PolicyType.NEVER)
-                    scroll.set_child(notes)
-                    box.append(scroll)
-                actions = Gtk.Box(spacing=10, halign=Gtk.Align.END)
-                later = Gtk.Button(label="稍后" if item else "关闭", css_classes=["pill"])
-                later.connect("clicked", lambda *_: dialog.close())
-                actions.append(later)
-                if item:
-                    def install(go):
-                        go.set_sensitive(False)
-                        try:
-                            subprocess.Popen(["/usr/bin/python3", "-I", "-B", helper, "--install", item["token"]],
-                                             start_new_session=True, stdin=subprocess.DEVNULL,
-                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        except OSError:
-                            title.set_text("无法启动安装，请重试。")
-                            go.set_sensitive(True)
-                            return
-                        dialog.close()
-                    go = Gtk.Button(label="立即更新", css_classes=["pill", "suggested-action"])
-                    go.connect("clicked", install)
-                    actions.append(go)
-                box.append(actions)
-                dialog.present()
-                return False
-
-            def lookup():
-                try:
-                    result = subprocess.run(["/usr/bin/python3", "-I", "-B", helper],
-                                            capture_output=True, timeout=40, check=False)
-                    data = json.loads(result.stdout)
-                except (OSError, ValueError, subprocess.TimeoutExpired):
-                    data = {"error": "请检查网络连接和 IntentOS 安装状态。"}
-                GLib.idle_add(show, data)
-            threading.Thread(target=lookup, daemon=True).start()
-
         def build_all_pages_onto_window(self, win: Gtk.Window) -> Gtk.Stack:
             self.win = win
-            win.set_title("IntentOS 设置中心 (11 页全要素配置 · v0.3)")
+            win.set_title("IntentOS 设置中心")
             win.set_default_size(1040, 720)
             win.add_css_class("intentos-settings-win")
             self._apply_theme(self.light_theme)
@@ -1100,32 +1527,62 @@ def run_settings_ui(
             left_panel.add_css_class("intentos-sidebar-panel")
             left_panel.set_size_request(230, -1)
 
-            sidebar = Gtk.StackSidebar()
-            sidebar.set_vexpand(True)
-            sidebar.add_css_class("intentos-sidebar")
+            identity = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+            identity.set_margin_start(15)
+            identity.set_margin_end(12)
+            identity.set_margin_top(14)
+            identity.set_margin_bottom(6)
+            ring_svg = Path(__file__).resolve().parents[1] / "gtk-fallback" / "quick-chat-ring.svg"
+            if ring_svg.is_file():
+                r_img = Gtk.Image.new_from_file(str(ring_svg))
+                r_img.set_pixel_size(26)
+                r_img.set_valign(Gtk.Align.CENTER)
+                identity.append(r_img)
+            id_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            id_col.set_valign(Gtk.Align.CENTER)
+            name = Gtk.Label(label="IntentOS", xalign=0)
+            name.add_css_class("intentos-nav-brand")
+            subtitle = Gtk.Label(label="设置中心", xalign=0)
+            subtitle.add_css_class("intentos-muted-lbl")
+            id_col.append(name)
+            id_col.append(subtitle)
+            identity.append(id_col)
+            left_panel.append(identity)
+            navigation = Gtk.ScrolledWindow(vexpand=True)
+            navigation.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sidebar = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+            sidebar.add_css_class("intentos-nav-list")
+            navigation.set_child(sidebar)
 
-            theme_toggle_btn = Gtk.Button(label="◑ 切换深色/浅色主题")
-            theme_toggle_btn.set_margin_start(10)
-            theme_toggle_btn.set_margin_end(10)
-            theme_toggle_btn.set_margin_bottom(10)
-            theme_toggle_btn.connect("clicked", lambda _b: self._apply_theme(not self.light_theme))
+            theme_seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2, homogeneous=True)
+            theme_seg.add_css_class("intentos-theme-seg")
+            theme_seg.set_margin_start(12)
+            theme_seg.set_margin_end(12)
+            theme_seg.set_margin_bottom(12)
+            btn_dark = Gtk.ToggleButton(label="深色", active=not self.light_theme)
+            btn_light = Gtk.ToggleButton(label="浅色", group=btn_dark, active=self.light_theme)
+            btn_dark.add_css_class("intentos-theme-seg-btn")
+            btn_light.add_css_class("intentos-theme-seg-btn")
+            btn_dark.connect("toggled", lambda b: self._apply_theme(False) if b.get_active() else None)
+            btn_light.connect("toggled", lambda b: self._apply_theme(True) if b.get_active() else None)
+            self._theme_btn_dark = btn_dark
+            self._theme_btn_light = btn_light
+            theme_seg.append(btn_dark)
+            theme_seg.append(btn_light)
 
-            left_panel.append(sidebar)
-            updates = Gtk.Button(label="检查更新", margin_start=10, margin_end=10, margin_bottom=8)
-            updates.connect("clicked", self._check_software_update, win)
-            left_panel.append(updates)
-            left_panel.append(theme_toggle_btn)
+            left_panel.append(navigation)
+            left_panel.append(theme_seg)
 
             stack = Gtk.Stack()
-            stack.set_transition_type(Gtk.StackTransitionType.SLIDE_UP_DOWN)
+            stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+            stack.set_transition_duration(130)
             stack.set_hexpand(True)
             stack.set_vexpand(True)
-            sidebar.set_stack(stack)
 
             main_hbox.append(left_panel)
             main_hbox.append(stack)
 
-            # Build all 11 Pages (§14.2)
+            # Keep every existing page and deep-link; the navigation is separate.
             self._build_page_01_overview(stack)
             self._build_page_02_brain(stack)
             self._build_page_03_memories(stack)
@@ -1137,20 +1594,141 @@ def run_settings_ui(
             self._build_page_09_undo(stack)
             self._build_page_10_automation(stack)
             self._build_page_11_maintenance(stack)
+            self._build_interaction(stack)
+            self._build_about(stack)
+            groups = (
+                ("通用", (("overview", "概览与语音", "audio-input-microphone-symbolic", "badge-red"),
+                          ("interaction", "随问与外观", "system-search-symbolic", "badge-blue"),
+                          ("brain", "模型与后端", "network-server-symbolic", "badge-indigo"))),
+                ("上下文与能力", (("memories", "记忆与上下文", "document-open-recent-symbolic", "badge-purple"),
+                          ("skills", "技能与路径", "folder-symbolic", "badge-amber"),
+                          ("capabilities", "应用联动", "view-app-grid-symbolic", "badge-teal"),
+                          ("resources", "资源与项目", "folder-documents-symbolic", "badge-blue"),
+                          ("web", "网站与搜索", "web-browser-symbolic", "badge-teal"),
+                          ("automation", "自动化", "system-run-symbolic", "badge-orange"))),
+                ("安全与维护", (("permissions", "权限与安全", "security-high-symbolic", "badge-green"),
+                          ("undo", "撤销与备份", "edit-undo-symbolic", "badge-slate"),
+                          ("maintenance", "快捷键与诊断", "preferences-system-symbolic", "badge-slate"),
+                          ("about", "关于与更新", "help-about-symbolic", "badge-blue"))),
+            )
+            rows = {}
+            for group, items in groups:
+                heading = Gtk.ListBoxRow(selectable=False, activatable=False)
+                label = Gtk.Label(label=group, xalign=0)
+                label.add_css_class("intentos-nav-heading")
+                heading.set_child(label)
+                sidebar.append(heading)
+                for page, title, icon, badge_cls in items:
+                    row = Gtk.ListBoxRow()
+                    row.set_halign(Gtk.Align.FILL)
+                    content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+                    content.set_halign(Gtk.Align.START)
+                    content.set_hexpand(True)
+                    badge = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+                    badge.set_size_request(22, 22)
+                    badge.add_css_class("intentos-nav-badge")
+                    badge.add_css_class(badge_cls)
+                    ico = Gtk.Image.new_from_icon_name(icon)
+                    ico.set_pixel_size(13)
+                    ico.set_halign(Gtk.Align.CENTER)
+                    ico.set_valign(Gtk.Align.CENTER)
+                    ico.set_hexpand(True)
+                    ico.set_vexpand(True)
+                    badge.append(ico)
+                    content.append(badge)
+                    content.append(Gtk.Label(label=title, xalign=0))
+                    row.set_child(content)
+                    row.page_id = page
+                    row.add_css_class("intentos-nav-row")
+                    sidebar.append(row)
+                    rows[page] = row
+            def on_selected(_list, row):
+                page = getattr(row, "page_id", None)
+                if page and stack.get_visible_child_name() != page:
+                    stack.set_visible_child_name(page)
+            def sync_navigation(*_):
+                row = rows.get(stack.get_visible_child_name())
+                if row is not None and sidebar.get_selected_row() is not row:
+                    sidebar.select_row(row)
+                if row is not None:
+                    def reveal(*_):
+                        if sidebar.get_selected_row() is not row: return False
+                        rect=row.get_allocation()
+                        adj=navigation.get_vadjustment()
+                        if rect.y < adj.get_value(): adj.set_value(rect.y)
+                        elif rect.y+rect.height > adj.get_value()+adj.get_page_size():
+                            adj.set_value(rect.y+rect.height-adj.get_page_size())
+                        return False
+                    # One frame, after native layout sizing; no persistent tick.
+                    navigation.add_tick_callback(reveal)
+            sidebar.connect("row-selected", on_selected)
+            stack.connect("notify::visible-child-name", sync_navigation)
+            sync_navigation()
+            self._navigation_rows = rows
             return stack
 
+        def do_command_line(self, command):
+            args = list(command.get_arguments())[1:]
+            self.initial_page, self.initial_inspect_app = "", ""
+            for flag, value in zip(args, args[1:]):
+                if flag == "--page":
+                    self.initial_page = normalize_settings_page_name(value)
+                    self._show_prompt_subpanel = value == "prompts"
+                elif flag == "--inspect-app": self.initial_inspect_app = value
+            self.activate()
+            return 0
+
         def do_activate(self) -> None:
-            self._load_css()
-            self._refresh_state()
-            win = Gtk.ApplicationWindow(application=self)
-            stack = self.build_all_pages_onto_window(win)
             target_page = normalize_settings_page_name(self.initial_page)
+            win = self.get_active_window()
+            if win is None:
+                self._load_css()
+                win = Gtk.ApplicationWindow(application=self)
+                self.win = win
+                self._stack = None
+            if self._stack is None or (self._compact and target_page != self._compact_page):
+                if callable(self._dispose_update_page): self._dispose_update_page()
+                self._dispose_update_page = None
+                if target_page in ("interaction", "about"):
+                    # The ring deep-link must not scan memories, discover models or
+                    # contact remote services just to render four layout choices.
+                    self._compact = True
+                    self._compact_page = target_page
+                    win.set_title("随问 · 显示与唤起" if target_page == "interaction" else "IntentOS · 关于与更新")
+                    win.set_default_size(640, 660)
+                    win.add_css_class("intentos-settings-win")
+                    self._apply_theme(self.light_theme)
+                    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                    self._stack = Gtk.Stack(vexpand=True)
+                    if target_page == "interaction": self._build_interaction(self._stack)
+                    else: self._build_about(self._stack)
+                    outer.append(self._stack)
+                    footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    footer.add_css_class("intentos-compact-footer")
+                    footer.append(Gtk.Label(label="IntentOS 设置中心", xalign=0, hexpand=True, css_classes=["intentos-muted-lbl"]))
+                    more = Gtk.Button(label="所有设置")
+                    def all_settings(_button):
+                        self.initial_page = "overview"
+                        self.activate()
+                    more.connect("clicked", all_settings)
+                    footer.append(more)
+                    outer.append(footer)
+                    win.set_child(outer)
+                else:
+                    self._compact = False
+                    self._compact_page = ""
+                    self._refresh_state()
+                    self._stack = self.build_all_pages_onto_window(win)
+            stack = self._stack
             if target_page and stack.get_child_by_name(target_page) is not None:
                 stack.set_visible_child_name(target_page)
             if self.initial_inspect_app and callable(self._page05_inspect_fn):
                 if stack.get_child_by_name("capabilities") is not None:
                     stack.set_visible_child_name("capabilities")
                 self._page05_inspect_fn(self.initial_inspect_app)
+            if target_page == "interaction" and self._show_prompt_subpanel:
+                self._assistant_prompts_expander.set_expanded(True)
+                self._show_prompt_subpanel=False
             win.present()
 
         # ------------------------------------------------------------------
@@ -1706,13 +2284,13 @@ def run_settings_ui(
 
             btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             refresh_btn = Gtk.Button(label="↻ 刷新健康状态与探测")
-            reindex_btn = Gtk.Button(label="⚡ 立即重建全量资源索引")
+            reindex_btn = Gtk.Button(label="⚡ 更新授权目录快照")
             reindex_btn.add_css_class("intentos-primary-btn")
-            ov_status = Gtk.Label(label="", xalign=0.0)
+            ov_status = Gtk.Label(label=file_index_status(self.ov.get("resources", {})), xalign=0.0, wrap=True)
             btn_row.append(refresh_btn)
             btn_row.append(reindex_btn)
-            btn_row.append(ov_status)
             card_stat.append(btn_row)
+            card_stat.append(ov_status)
             page.append(card_stat)
 
             def load_overview_text() -> None:
@@ -1737,17 +2315,19 @@ def run_settings_ui(
                 self._refresh_state()
                 load_overview_text()
                 _load_speech_overview_async()
-                ov_status.set_text("✓ 已刷新最新状态")
+                ov_status.set_text(file_index_status(self.ov.get("resources", {})))
 
             def on_reindex(_b: Any) -> None:
                 try:
                     r = call_ui_rpc("reindex_resources")
                     if r.get("ok"):
                         res = r["result"]
-                        ov_status.set_text(f"✓ 重建完成：{res.get('apps', 0)} 应用, {res.get('files', 0)} 文件")
+                        ov_status.set_text(file_index_status({**self.ov.get("resources", {}), "file_index_state":res.get("file_index_state")}))
                         load_overview_text()
+                    else:
+                        ov_status.set_text("更新未完成："+str(r.get("error","未知原因")))
                 except Exception as err:
-                    ov_status.set_text(f"重建失败: {err}")
+                    ov_status.set_text(f"更新失败: {err}")
 
             refresh_btn.connect("clicked", on_refresh)
             reindex_btn.connect("clicked", on_reindex)
@@ -2141,7 +2721,7 @@ def run_settings_ui(
             prov_btn_row.append(btn_del_prov)
             card_prov.append(prov_btn_row)
 
-            prov_status = Gtk.Label(label="", xalign=0.0)
+            prov_status = Gtk.Label(label=file_index_status(self.ov.get("resources", {})), xalign=0.0, wrap=True)
             prov_status.set_wrap(True)
             card_prov.append(prov_status)
             page.append(card_prov)
@@ -2391,9 +2971,16 @@ def run_settings_ui(
         # ------------------------------------------------------------------
         def _build_page_03_memories(self, stack: Gtk.Stack) -> None:
             scroll, page = self._make_scrolled_page(
-                "3. 记忆与上下文非线性时间衰减管理 (Memory Hub & Non-Linear Context Decay)",
-                "配置会话上下文非线性时间衰减压缩策略（自动剥离工具轨迹噪音、保留核心问答语义），并检视个人记忆中枢与文档章节大纲。",
+                "记忆与上下文",
+                "管理身份、偏好、项目和事实，按需授权它们参与正常对话。",
+
             )
+
+            from private_assistant_views import add_memory_panel,add_share_memory_control
+            self._assistant_memory_card=add_memory_panel(self,Gtk,GLib,page,call_ui_rpc)
+            share_card=self._make_card("记忆使用策略")
+            self._assistant_memory_share=add_share_memory_control(self,Gtk,GLib,share_card,call_module_rpc)
+            page.append(share_card)
 
             # --------------------------------------------------------------
             # Issue #3 Card: 📉 会话上下文非线性时间衰减压缩 (Non-Linear Context Decay)
@@ -2470,7 +3057,9 @@ def run_settings_ui(
             decay_btn_row.append(btn_reload_decay)
             decay_btn_row.append(decay_status_lbl)
             card_decay.append(decay_btn_row)
-            page.append(card_decay)
+            advanced=Gtk.Expander(label="高级：上下文压缩与旧记忆诊断")
+            advanced_box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8)
+            advanced_box.append(card_decay);advanced.set_child(advanced_box);page.append(advanced)
 
             def _apply_decay_cfg_ui(cfg: dict[str, Any]) -> None:
                 c = cfg.get("config") if isinstance(cfg.get("config"), dict) else cfg
@@ -2556,7 +3145,7 @@ def run_settings_ui(
             else:
                 _load_decay_config()
 
-            card_hub = self._make_card("个人记忆与文档章节大纲画像检视 (memory_hub)")
+            card_hub = self._make_card("旧缓存诊断 · 不自动读取文档正文")
             hub_buf = Gtk.TextBuffer()
             hub_sw, _ = self._make_scrolled_textview(hub_buf, editable=False, min_height=180)
             card_hub.append(hub_sw)
@@ -2569,7 +3158,7 @@ def run_settings_ui(
             hub_kind_e.set_tooltip_text("检索类型: all / mentioned_files / frequent_files / software")
             btn_query_hub = Gtk.Button(label="🔍 检索个人记忆")
             btn_refresh_hub = Gtk.Button(label="↻ 刷新记忆看板")
-            btn_sync_xbel = Gtk.Button(label="⚡ 同步 XBEL 与文档大纲")
+            btn_sync_xbel = Gtk.Button(label="刷新应用统计")
             hub_status = Gtk.Label(label="", xalign=0.0)
             hub_row.append(hub_query_e)
             hub_row.append(hub_kind_e)
@@ -2578,13 +3167,13 @@ def run_settings_ui(
             hub_row.append(btn_sync_xbel)
             card_hub.append(hub_row)
             card_hub.append(hub_status)
-            page.append(card_hub)
+            advanced_box.append(card_hub)
 
             def load_memory_hub_dashboard() -> None:
                 if self.smoke_mode:
                     return
                 try:
-                    res = call_module_rpc("memory_hub", "get_memory_dashboard", {}, timeout=5.0)
+                    res = call_module_rpc("memory_hub", "get_memory_dashboard", {"auto_sync":False}, timeout=5.0)
                     if res.get("ok") and isinstance(res.get("result"), dict):
                         d = res["result"]
                         mentioned = d.get("mentioned_files") or d.get("recent_mentions") or []
@@ -2605,7 +3194,7 @@ def run_settings_ui(
                             )
                         )
                         hub_status.set_text(
-                            f"✓ 已加载：{len(outlines)} 篇章节大纲索引 · {len(mentioned)} 项提及文件 · {len(frequent)} 项高频文件"
+                            f"已读取旧缓存：{len(outlines)} 项旧大纲 · {len(mentioned)} 项提及元数据 · {len(frequent)} 项高频元数据；不证明文件当前可读。"
                         )
                     else:
                         hub_buf.set_text(json.dumps(res, ensure_ascii=False, indent=2))
@@ -2622,7 +3211,7 @@ def run_settings_ui(
                         {"query": q, "kind": k, "limit": 15},
                     )
                     hub_buf.set_text(json.dumps(res.get("result", res), ensure_ascii=False, indent=2))
-                    hub_status.set_text(f"✓ 检索完成 (kind={k})")
+                    hub_status.set_text("已返回旧记忆检索结果；没有结果不代表文件不存在。" if res.get("ok") else "旧记忆检索未确认。")
                 except Exception as err:
                     hub_status.set_text(f"检索失败: {err}")
 
@@ -2631,34 +3220,22 @@ def run_settings_ui(
                     res = call_module_rpc("memory_hub", "sync_system_usage", {})
                     load_memory_hub_dashboard()
                     if res.get("ok"):
-                        hub_status.set_text("✓ 已同步 recently-used.xbel、中文桌面文档大纲与系统软件库")
+                        hub_status.set_text("应用统计已返回；未自动读取 XBEL 或文档正文。最近打开记录请使用资源页独立授权后检索。")
                 except Exception as err:
                     hub_status.set_text(f"同步失败: {err}")
 
             btn_refresh_hub.connect("clicked", lambda _b: load_memory_hub_dashboard())
             btn_query_hub.connect("clicked", on_query_hub)
             btn_sync_xbel.connect("clicked", on_sync_hub)
-            load_memory_hub_dashboard()
 
-            card_m = self._make_card("显式偏好与项目记忆管理 (M-03 / M-04)")
+            card_m = self._make_card("旧记忆与待确认候选")
             mem_buf = Gtk.TextBuffer()
             mem_sw, _ = self._make_scrolled_textview(mem_buf, editable=False, min_height=140)
             card_m.append(mem_sw)
 
-            add_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            subj_entry = Gtk.Entry(placeholder_text="主题 (如 editor.preferred)")
-            val_entry = Gtk.Entry(placeholder_text="偏好值 (如 VS Code)")
-            del_id_entry = Gtk.Entry(placeholder_text="要删除的记忆 ID (如 mem_...)")
-            btn_add_mem = Gtk.Button(label="+ 新增/更新偏好")
-            btn_del_mem = Gtk.Button(label="🗑 删除记忆 (写墓碑)")
-            add_row.append(subj_entry)
-            add_row.append(val_entry)
-            add_row.append(btn_add_mem)
-            add_row.append(del_id_entry)
-            add_row.append(btn_del_mem)
-            card_m.append(add_row)
-
             cand_id_entry = Gtk.Entry(placeholder_text="待确认候选 ID")
+            btn_read_mem = Gtk.Button(label="读取旧条目与候选")
+            card_m.append(btn_read_mem)
             btn_confirm_cand = Gtk.Button(label="✓ 确认写入记忆候选 (M-05)")
             mem_status = Gtk.Label(label="", xalign=0.0)
             cand_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -2666,7 +3243,7 @@ def run_settings_ui(
             cand_row.append(btn_confirm_cand)
             cand_row.append(mem_status)
             card_m.append(cand_row)
-            page.append(card_m)
+            advanced_box.append(card_m)
 
             def refresh_memories() -> None:
                 if self.smoke_mode:
@@ -2683,32 +3260,18 @@ def run_settings_ui(
                 except Exception as err:
                     mem_buf.set_text(f"读取偏好记忆失败: {err}")
 
-            def on_add_mem(_b: Any) -> None:
-                s = subj_entry.get_text().strip()
-                v = val_entry.get_text().strip()
-                if s and v:
-                    call_ui_rpc("upsert_memory", {"subject": s, "value": v})
-                    refresh_memories()
-                    mem_status.set_text(f"✓ 已保存记忆: {s} = {v}")
-
-            def on_del_mem(_b: Any) -> None:
-                mid = del_id_entry.get_text().strip()
-                if mid:
-                    call_ui_rpc("delete_memory", {"id": mid})
-                    refresh_memories()
-                    mem_status.set_text(f"✓ 已删除记忆 {mid} 并记录防复活墓碑")
-
             def on_confirm_cand(_b: Any) -> None:
                 cid = cand_id_entry.get_text().strip()
                 if cid:
-                    call_module_rpc("execution_hub", "confirm_memory_candidate", {"candidate_id": cid})
-                    refresh_memories()
-                    mem_status.set_text(f"✓ 已确认记忆候选 {cid}")
+                    try:
+                        response=call_module_rpc("execution_hub","confirm_memory_candidate",{"candidate_id":cid})
+                        refresh_memories()
+                        mem_status.set_text("核心已确认候选；请在上方重新读取长期记忆核对。" if response.get("ok") else "候选未确认。")
+                    except Exception:
+                        mem_status.set_text("无法确认候选结果，请重新读取。")
 
-            btn_add_mem.connect("clicked", on_add_mem)
-            btn_del_mem.connect("clicked", on_del_mem)
             btn_confirm_cand.connect("clicked", on_confirm_cand)
-            refresh_memories()
+            btn_read_mem.connect("clicked",lambda *_:refresh_memories())
             stack.add_titled(scroll, "memories", "3. 记忆与候选")
 
         # ------------------------------------------------------------------
@@ -4264,9 +4827,13 @@ def run_settings_ui(
         # ------------------------------------------------------------------
         def _build_page_06_resources(self, stack: Gtk.Stack) -> None:
             scroll, page = self._make_scrolled_page(
-                "6. 资源与项目 (Resources & Git Projects)",
-                "管理全局用户目录索引（自动支持中文 桌面/文档/下载 与 XDG 目录）及自动发现本地 Git 代码仓库（R-05）。",
+                "资源与项目",
+                "管理授权文件目录的有限索引及授权范围内的本地 Git 代码仓库（R-05）。",
             )
+            from private_assistant_views import add_recent_panel
+            self._assistant_recent_card=add_recent_panel(self,Gtk,GLib,page,call_module_rpc)
+            from local_document_view import add_local_document_panel
+            self._local_document_card=add_local_document_panel(self,Gtk,GLib,page,call_ui_rpc)
             rcfg = self.ov.get("resources", {})
             card_dirs = self._make_card(
                 f"授权文件目录（已索引 {rcfg.get('indexed_apps', 0)} 应用 · {rcfg.get('indexed_files', 0)} 文件 · {rcfg.get('indexed_fonts', 0)} 字体）"
@@ -4276,18 +4843,25 @@ def run_settings_ui(
             dirs_sw, _ = self._make_scrolled_textview(dirs_buf, editable=True, min_height=120)
             card_dirs.append(dirs_sw)
 
-            save_dirs_btn = Gtk.Button(label="💾 保存授权目录并重建索引")
+            save_dirs_btn = Gtk.Button(label="💾 保存授权目录并更新快照")
             save_dirs_btn.add_css_class("intentos-primary-btn")
-            res_status = Gtk.Label(label="", xalign=0.0)
+            res_status = Gtk.Label(label=file_index_status(rcfg), xalign=0.0, wrap=True)
 
             def on_save_dirs(_b: Any) -> None:
                 start_it, end_it = dirs_buf.get_bounds()
                 lines = [x.strip() for x in dirs_buf.get_text(start_it, end_it, False).splitlines() if x.strip()]
-                r = call_ui_rpc("update_authorized_directories", {"directories": lines})
-                call_ui_rpc("reindex_resources")
-                res_status.set_text(
-                    r.get("result", {}).get("message", "✓ 已保存并重建索引") if r.get("ok") else str(r.get("error"))
-                )
+                try:
+                    r = call_ui_rpc("update_authorized_directories", {"directories": lines})
+                    if not r.get("ok"):
+                        res_status.set_text("保存未完成：" + str(r.get("error", "未知原因")))
+                        return
+                    rr = call_ui_rpc("reindex_resources")
+                    if not rr.get("ok"):
+                        res_status.set_text("已保存授权目录；快照更新未完成：" + str(rr.get("error", "未知原因")))
+                        return
+                    res_status.set_text("已保存授权目录。"+file_index_status({"authorized_directories":lines, **rr.get("result",{})}))
+                except Exception as err:
+                    res_status.set_text("无法确认更新结果："+str(err))
 
             save_dirs_btn.connect("clicked", on_save_dirs)
             card_dirs.append(save_dirs_btn)
@@ -4536,6 +5110,9 @@ def run_settings_ui(
                 "10. 自动化与驱动 (Drive Engine & Autonomy Level)",
                 "配置全局自主性等级（L0 手动 / L1 建议 / L2 授权自动），管理定时与文件系统事件触发规则（§13.3–§13.4）。",
             )
+            if Path(__file__).with_name("private_reminders_view.py").is_file():
+                from private_reminders_view import add_reminder_panel
+                self._assistant_reminders_card=add_reminder_panel(self,Gtk,GLib,page,call_module_rpc)
             card_auto = self._make_card("全局自主性等级与事件触发器")
             autonomy_e = Gtk.Entry(text="L1_Suggest")
             card_auto.append(Gtk.Label(label="全局自主性等级 (L0_Manual / L1_Suggest / L2_Authorized_Auto):", xalign=0.0))
@@ -4587,6 +5164,420 @@ def run_settings_ui(
         # ------------------------------------------------------------------
         # Page 11: 交互与维护 (Interaction & Maintenance)
         # ------------------------------------------------------------------
+        def _build_interaction(self, stack):
+            scroll, page = self._make_scrolled_page("随问 · 显示与唤起", "选择布局，试用或主动设为默认；不会改变原有默认。")
+            page.add_css_class("qc-settings")
+            scripts = Path(__file__).resolve().parents[1] / "gtk-fallback"
+            title = page.get_first_child()
+            icon_path = scripts / "quick-chat-ring.svg"
+            if icon_path.is_file():
+                header = Gtk.Box(spacing=8)
+                img = Gtk.Image.new_from_file(str(icon_path))
+                img.set_pixel_size(28)
+                page.remove(title); header.append(img); header.append(title); page.prepend(header)
+            from private_assistant_views import add_prompt_panel
+            personal=Gtk.Expander(label="个人提示与快捷模板")
+            personal_box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8)
+            self._assistant_prompts_card=add_prompt_panel(self,Gtk,GLib,personal_box,call_module_rpc)
+            personal.set_child(personal_box);page.append(personal)
+            self._assistant_prompts_expander=personal
+            card = self._make_card("显示方式")
+            view = {"snapshot": dict(self.domains.get("interaction_config", {})), "busy": False, "previous": None, "can_restore": False}
+            display = Gdk.Display.get_default()
+            enabled = qc_supported_layouts(scripts / "quick_chat_surface.py", display.__gtype__.name if display else "")
+            layout_names = ["原有方式", "悬浮输入条", "经典浮窗", "沉浸全屏", "紧凑胶囊"]
+            fields = {}
+            status = Gtk.Label(xalign=0, wrap=True)
+            selected = Gtk.Label(xalign=0, wrap=True)
+            selected.add_css_class("intentos-muted-lbl")
+            previews = {}
+            updating = False
+            preview_grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True)
+            card.append(preview_grid)
+            def update_widgets(info):
+                view["snapshot"] = dict(info)
+                for key, widget in fields.items():
+                    value = info.get(key)
+                    choices = QC_FIELDS[key]
+                    widget.set_selected(choices.index(value) if value in choices else 0)
+                if not QC_FIELDS.keys() <= info.keys():
+                    status.set_text("核心不可用或版本较旧。可试用，不会保存到旧核心。")
+                elif info["quick_chat_layout"] not in QC_FIELDS["quick_chat_layout"]:
+                    status.set_text("已有较新版本的偏好，当前按原有方式显示。")
+                else:
+                    status.set_text("当前默认：" + layout_names[QC_FIELDS["quick_chat_layout"].index(info["quick_chat_layout"])])
+                sync_appearance_widgets(info)
+                sync_cards()
+            for r_idx, (key, label, names) in enumerate([
+                ("quick_chat_layout", "默认布局", layout_names),
+                ("quick_chat_blur", "背景材质", ["自动（按能力降级）", "关闭模糊"]),
+                ("quick_chat_motion", "动效", ["跟随系统", "减少动态效果"]),
+                ("quick_chat_notifications", "任务通知", ["关闭", "仅状态（不含正文）"]),
+            ]):
+                row = Gtk.Box(spacing=12)
+                row.add_css_class("intentos-pref-row-last" if r_idx == 3 else "intentos-pref-row")
+                text = Gtk.Label(label=label, xalign=0, hexpand=True)
+                choice = Gtk.DropDown.new_from_strings(names)
+                choice.update_property([Gtk.AccessibleProperty.LABEL], [label])
+                fields[key] = choice
+                row.append(text); row.append(choice); card.append(row)
+            layout_subs = {
+                "launcher": "随叫随到 · 桌面悬浮",
+                "classic": "完整工具 · 自由停靠",
+                "immersive": "长文阅读 · 专注无扰",
+                "capsule": "极简小巧 · 随时追问",
+            }
+            for index, layout in enumerate(QC_FIELDS["quick_chat_layout"][1:], 1):
+                btn = Gtk.ToggleButton(hexpand=True, focusable=True)
+                btn.add_css_class("qc-layout-card")
+                btn.update_property([Gtk.AccessibleProperty.LABEL], [layout_names[index]])
+                content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                try:
+                    gi.require_version("GdkPixbuf", "2.0")
+                    from gi.repository import GdkPixbuf
+                    source = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(qc_preview_svg(layout).encode()))
+                    pixbuf = GdkPixbuf.Pixbuf.new_from_stream(source, None)
+                    image = Gtk.Picture.new_for_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
+                    image.set_can_shrink(True)
+                    image.set_size_request(112, 48)
+                    content.append(image)
+                except (GLib.Error, ImportError, ValueError):
+                    pass  # Accessible native text selection still works.
+                content.append(Gtk.Label(label=layout_names[index]))
+                sub_lbl = Gtk.Label(label=layout_subs.get(layout, ""))
+                sub_lbl.add_css_class("qc-layout-sub")
+                content.append(sub_lbl)
+                btn.set_child(content)
+                btn.set_size_request(140, 84)
+                if previews:
+                    btn.set_group(next(iter(previews.values())))
+                previews[layout] = btn
+                preview_grid.attach(btn, (index-1)%2, (index-1)//2,1,1)
+                def picked(b, idx=index):
+                    if b.get_active() and not updating:
+                        fields["quick_chat_layout"].set_selected(idx)
+                btn.connect("toggled", picked)
+            card.append(selected)
+            controls = Gtk.Box(spacing=6)
+            def control(box, name, action):
+                b = Gtk.Button(label=name)
+                b.connect("clicked", lambda _b: action())
+                box.append(b)
+                return b
+            def preview(layout):
+                try:
+                    if layout is not None and not (scripts / "quick_chat_surface.py").is_file():
+                        status.set_text("此旧客户端不支持新布局，原有方式不变。")
+                        return
+                    subprocess.Popen([sys.executable, str(scripts / "intentos-launcher.py"),
+                        "--show", "--layout=" + (layout or "default")], close_fds=True)
+                    status.set_text("已请求临时切换；默认方式未改。")
+                except OSError:
+                    status.set_text("客户端启动失败；默认方式未改。")
+            def current(key):
+                return QC_FIELDS[key][fields[key].get_selected()]
+            def work(job, complete):
+                if view["busy"]: return
+                view["busy"] = True
+                page.set_sensitive(False)
+                def finish(result, error):
+                    page.set_sensitive(True)
+                    view["busy"] = False
+                    if error: status.set_text(error)
+                    else: complete(result)
+                    return False
+                def run():
+                    try: GLib.idle_add(finish, job(), "")
+                    except Exception as exc: GLib.idle_add(finish, None, str(exc)[:180])
+                threading.Thread(target=run, daemon=True).start()
+            def apply(kind="layout"):
+                previous = dict(view["snapshot"])
+                if not QC_FIELDS.keys() <= previous.keys():
+                    status.set_text("请先刷新；旧核心不会被写入。"); return
+                if kind == "reset":
+                    changes = {"quick_chat_layout": None}
+                elif kind == "restore":
+                    if not view["can_restore"]: return
+                    changes = {"quick_chat_layout": view["previous"]}
+                elif kind == "layout":
+                    changes = {"quick_chat_layout": current("quick_chat_layout")}
+                else:
+                    changes = {key: current(key) for key in QC_FIELDS if key != "quick_chat_layout"
+                               and previous[key] in QC_FIELDS[key] and current(key) != previous[key]}
+                if "quick_chat_layout" in changes and changes["quick_chat_layout"] is not None and changes["quick_chat_layout"] not in enabled:
+                    status.set_text("此客户端或显示环境未通过布局门禁，不写入默认方式。"); return
+                def saved(info):
+                    if "quick_chat_layout" in changes and previous["quick_chat_layout"] != changes["quick_chat_layout"]:
+                        view["previous"] = previous["quick_chat_layout"]
+                        view["can_restore"] = (view["previous"] is None or view["previous"] in enabled)
+                    update_widgets(info)
+                    status.set_text("已保存并读回。当前默认：" + layout_names[QC_FIELDS["quick_chat_layout"].index(info["quick_chat_layout"])] if info["quick_chat_layout"] in QC_FIELDS["quick_chat_layout"] else "已保存并读回。")
+                work(lambda: patch_display_preferences(previous, changes), saved)
+            control(controls, "试用", lambda: preview(current("quick_chat_layout")))
+            save_btn = control(controls, "设为默认", apply)
+            save_btn.add_css_class("intentos-primary-btn")
+            control(controls, "保存其他偏好", lambda: apply("other"))
+            card.append(controls)
+            rollback = Gtk.Box(spacing=6)
+            end_prev = control(rollback, "结束试用", lambda: preview(None))
+            end_prev.add_css_class("intentos-ghost-btn")
+            restore_btn = control(rollback,"恢复上一方式",lambda:apply("restore"))
+            restore_btn.add_css_class("intentos-ghost-btn")
+            restore_btn.set_tooltip_text("撤回本次设置窗口最近一次已保存的布局切换")
+            reset_btn = control(rollback, "恢复原有方式", lambda: apply("reset"))
+            reset_btn.add_css_class("intentos-ghost-btn")
+            refresh_btn = control(rollback, "刷新当前设置", lambda: work(lambda: patch_display_preferences({}, {}), update_widgets))
+            refresh_btn.add_css_class("intentos-ghost-btn")
+            card.append(rollback)
+            card.append(status); page.append(card)
+
+            appearance_card = self._make_card("外观与玻璃材质")
+            appearance_controls = {}
+            appearance_pills = {}
+            appearance_status = Gtk.Label(xalign=0, wrap=True)
+            appearance_status.add_css_class("intentos-muted-lbl")
+            updating_appearance = False
+
+            theme_row = Gtk.Box(spacing=12)
+            theme_row.add_css_class("intentos-pref-row")
+            theme_row.append(Gtk.Label(label="外观主题", xalign=0, hexpand=True))
+            theme_dd = Gtk.DropDown.new_from_strings(["跟随系统", "深色", "浅色"])
+            theme_dd.update_property([Gtk.AccessibleProperty.LABEL], ["外观主题"])
+            appearance_controls["theme"] = theme_dd
+            theme_row.append(theme_dd)
+            appearance_card.append(theme_row)
+
+            glass_row = Gtk.Box(spacing=12)
+            glass_row.add_css_class("intentos-pref-row")
+            glass_row.append(Gtk.Label(label="玻璃风格预设", xalign=0, hexpand=True))
+            glass_dd = Gtk.DropDown.new_from_strings([
+                "清透液态玻璃",
+                "柔和磨砂雾面",
+                "深邃曜石玻璃",
+                "极简无光泽",
+            ])
+            glass_dd.update_property([Gtk.AccessibleProperty.LABEL], ["玻璃风格预设"])
+            appearance_controls["quick_chat_glass_style"] = glass_dd
+            glass_row.append(glass_dd)
+            appearance_card.append(glass_row)
+
+            slider_specs = [
+                ("quick_chat_opacity", "悬浮条不透明度", 60, 100, 1, "%"),
+                ("quick_chat_reading_opacity", "阅读态不透明度", 75, 100, 1, "%"),
+                ("quick_chat_corner_radius", "窗口圆角", 12, 34, 1, " px"),
+                ("quick_chat_width", "悬浮条宽度", 520, 900, 10, " px"),
+            ]
+            for s_idx, (s_key, s_label, s_min, s_max, s_step, s_unit) in enumerate(slider_specs):
+                s_row = Gtk.Box(spacing=12)
+                s_row.add_css_class("intentos-pref-row-last" if s_idx == len(slider_specs) - 1 else "intentos-pref-row")
+                s_lbl = Gtk.Label(label=s_label, xalign=0)
+                s_lbl.set_size_request(128, -1)
+                adj = Gtk.Adjustment(
+                    value=QC_APPEARANCE_DEFAULTS[s_key],
+                    lower=s_min,
+                    upper=s_max,
+                    step_increment=s_step,
+                    page_increment=s_step * 2,
+                    page_size=0,
+                )
+                scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adj)
+                scale.set_draw_value(False)
+                scale.set_hexpand(True)
+                scale.set_round_digits(0)
+                scale.add_css_class("intentos-glass-scale")
+                scale.update_property([Gtk.AccessibleProperty.LABEL], [s_label])
+                pill = Gtk.Label(label=f"{QC_APPEARANCE_DEFAULTS[s_key]}{s_unit}", xalign=0.5)
+                pill.add_css_class("intentos-value-pill")
+
+                def _on_scale_changed(sc, p=pill, u=s_unit, st=s_step):
+                    val = int(round(sc.get_value() / st) * st)
+                    p.set_text(f"{val}{u}")
+
+                scale.connect("value-changed", _on_scale_changed)
+                appearance_controls[s_key] = (scale, s_step)
+                appearance_pills[s_key] = (pill, s_unit)
+                s_row.append(s_lbl)
+                s_row.append(scale)
+                s_row.append(pill)
+                appearance_card.append(s_row)
+
+            def current_appearance(key):
+                if key in QC_APPEARANCE_CHOICES:
+                    return QC_APPEARANCE_CHOICES[key][appearance_controls[key].get_selected()]
+                scale, st = appearance_controls[key]
+                lo, hi = QC_APPEARANCE_RANGES[key]
+                return max(lo, min(hi, int(round(scale.get_value() / st) * st)))
+
+            def sync_appearance_widgets(info):
+                nonlocal updating_appearance
+                updating_appearance = True
+                try:
+                    for key, choices in QC_APPEARANCE_CHOICES.items():
+                        val = info.get(key, QC_APPEARANCE_DEFAULTS[key])
+                        appearance_controls[key].set_selected(
+                            choices.index(val) if val in choices else choices.index(QC_APPEARANCE_DEFAULTS[key])
+                        )
+                    for key, (lo, hi) in QC_APPEARANCE_RANGES.items():
+                        raw = info.get(key, QC_APPEARANCE_DEFAULTS[key])
+                        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                            raw = QC_APPEARANCE_DEFAULTS[key]
+                        val = max(lo, min(hi, int(raw)))
+                        scale, _st = appearance_controls[key]
+                        scale.set_value(val)
+                        pill, unit = appearance_pills[key]
+                        pill.set_text(f"{val}{unit}")
+                finally:
+                    updating_appearance = False
+                supported = all(k in info for k in QC_APPEARANCE_DEFAULTS)
+                save_appearance_btn.set_sensitive(supported)
+                reset_appearance_btn.set_sensitive(supported)
+                if not supported:
+                    appearance_status.set_text("当前核心版本较旧，尚未提供外观参数字段。升级并重启核心后可保存。")
+                else:
+                    appearance_status.set_text("保存后即时写入配置；关闭模糊时会自动提高不透明度以保证清晰可读。")
+
+            def apply_appearance(reset=False):
+                previous = dict(view["snapshot"])
+                if not all(k in previous for k in QC_APPEARANCE_DEFAULTS):
+                    appearance_status.set_text("核心尚未提供外观参数字段，请先刷新或升级核心服务。")
+                    return
+                targets = dict(QC_APPEARANCE_DEFAULTS) if reset else {
+                    k: current_appearance(k) for k in QC_APPEARANCE_DEFAULTS
+                }
+                changes = {k: v for k, v in targets.items() if previous.get(k) != v}
+                if not changes:
+                    appearance_status.set_text("当前已是默认外观。" if reset else "外观参数未变化。")
+                    return
+
+                def saved(info):
+                    update_widgets(info)
+                    if "theme" in changes:
+                        t = info.get("theme")
+                        if t == "light":
+                            self._apply_theme(True)
+                        elif t == "dark":
+                            self._apply_theme(False)
+                        elif t == "system":
+                            self._apply_theme(detect_system_light_theme())
+                    appearance_status.set_text("外观已保存并读回；随问下次唤起时即时生效。")
+
+                work(lambda: patch_display_preferences(previous, changes), saved)
+
+            ap_actions = Gtk.Box(spacing=6)
+            save_appearance_btn = control(ap_actions, "保存外观设置", lambda: apply_appearance(False))
+            save_appearance_btn.add_css_class("intentos-primary-btn")
+            reset_appearance_btn = control(ap_actions, "恢复默认外观", lambda: apply_appearance(True))
+            reset_appearance_btn.add_css_class("intentos-ghost-btn")
+            appearance_card.append(ap_actions)
+            appearance_card.append(appearance_status)
+            page.append(appearance_card)
+
+            def sync_cards(*_args):
+                nonlocal updating
+                layout = current("quick_chat_layout")
+                updating = True
+                try:
+                    for name, button in previews.items():
+                        button.set_active(name == layout)
+                finally:
+                    updating = False
+                known = QC_FIELDS.keys() <= view["snapshot"].keys()
+                allowed = layout is None or layout in enabled
+                save_btn.set_sensitive(known and allowed)
+                restore_btn.set_sensitive(known and view["can_restore"])
+                badge = "隔离 GTK 已验证 · 实机待证" if layout in enabled else ("沿用旧方式" if layout is None else "仅允许试用")
+                selected.set_text("已选：" + layout_names[QC_FIELDS["quick_chat_layout"].index(layout)] + "  ·  " + badge)
+            fields["quick_chat_layout"].connect("notify::selected", sync_cards)
+            entry_card = self._make_card("桌面快捷键")
+            key_entry = Gtk.Entry(text=view["snapshot"].get("hotkey") or "<Super><Shift>space")
+            entry_card.append(key_entry)
+            def shortcut(action):
+                hotkey = key_entry.get_text()
+                def command():
+                    result = subprocess.run([sys.executable, str(scripts / "quick_chat_shortcut.py"), action, hotkey],
+                        capture_output=True, text=True, timeout=5, check=False)
+                    details = " ".join((result.stderr if result.returncode else result.stdout).split())[:200]
+                    if result.returncode:
+                        raise ValueError("未更改：" + (details or "快捷键不可用"))
+                    return details or "已完成"
+                work(command, status.set_text)
+            for name, action in [("检查冲突", "check"), ("启用此快捷键", "enable"), ("撤回本程序的绑定", "disable")]:
+                control(entry_card, name, lambda a=action: shortcut(a))
+            page.append(entry_card)
+            def browse():
+                # No archive/socket read before this explicit click. Only the
+                # isolated archive list is requested, never all personal history.
+                win = Gtk.Window(title="随问 · 已导入归档", transient_for=self.win, modal=True)
+                win.set_default_size(630, 510)
+                body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                    margin_top=12, margin_bottom=12, margin_start=14, margin_end=14)
+                win.set_child(body)
+                scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+                items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                scroll.set_child(items); body.append(scroll)
+                nav = Gtk.Box(spacing=8); body.append(nav)
+                state = {"id": None, "offset": 0, "serial": 0}
+                def load(sid=None, offset=0):
+                    state.update(id=sid, offset=offset, serial=state["serial"]+1)
+                    serial = state["serial"]
+                    self._clear_box(nav); self._clear_box(items)
+                    items.append(Gtk.Label(label="读取中…", xalign=0))
+                    def display(data, err):
+                        if serial != state["serial"] or not win.get_visible(): return False
+                        self._clear_box(items)
+                        if err:
+                            items.append(Gtk.Label(label=err, xalign=0, wrap=True))
+                        elif sid is None:
+                            sessions = data.get("sessions") or []
+                            if not sessions: items.append(Gtk.Label(label="尚无导入的会话。", xalign=0))
+                            for sess in sessions:
+                                if str(sess.get("session_id", "")).startswith("qcimport-"):
+                                    control(items, str(sess.get("title", "")) + "  ·  " + str(sess.get("message_count", 0)),
+                                        lambda key=sess["session_id"]: load(key))
+                        else:
+                            for message in data.get("messages", []):
+                                prefix=("我" if message.get("role")=="user" else "随问") + "  ·  " + str(message.get("created_at", "")) + "\n"
+                                text=str(message.get("content", ""))
+                                label=Gtk.Label(label=prefix+text[:4096],xalign=0,wrap=True,selectable=True,use_markup=False)
+                                items.append(label)
+                                if len(text)>4096:
+                                    chunks=(len(text)+4095)//4096
+                                    jump=Gtk.Button(label=f"长消息：第 1 / {chunks} 段 · 查看下段")
+                                    def step(btn, body=text, head=prefix, target=label, total=chunks):
+                                        n=(getattr(btn,"_segment",0)+1)%total
+                                        btn._segment=n
+                                        target.set_text(head+body[n*4096:(n+1)*4096])
+                                        btn.set_label(f"长消息：第 {n+1} / {total} 段 · 查看下段")
+                                    jump.connect("clicked",step); items.append(jump)
+                        if sid: control(nav, "归档列表", load)
+                        step = 10 if sid else 50
+                        if offset: control(nav, "上一页", lambda: load(sid, max(0,offset-step)))
+                        if data.get("more") or (sid and offset+step < data.get("session", {}).get("message_count",0)):
+                            control(nav, "下一页", lambda: load(sid, offset+step))
+                        return False
+                    def read():
+                        try:
+                            res = call_module_rpc("memory_hub", "get_session" if sid else "list_quick_chat_archives",
+                                {"session_id":sid,"offset":offset,"limit":10} if sid else {"offset":offset},timeout=4)
+                            if not res.get("ok"): raise ValueError("无法读取归档")
+                            GLib.idle_add(display,res.get("result",{}),"")
+                        except Exception: GLib.idle_add(display,{},"核心不可用或不支持隔离归档。")
+                    threading.Thread(target=read,daemon=True).start()
+                win.connect("close-request",lambda *_: state.update(serial=state["serial"]+1) or False)
+                win.present(); load()
+            control(page,"查看已导入归档",browse)
+            update_widgets(view["snapshot"])
+            stack.add_titled(scroll, "interaction", "随问 · 显示与唤起")
+            if self._compact and not self.smoke_mode:
+                work(lambda: patch_display_preferences({}, {}), update_widgets)
+
+        def _build_about(self, stack: Gtk.Stack) -> None:
+            # Local metadata is read asynchronously. Network requests start
+            # only on explicit user action; no timers, auto-updates or service.
+            from intentos_update_view import build_update_page
+            page = build_update_page(self, Gtk, Gio, GLib)
+            stack.add_titled(page, "about", "关于与更新")
+
         def _build_page_11_maintenance(self, stack: Gtk.Stack) -> None:
             scroll, page = self._make_scrolled_page(
                 "11. 交互与维护 (Hotkeys, Debug Transcript & Config Export/Import)",
@@ -4696,11 +5687,20 @@ def run_settings_ui(
             "undo",
             "automation",
             "maintenance",
+            "interaction",
+            "about",
         ]
         for pname in expected_pages:
             child_page = stack.get_child_by_name(pname)
             assert child_page is not None, f"Missing stack page: {pname}"
             stack.set_visible_child_name(pname)
+            assert app._navigation_rows[pname].is_selected()
+        assert normalize_settings_page_name("update") == "about"
+        assert "未开始" in file_index_status({"file_index_state":"deferred_cached_only"})
+        assert "不完整" in file_index_status({"file_index_state":"partial_scoped_snapshot"})
+        assert "授权目录" in file_index_status({"authorized_directories":[]})
+        assert "有限快照" in file_index_status({"file_index_state":"scoped_snapshot"})
+        assert "未提供" in file_index_status({})
 
         # Exercise `--page speech` alias routing, Page 1 ASR Speech Hub, Page 3 Non-Linear Decay, Page 5 9-Category Deep Scan & Theme
         assert normalize_settings_page_name("speech") == "overview"
@@ -4724,6 +5724,8 @@ def run_settings_ui(
         app._apply_theme(False)
         assert "intentos-light-theme" not in win.get_css_classes()
 
+        if inspect_ui is not None:
+            inspect_ui(app,win,stack)
         ctx = GLib.MainContext.default()
         for _ in range(20):
             if not ctx.pending():
@@ -4748,7 +5750,7 @@ def run_settings_ui(
         return 0
 
     app = SettingsCenterApp(is_smoke=False)
-    return app.run(sys.argv[:1])
+    return app.run(sys.argv)
 
 
 if __name__ == "__main__":

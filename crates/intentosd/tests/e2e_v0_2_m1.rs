@@ -352,6 +352,7 @@ esac
         &core,
         &json!({
             "approval_id": pa["approval_id"],
+            "session_id": cli_paused["session_id"], "nonce": pa["nonce"], "digest": pa["digest"],
             "decision": "once",
         }),
         &opts_cli,
@@ -1473,6 +1474,7 @@ async fn h07_budget_persists_across_multiple_approvals_without_reset_and_pauses_
         &core,
         &json!({
             "approval_id": paused_1["pending_approval"]["approval_id"],
+            "session_id": paused_1["session_id"], "nonce": paused_1["pending_approval"]["nonce"], "digest": paused_1["pending_approval"]["digest"],
             "decision": "once"
         }),
         &opts,
@@ -1497,6 +1499,7 @@ async fn h07_budget_persists_across_multiple_approvals_without_reset_and_pauses_
         &core,
         &json!({
             "approval_id": paused_2["pending_approval"]["approval_id"],
+            "session_id": paused_2["session_id"], "nonce": paused_2["pending_approval"]["nonce"], "digest": paused_2["pending_approval"]["digest"],
             "decision": "once"
         }),
         &opts,
@@ -1511,11 +1514,18 @@ async fn h07_budget_persists_across_multiple_approvals_without_reset_and_pauses_
         2,
         "Resume #2 MUST NOT reset remaining rounds via .max(2) — Round 3 upstream call is forbidden!"
     );
-    // 2) `max_model_rounds` (NOT `max_wall_time_ms`) halted Round 3, proving 3,000ms approval wait was paused!
+    // This approved step returned a private file result: finish locally without
+    // even requesting round 3. The preserved live counters still disallow it.
     assert_eq!(final_res["status"], "completed");
     assert_eq!(final_res["request_status"], "finished");
-    assert_eq!(final_res["budget_exhausted"], true);
-    assert_eq!(final_res["exhausted_dimension"], "max_model_rounds");
+    assert!(final_res["reply"].as_str().unwrap().contains("未向模型重新发送"));
+    assert_eq!(final_res["budget_exhausted"], false);
+    assert_eq!(final_res["budget_usage"]["max_model_rounds"], 2);
+    let mut limit = intentosd::backend_bridge::turn_checkpoint::TurnBudgetTracker::default();
+    limit.budget.max_model_rounds = final_res["budget_usage"]["max_model_rounds"].as_u64().unwrap() as u32;
+    limit.used_model_rounds = final_res["budget_usage"]["used_model_rounds"].as_u64().unwrap() as u32;
+    assert!(limit.try_begin_model_round().is_err());
+    assert_eq!(limit.exhausted_dimension.as_deref(), Some("max_model_rounds"));
     assert_eq!(final_res["budget_usage"]["used_model_rounds"], 2);
     assert_eq!(final_res["budget_usage"]["used_tool_calls"], 2);
     assert!(

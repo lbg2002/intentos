@@ -1,0 +1,8 @@
+#!/bin/bash
+# Verify a specific previous user bundle -> new user bundle -> rollback; synthetic app data only.
+set -euo pipefail
+old=$(realpath "${1:?extracted prior user bundle}"); new=$(realpath "${2:?extracted candidate user bundle}"); out=$(realpath -m "${3:?new evidence directory}")
+test -f "$old/SOURCE_COMMIT"; test -f "$new/SOURCE_COMMIT"
+here=$(cd "$(dirname "$0")" && pwd)
+mkdir -m700 "$out";mkdir -m700 "$out"/{home,run}
+exec timeout 180 bwrap --unshare-net --unshare-pid --unshare-ipc --new-session --die-with-parent --clearenv --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --dir /home --ro-bind "$old" /old --ro-bind "$new" /new --ro-bind "$here/upgrade-pair.py" /check.py --bind "$out" /lab --setenv HOME /lab/home --setenv XDG_RUNTIME_DIR /lab/run --setenv LANG C.UTF-8 --setenv PATH /usr/bin:/bin --chdir /lab /usr/bin/python3 /check.py

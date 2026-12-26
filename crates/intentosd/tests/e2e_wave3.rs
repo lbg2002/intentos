@@ -4,13 +4,13 @@
 //! 1) Live `/v1/models` HTTP Auto-Discovery (`gpt-6.1-sol`, `gpt-6-astra`, `claude-4-sonnet`, `glm-5.3`)
 //!    with utility/embedding model filtering (`text-embedding-3-small`) & zero secret leakage.
 //! 2) Chinese XDG `桌面` global `file.open` + `.docx` (`桌面/paper_main.docx`) 3-layer progressive
-//!    chapter outline recall (`"打开我的硕士论文第四章"`, both deterministic fallback & mock LLM tool loop
-//!    calling `memory_inspect_document` + `file_open`) + zero file-noise injection on `"打开QQ"`.
+//!    explicit local-only chapter confirmation (private UI socket; no automatic content access
+//!    by deterministic or mock LLM tool paths) + zero file-noise injection on `"打开QQ"`.
 //! 3) 4-Tier Path Sensitivity interactive approval (`TaskStatus::AwaitingApproval` -> `approve_pending`
 //!    with `SafeFsEngine::approve_path_scope`) + `incognito` zero-SQLite-write pending approvals +
 //!    hard `Deny` invariant on `~/.ssh/id_ed25519` & `/etc/shadow`.
 //! 4) Real `/proc`-verified process close (`SodaM` / tray app simulation via `SIGTERM` + PID exit
-//!    readback verification, honest not-running reporting, and hung-process `SIGKILL` approval escalation).
+//!    readback verification and fail-closed escalation without process-bound approval).
 
 use axum::{
     Json, Router,
@@ -27,7 +27,7 @@ use intentosd::core::IntentOsCore;
 use intentosd::router::RoutedIntent;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -39,18 +39,6 @@ fn repo_root_dir() -> PathBuf {
         .parent()
         .unwrap()
         .to_path_buf()
-}
-
-fn write_executable_script(path: &Path, script: &str) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    std::fs::write(path, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
 }
 
 fn build_thesis_docx_bytes() -> Vec<u8> {
@@ -312,7 +300,6 @@ async fn wave3_e2e_live_v1_models_auto_discovery_and_utility_filtering() {
 #[derive(Clone)]
 struct ChapterMockLlmState {
     calls: Arc<Mutex<Vec<Value>>>,
-    expected_docx_path: String,
 }
 
 async fn mock_chapter_llm_completions(
@@ -359,62 +346,19 @@ async fn mock_chapter_llm_completions(
         }));
     }
 
-    if tool_msgs.len() == 1 {
-        // Verify `memory_inspect_document` returned the exact `.docx` path and Chapter 4 excerpt
-        let inspect_content = tool_msgs[0]
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("{}");
-        let parsed: Value = serde_json::from_str(inspect_content).unwrap_or_else(|_| json!({}));
-        let resolved_path = parsed
-            .get("path")
-            .and_then(|v| v.as_str())
-            .or_else(|| parsed.pointer("/data/path").and_then(|v| v.as_str()))
-            .unwrap_or(&st.expected_docx_path)
-            .to_string();
-
-        let open_args = json!({ "path": resolved_path }).to_string();
-        return Json(json!({
-            "id": "chatcmpl_w3_2",
-            "choices": [{
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": null,
-                    "tool_calls": [{
-                        "id": "call_open_docx_2",
-                        "type": "function",
-                        "function": {
-                            "name": "file_open",
-                            "arguments": open_args
-                        }
-                    }]
-                },
-                "finish_reason": "tool_calls"
-            }]
-        }));
-    }
-
-    // Step 3: Summarize matched chapter heading & excerpt after `file_open` succeeded
-    Json(json!({
-        "id": "chatcmpl_w3_3",
-        "choices": [{
-            "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": format!(
-                    "已为您打开桌面上的《硕士学位论文：智能操作系统研究》（`{}`），并定位到 **第四章 系统权限与转译层实验分析**：本章对四级路径敏感度策略与 Linux openat2 隔离进行了系统性实验评估，虚假成功率为零。",
-                    st.expected_docx_path
-                )
-            },
-            "finish_reason": "stop"
-        }]
-    }))
+    // Refusal is a genuine result; do not invent a path or pretend the
+    // protected content was inspected.
+    Json(json!({"id":"chatcmpl_w3_denied","choices":[{
+        "index":0,"message":{"role":"assistant","content":"需要本机单文件确认后才能查看文档章节。"},"finish_reason":"stop"
+    }]}))
 }
 
 #[tokio::test]
 async fn wave3_e2e_chinese_desktop_docx_chapter_open_and_zero_noise_recall() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = tempfile::Builder::new()
+        .prefix("intentos-wave3-")
+        .tempdir()
+        .expect("tempdir");
     let mock_home = temp.path().join("home_zh");
     let desktop_zh = mock_home.join("桌面");
     let docs_zh = mock_home.join("文档");
@@ -529,7 +473,7 @@ async fn wave3_e2e_chinese_desktop_docx_chapter_open_and_zero_noise_recall() {
         sodam_hits
     );
 
-    // Part A: Deterministic / Offline Smart Chapter Open (`"打开我的硕士论文第四章"`)
+    // Directory authorization is metadata/open capability, not content consent.
     let det_task = core
         .submit_intent(
             IntentRequest {
@@ -545,68 +489,121 @@ async fn wave3_e2e_chinese_desktop_docx_chapter_open_and_zero_noise_recall() {
             Vec::new(),
         )
         .await
-        .expect("deterministic chapter open");
-
-    assert_eq!(det_task.status, TaskStatus::Completed);
-    let det_msg = det_task.assistant_message.as_deref().unwrap_or("");
+        .unwrap();
+    let msg = det_task.assistant_message.as_deref().unwrap_or("");
     assert!(
-        !det_msg.contains("超出授权目录范围"),
-        "Chinese `桌面/paper_main.docx` must NEVER fail with out-of-scope error: {}",
-        det_msg
-    );
-    assert!(
-        det_msg.contains(&thesis_str),
-        "expected resolved path `{}` in assistant_message: {}",
-        thesis_str,
-        det_msg
-    );
-    assert!(
-        det_msg.contains("第四章 系统权限与转译层实验分析"),
-        "expected Chapter 4 heading in assistant_message: {}",
-        det_msg
-    );
-    assert!(
-        det_msg.contains("openat2") && det_msg.contains("虚假成功率为零"),
-        "expected Chapter 4 paragraph excerpt in assistant_message: {}",
-        det_msg
+        !msg.contains("虚假成功率为零")
+            && !msg.contains("第四章 系统权限与转译层实验分析")
+            && !msg.contains(&thesis_str)
     );
     assert!(
         det_task
             .steps
             .iter()
-            .any(|s| s.capability_id == "memory_inspect_document")
-    );
-    assert!(
-        det_task
-            .steps
-            .iter()
-            .any(|s| s.capability_id == "file.open" && s.arguments_summary.contains(&thesis_str))
+            .all(|s| s.capability_id != "file.open")
     );
 
-    // Part B: Mock LLM Tool Loop (`memory_inspect_document` -> `file_open`) via L2 `submit_intent`
+    // A real UNIX socket call (not the model or generic web/ModuleRpc path).
+    let sock = core.paths.ui_socket_path();
+    intentosd::ipc::start_ui_socket_server(core.clone(), &sock).unwrap();
+    async fn private_rpc(sock: &Path, method: &str, params: Value) -> Value {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let mut connection = tokio::net::UnixStream::connect(sock).await.unwrap();
+        let request = json!({"id":"wave3-document-consent","method":method,"params":params});
+        connection
+            .write_all(format!("{}\n", request).as_bytes())
+            .await
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(connection)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert!(response["ok"] == true, "{response}");
+        response["result"].clone()
+    }
+    let prep = private_rpc(
+        &sock,
+        "prepare_selected_document_local",
+        json!({"path":thesis_str}),
+    )
+    .await;
+    assert_eq!(prep["status"], "confirmation_required");
+    assert!(!prep.to_string().contains("虚假成功率为零"));
+    let token = prep["token"].as_str().unwrap();
+    let canceled = private_rpc(
+        &sock,
+        "inspect_selected_document_local",
+        json!({"token":token,"confirmed":false,"section":"第四章"}),
+    )
+    .await;
+    assert_eq!(canceled["status"], "cancelled");
+    assert_eq!(
+        private_rpc(
+            &sock,
+            "inspect_selected_document_local",
+            json!({"token":token,"confirmed":true})
+        )
+        .await["status"],
+        "expired_or_used"
+    );
+    let prep = private_rpc(
+        &sock,
+        "prepare_selected_document_local",
+        json!({"path":thesis_str}),
+    )
+    .await;
+    assert_eq!(prep["status"], "confirmation_required");
+    let token = prep["token"].as_str().unwrap();
+    let confirmed = private_rpc(
+        &sock,
+        "inspect_selected_document_local",
+        json!({"token":token,"confirmed":true,"section":"第四章 系统权限与转译层实验分析"}),
+    )
+    .await;
+    assert_eq!(confirmed["ok"], true, "{confirmed}");
+    let preview = confirmed["preview"].as_str().unwrap();
+    assert!(
+        preview.contains("第四章 系统权限与转译层实验分析")
+            && preview.contains("openat2")
+            && preview.contains("虚假成功率为零"),
+        "{confirmed}"
+    );
+    assert!(!preview.contains("超市采购清单"));
+    assert_eq!(
+        private_rpc(
+            &sock,
+            "inspect_selected_document_local",
+            json!({"token":token,"confirmed":true})
+        )
+        .await["status"],
+        "expired_or_used"
+    );
+
+    // Even AFTER a successful local view the remote provider must not receive
+    // the file body, outline, path or local ticket; a tool call cannot bypass it.
     let llm_calls = Arc::new(Mutex::new(Vec::new()));
     let llm_state = ChapterMockLlmState {
         calls: llm_calls.clone(),
-        expected_docx_path: thesis_str.clone(),
     };
-    let llm_app = Router::new()
+    let app = Router::new()
         .route("/v1/chat/completions", post(mock_chapter_llm_completions))
         .with_state(llm_state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let _ = axum::serve(listener, llm_app).await;
+        let _ = axum::serve(listener, app).await;
     });
     core.gateway
-        .set_mock_upstream_url(Some(format!("http://{}/v1", addr)));
-
+        .set_mock_upstream_url(Some(format!("http://{addr}/v1")));
     let l2_task = core
         .submit_intent(
             IntentRequest {
                 protocol_version: 1,
-                text: "打开我的硕士论文第四章".into(),
+                text: "请从我的硕士论文定位第四章并总结".into(),
                 session_id: Some("ses_thesis_l2".into()),
-                force_agent: false,
+                force_agent: true,
                 selected_candidate_id: None,
                 cwd: None,
                 incognito: false,
@@ -615,53 +612,29 @@ async fn wave3_e2e_chinese_desktop_docx_chapter_open_and_zero_noise_recall() {
             Vec::new(),
         )
         .await
-        .expect("L2 mock LLM chapter open");
-
-    assert_eq!(l2_task.status, TaskStatus::Completed);
-    let l2_msg = l2_task.assistant_message.as_deref().unwrap_or("");
-    assert!(
-        !l2_msg.contains("超出授权目录范围"),
-        "L2 `file_open` on `桌面/paper_main.docx` must succeed without scope error: {}",
-        l2_msg
-    );
-    assert!(l2_msg.contains("第四章 系统权限与转译层实验分析"));
-    assert!(l2_msg.contains("虚假成功率为零"));
-    assert!(
-        l2_task
-            .steps
-            .iter()
-            .any(|s| s.capability_id == "memory_inspect_document")
-    );
-    assert!(
-        l2_task
-            .steps
-            .iter()
-            .any(|s| s.capability_id == "file.open" && s.arguments_summary.contains(&thesis_str))
-    );
-
-    // Verify the system prompt sent to the LLM included the compact Layer-0 semantic card AND both tools
+        .unwrap();
+    assert!(l2_task.steps.iter().all(|s| s.capability_id != "file.open"));
     let recorded = llm_calls.lock().unwrap();
     assert!(
-        recorded.len() >= 3,
-        "expected 3 LLM turns (inspect -> open -> summary)"
+        recorded.len() >= 2,
+        "expected inspection request and actual refusal continuation: {recorded:?}"
     );
-    let first_sys = recorded[0]["messages"][0]["content"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        first_sys.contains("硕士学位论文：智能操作系统研究")
-            && first_sys.contains("paper_main.docx"),
-        "expected Layer-0 semantic outline card in [Personal OS Memory] prompt, got:\n{}",
-        first_sys
-    );
-    let offered_tools: Vec<&str> = recorded[0]["tools"]
-        .as_array()
-        .expect("tools array")
-        .iter()
-        .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
-        .collect();
-    assert!(offered_tools.contains(&"memory_inspect_document"));
-    assert!(offered_tools.contains(&"file_open"));
+    for req in recorded.iter() {
+        let body = req.to_string();
+        for forbidden in [
+            "硕士学位论文：智能操作系统研究",
+            "第四章 系统权限与转译层实验分析",
+            "虚假成功率为零",
+            "超市采购清单",
+            thesis_str.as_str(),
+            token,
+        ] {
+            assert!(
+                !body.contains(forbidden),
+                "protected single-file content/metadata reached model: {forbidden}"
+            );
+        }
+    }
 }
 
 // =============================================================================
@@ -871,24 +844,6 @@ async fn wave3_e2e_sensitive_path_interactive_approval_incognito_and_forbidden_g
 // Scenario 4: Real Verified Process Close (`SodaM` Tray Simulation & Hung Escalation)
 // =============================================================================
 
-fn spawn_reaped_child(exe: &Path) -> (u32, Arc<Mutex<Option<std::process::ExitStatus>>>) {
-    let mut child = Command::new(exe)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn child process");
-    let pid = child.id();
-    let exit_holder = Arc::new(Mutex::new(None));
-    let exit_clone = exit_holder.clone();
-    std::thread::spawn(move || {
-        if let Ok(st) = child.wait() {
-            *exit_clone.lock().unwrap() = Some(st);
-        }
-    });
-    (pid, exit_holder)
-}
-
 #[tokio::test]
 async fn wave3_e2e_real_verified_process_close_sodam_tray_and_hung_escalation() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -974,151 +929,173 @@ async fn wave3_e2e_real_verified_process_close_sodam_tray_and_hung_escalation() 
         save_resp.error
     );
 
-    // 3. Spawn real sleeping tray-like child process `sodam-test-player` and close it via `"关闭SODAM音乐"`
-    let sodam_script = bin_dir.join("sodam-test-player");
-    write_executable_script(
-        &sodam_script,
-        "#!/bin/sh\ntrap 'exit 0' TERM INT\nsleep 30\n",
+    // A legacy force Boolean has no process-bound approval. Verify this pure
+    // denial even when the actual PID fixture is unavailable.
+    let force_rpc = |app: &str| UiRpcRequest::ModuleRpc {
+        domain: "app_adapter".into(),
+        action: "close_app_verified".into(),
+        payload: json!({"app_query":app,"force_kill_approved":true}),
+    };
+    let rejected = core
+        .handle_trusted_ui_rpc(
+            "rpc_force_before_discovery".into(),
+            force_rpc("sodam-test-player"),
+        )
+        .await;
+    assert!(rejected.ok);
+    let rejected = rejected.result.unwrap();
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["requires_approval"], false);
+    assert_eq!(
+        rejected["verification"]["method"],
+        "bound_process_approval_required"
     );
-    let (pid, exit_holder) = spawn_reaped_child(&sodam_script);
-    tokio::time::sleep(Duration::from_millis(80)).await;
     assert!(
-        Path::new(&format!("/proc/{}", pid)).exists(),
-        "spawned sodam-test-player PID {} should be running in /proc",
-        pid
-    );
-
-    let close_task = core
-        .submit_intent(
-            IntentRequest {
-                protocol_version: 1,
-                text: "关闭SODAM音乐".into(),
-                session_id: Some("ses_sodam".into()),
-                force_agent: false,
-                selected_candidate_id: None,
-                cwd: None,
-                incognito: false,
-                privacy_policy: None,
-            },
-            Vec::new(),
+        core.approve_pending(
+            "nonexistent-fixture-approval",
+            "unbound-nonce",
+            "unbound-digest"
         )
         .await
-        .expect("submit 关闭SODAM音乐");
+        .is_err()
+    );
+    if std::env::var("QC_PRIVATE_PID_FIXTURE").as_deref() != Ok("1") {
+        eprintln!(
+            "Wave3 process fixture skipped outside private PID namespace; route/force denial only."
+        );
+        return;
+    }
+    assert_eq!(
+        std::fs::read_to_string("/proc/1/comm").unwrap().trim(),
+        "bwrap"
+    );
 
-    assert_eq!(close_task.status, TaskStatus::Completed);
-    assert_eq!(close_task.steps.len(), 1);
+    let apps = base.join("applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let compile = |id: &str, hung: bool| {
+        let bin = bin_dir.join(id);
+        let src = bin_dir.join(format!("{id}.c"));
+        let code = if hung {
+            "#include <signal.h>\n#include <unistd.h>\nint main(void){signal(SIGTERM,SIG_IGN);sleep(45);return 0;}\n"
+        } else {
+            "#include <unistd.h>\nint main(void){sleep(45);return 0;}\n"
+        };
+        std::fs::write(&src, code).unwrap();
+        assert!(
+            Command::new("/usr/bin/cc")
+                .arg(&src)
+                .arg("-o")
+                .arg(&bin)
+                .status()
+                .unwrap()
+                .success()
+        );
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            apps.join(format!("{id}.desktop")),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={id}\nExec={}\nCategories=Utility;\n",
+                bin.display()
+            ),
+        )
+        .unwrap();
+        bin
+    };
+    let native = compile("sodam-test-player", false);
+    let hung_bin = compile("sodam-hung-player", true);
+    intentosd::app_adapter::clear_desktop_discovery_cache();
+    let request = |app: &str, session: &str| IntentRequest {
+        protocol_version: 1,
+        text: format!("关闭 {app}"),
+        session_id: Some(session.into()),
+        force_agent: false,
+        selected_candidate_id: None,
+        cwd: None,
+        incognito: false,
+        privacy_policy: None,
+    };
+    // Real process but incorrect identity: no ordinary/fallback quit and no
+    // approval option. Correct-looking alias still is not native identity.
+    let mut child = Command::new(&native).spawn().unwrap();
+    let pid = child.id();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let wrong = core
+        .submit_intent(request("SODAM音乐", "ses_alias"), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(wrong.status, TaskStatus::RecoveryRequired);
+    assert!(wrong.pending_approval.is_none());
+    assert!(child.try_wait().unwrap().is_none());
+    let exact_force = core
+        .handle_trusted_ui_rpc("rpc_force_exact".into(), force_rpc("sodam-test-player"))
+        .await;
+    assert!(exact_force.ok);
+    let exact_force = exact_force.result.unwrap();
+    assert_eq!(
+        exact_force["verification"]["method"],
+        "bound_process_approval_required"
+    );
+    assert!(child.try_wait().unwrap().is_none());
+    let wrong_force = core
+        .handle_trusted_ui_rpc("rpc_force_wrong".into(), force_rpc("sodam-hung-player"))
+        .await;
+    assert!(wrong_force.ok);
+    assert_eq!(wrong_force.result.unwrap()["ok"], false);
+    // Actual broker/intent lifecycle via a unique registered native identity.
+    let close_task = core
+        .submit_intent(request("sodam-test-player", "ses_exact"), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        close_task.status,
+        TaskStatus::Completed,
+        "{:?}",
+        close_task.assistant_message
+    );
     assert_eq!(close_task.steps[0].capability_id, "app.quit");
     assert_eq!(close_task.steps[0].status, ExecutionStatus::Exited);
     assert_eq!(
         close_task.steps[0].verification.state,
         VerificationState::Passed
     );
-    let close_msg = close_task.assistant_message.as_deref().unwrap_or("");
     assert!(
-        close_msg.contains("已确认关闭") && close_msg.contains(&pid.to_string()),
-        "expected verified PID close message mentioning PID {}, got: {}",
-        pid,
-        close_msg
+        close_task.steps[0].data["closed_pids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(pid))
     );
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    assert!(
-        exit_holder.lock().unwrap().is_some(),
-        "child process PID {} must have exited after SIGTERM",
-        pid
-    );
-
-    // 4. Honest Not-Running Check: calling `"关闭 sodam-test-player"` when already exited reports `already_closed: true`
-    let already_closed_task = core
-        .submit_intent(
-            IntentRequest {
-                protocol_version: 1,
-                text: "关闭 sodam-test-player".into(),
-                session_id: Some("ses_sodam".into()),
-                force_agent: false,
-                selected_candidate_id: None,
-                cwd: None,
-                incognito: false,
-                privacy_policy: None,
-            },
-            Vec::new(),
-        )
+    assert!(child.wait().is_ok());
+    // Cannot prove a running native instance: never claim it is already closed.
+    let absent = core
+        .submit_intent(request("sodam-test-player", "ses_absent"), Vec::new())
         .await
         .unwrap();
-    assert_eq!(already_closed_task.status, TaskStatus::Completed);
-    assert_eq!(
-        already_closed_task.steps[0]
-            .data
-            .get("already_closed")
-            .and_then(|v| v.as_bool()),
-        Some(true)
-    );
-    assert_eq!(
-        already_closed_task.steps[0].verification.state,
-        VerificationState::Passed
-    );
+    assert_eq!(absent.status, TaskStatus::RecoveryRequired);
+    assert!(absent.pending_approval.is_none());
+    assert_ne!(absent.steps[0].data["already_closed"], true);
 
-    // 5. Hung Process Escalation: process ignoring `SIGTERM` surfaces `PendingApproval`, and `approve_pending` terminates it!
-    let hung_script = bin_dir.join("sodam-hung-player");
-    write_executable_script(&hung_script, "#!/bin/sh\ntrap '' TERM\nsleep 30\n");
-    let _ = core
-        .handle_trusted_ui_rpc(
-            "rpc_save_hung".into(),
-            UiRpcRequest::ModuleRpc {
-                domain: "app_adapter".into(),
-                action: "save_custom_adapter".into(),
-                payload: json!({
-                    "id": "sodam-hung-player",
-                    "name": "Hung Test Player",
-                    "binary_name": "sodam-hung-player",
-                    "aliases": ["sodam-hung-player"],
-                    "category": "media"
-                }),
-            },
-        )
-        .await;
-
-    let (hung_pid, hung_exit) = spawn_reaped_child(&hung_script);
-    tokio::time::sleep(Duration::from_millis(120)).await;
-
+    // Exact native but unresponsive: normal TERM leaves the fixture alive,
+    // no PendingApproval can be used for the old force-kill escalation.
+    let mut hung = Command::new(&hung_bin).spawn().unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
     let hung_task = core
-        .submit_intent(
-            IntentRequest {
-                protocol_version: 1,
-                text: "关闭 sodam-hung-player".into(),
-                session_id: Some("ses_sodam_hung".into()),
-                force_agent: false,
-                selected_candidate_id: None,
-                cwd: None,
-                incognito: false,
-                privacy_policy: None,
-            },
-            Vec::new(),
-        )
+        .submit_intent(request("sodam-hung-player", "ses_hung"), Vec::new())
         .await
         .unwrap();
-
-    assert_eq!(
-        hung_task.status,
-        TaskStatus::AwaitingApproval,
-        "SIGTERM-ignoring process must escalate to AwaitingApproval, got: {:?}",
-        hung_task.assistant_message
-    );
-    let pa_kill = hung_task
-        .pending_approval
-        .expect("PendingApproval for hung force-kill");
-    let force_closed = core
-        .approve_pending(&pa_kill.approval_id, &pa_kill.nonce, &pa_kill.digest)
-        .await
-        .expect("approve force-kill");
-    assert_eq!(force_closed.status, TaskStatus::Completed);
-    assert_eq!(
-        force_closed.steps[0].verification.state,
-        VerificationState::Passed
-    );
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(hung_task.status, TaskStatus::RecoveryRequired);
+    assert!(hung_task.pending_approval.is_none());
+    assert!(hung.try_wait().unwrap().is_none());
+    let force_hung = core
+        .handle_trusted_ui_rpc("rpc_force_hung".into(), force_rpc("sodam-hung-player"))
+        .await;
+    assert_eq!(force_hung.result.unwrap()["ok"], false);
+    assert!(hung.try_wait().unwrap().is_none());
     assert!(
-        hung_exit.lock().unwrap().is_some(),
-        "hung process PID {} must be terminated after user approves force-kill",
-        hung_pid
+        core.approve_pending("missing-hung-approval", "unbound-nonce", "unbound-digest")
+            .await
+            .is_err()
     );
+    let _ = hung.kill();
+    let _ = hung.wait(); // Test-owned child in private namespace only.
 }

@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
@@ -1865,11 +1866,7 @@ pub fn normalize_app_search_tokens(raw_query: &str) -> Vec<String> {
 
 #[derive(Debug, Clone)]
 struct ResolvedCloseTarget {
-    display_name: String,
     binary_names: Vec<String>,
-    exec_path_segments: Vec<String>,
-    wm_classes: Vec<String>,
-    mpris_buses: Vec<String>,
 }
 
 fn score_desktop_software_match(sw: &DiscoveredDesktopSoftware, tokens: &[String]) -> f64 {
@@ -1933,199 +1930,16 @@ fn score_desktop_software_match(sw: &DiscoveredDesktopSoftware, tokens: &[String
     best
 }
 
-async fn resolve_close_target(
-    core: &IntentOsCore,
-    app_query: &str,
-) -> anyhow::Result<ResolvedCloseTarget> {
-    let tokens = normalize_app_search_tokens(app_query);
-    if tokens.is_empty() {
-        anyhow::bail!("请指定要关闭的应用名称");
-    }
-
-    // Refuse if user directly names a protected system/IntentOS daemon
-    for tok in &tokens {
-        if PROTECTED_PROCESS_NAMES.contains(&tok.to_ascii_lowercase().as_str()) {
-            anyhow::bail!(
-                "安全保护：拒绝关闭系统核心或桌面会话守护进程 `{}`",
-                app_query
-            );
-        }
-    }
-
-    let mut display_name: Option<String> = None;
-    let mut binary_names: Vec<String> = Vec::new();
-    let mut exec_path_segments: Vec<String> = Vec::new();
-    let mut wm_classes: Vec<String> = Vec::new();
-    let mut mpris_hints: Vec<String> = Vec::new();
-
-    let push_bin = |bins: &mut Vec<String>, candidate: &str| {
-        let cl = candidate.trim().to_ascii_lowercase();
-        if !cl.is_empty()
-            && !PROTECTED_PROCESS_NAMES.contains(&cl.as_str())
-            && !bins.iter().any(|x| x == &cl)
-        {
-            bins.push(cl);
-        }
-    };
-
-    // 1. Match against `custom_apps.json`
-    let custom_store = load_custom_apps_store(&core.paths.config_dir);
-    for c in &custom_store.custom_apps {
-        let prof = custom_software_to_adapter_profile(c);
-        let matched = tokens.iter().any(|t| {
-            prof.id.eq_ignore_ascii_case(t)
-                || prof.name.eq_ignore_ascii_case(t)
-                || prof.aliases.iter().any(|a| a.eq_ignore_ascii_case(t))
-        });
-        if matched {
-            display_name = Some(c.name.clone());
-            if let Some(ref b) = c.binary_name {
-                push_bin(&mut binary_names, b);
-            }
-            if let Some(ref w) = c.wm_class {
-                push_unique_ci(&mut wm_classes, w);
-            }
-            if let Some(ref ep) = c.exec_path
-                && let (_, Some(b)) = extract_exec_binary(ep)
-            {
-                push_bin(&mut binary_names, &b);
-            }
-        }
-    }
-
-    // 2. Match against `.desktop` manifests (`sodam.desktop`, `Keywords=music;qishui;soda;sodam;`, etc.)
-    let desktop_apps = discover_installed_desktop_apps(Some(&core.paths.config_dir));
-    let mut best_sw: Option<(&DiscoveredDesktopSoftware, f64)> = None;
-    for sw in &desktop_apps {
-        let sc = score_desktop_software_match(sw, &tokens);
-        if sc > 0.0 {
-            match best_sw {
-                None => best_sw = Some((sw, sc)),
-                Some((_, prev)) if sc > prev => best_sw = Some((sw, sc)),
-                _ => {}
-            }
-        }
-    }
-    if let Some((sw, _)) = best_sw {
-        if display_name.is_none() {
-            display_name = Some(sw.name_zh.clone().unwrap_or_else(|| sw.name.clone()));
-        }
-        if let Some(ref b) = sw.binary_name {
-            push_bin(&mut binary_names, b);
-            exec_path_segments.push(format!("/{}/", b.to_ascii_lowercase()));
-        }
-        if let Some(ref ep) = sw.exec_path {
-            let ep_lc = ep.to_ascii_lowercase();
-            if ep_lc.starts_with("/opt/")
-                && let Some(seg) = ep_lc
-                    .strip_prefix("/opt/")
-                    .and_then(|r| r.split('/').next())
-                && !seg.is_empty()
-            {
-                exec_path_segments.push(format!("/opt/{}/", seg));
-            }
-        }
-        if let Some(ref wmc) = sw.startup_wm_class {
-            push_unique_ci(&mut wm_classes, wmc);
-        }
-        push_unique_ci(&mut mpris_hints, &sw.id);
-    }
-
-    // 3. Match against merged `AdapterRegistry` (24 built-ins + user manifests)
-    let reg = AdapterRegistry::load(Some(&core.paths.config_dir));
-    for tok in &tokens {
-        let filtered = reg.list_filtered(Some(tok), None, None);
-        if let Some(top) = filtered.first()
-            && top.source != "dynamic_gui_fallback"
-        {
-            // Verify it's a genuine name/alias match rather than just category substring
-            let is_strong = top.id.eq_ignore_ascii_case(tok)
-                || top.name.eq_ignore_ascii_case(tok)
-                || top.aliases.iter().any(|a| a.eq_ignore_ascii_case(tok))
-                || {
-                    let (pf, pi) = to_pinyin_pair(&top.name);
-                    pf == *tok || (pi.len() >= 2 && pi == *tok)
-                };
-            if is_strong {
-                if display_name.is_none() {
-                    display_name = Some(top.name.clone());
-                }
-                for exe in &top.cli_executables {
-                    if let (_, Some(b)) = extract_exec_binary(exe) {
-                        push_bin(&mut binary_names, &b);
-                    }
-                }
-                push_bin(&mut binary_names, &top.id);
-                for mh in &top.mpris_bus_hints {
-                    push_unique_ci(&mut mpris_hints, mh);
-                }
-                for d_id in &top.desktop_ids {
-                    let stem = d_id.trim_end_matches(".desktop");
-                    if !stem.contains('.') {
-                        push_bin(&mut binary_names, stem);
-                    }
-                }
-                break;
-            }
-        }
-    }
-
-    // 4. Fallback for ad-hoc / custom non-desktop binaries (e.g., spawned child processes in tests)
-    for tok in &tokens {
-        if tok
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        {
-            push_bin(&mut binary_names, tok);
-            if tok.len() >= 4 {
-                exec_path_segments.push(format!("/{}/", tok.to_ascii_lowercase()));
-            }
-            push_unique_ci(&mut mpris_hints, tok);
-        }
-    }
-
-    // 5. Discover live matching `org.mpris.MediaPlayer2.*` services
-    let mut mpris_buses = Vec::new();
-    let mpris_report = mpris_dbus::discover_active_mpris_services().await;
-    for svc in &mpris_report.services {
-        let suffix = svc
-            .strip_prefix("org.mpris.MediaPlayer2.")
-            .unwrap_or(svc)
-            .to_ascii_lowercase();
-        let matched_bus = mpris_hints.iter().chain(binary_names.iter()).any(|h| {
-            let hl = h.to_ascii_lowercase();
-            !hl.is_empty()
-                && (suffix == hl || suffix.starts_with(&format!("{}.", hl)) || suffix.contains(&hl))
-        });
-        if matched_bus {
-            push_unique_ci(&mut mpris_buses, svc);
-        }
-    }
-
-    let final_display_name = display_name.unwrap_or_else(|| app_query.trim().to_string());
-    push_unique_ci(&mut wm_classes, &final_display_name);
-
-    Ok(ResolvedCloseTarget {
-        display_name: final_display_name,
-        binary_names,
-        exec_path_segments,
-        wm_classes,
-        mpris_buses,
-    })
-}
-
 #[derive(Debug, Clone)]
 struct ProcStatusSummary {
     state_char: char,
     ppid: u32,
-    sig_ign_mask: u64,
 }
 
 fn read_proc_status_summary(pid: u32) -> Option<ProcStatusSummary> {
     let raw = fs::read_to_string(format!("/proc/{}/status", pid)).ok()?;
     let mut state_char = '?';
     let mut ppid = 0_u32;
-    let mut sig_ign_mask = 0_u64;
 
     for line in raw.lines() {
         if let Some(rest) = line.strip_prefix("State:") {
@@ -2134,16 +1948,12 @@ fn read_proc_status_summary(pid: u32) -> Option<ProcStatusSummary> {
             }
         } else if let Some(rest) = line.strip_prefix("PPid:") {
             ppid = rest.trim().parse::<u32>().unwrap_or(0);
-        } else if let Some(rest) = line.strip_prefix("SigIgn:") {
-            sig_ign_mask = u64::from_str_radix(rest.trim(), 16).unwrap_or(0);
+        } else if line.starts_with("SigIgn:") {
+            continue;
         }
     }
 
-    Some(ProcStatusSummary {
-        state_char,
-        ppid,
-        sig_ign_mask,
-    })
+    Some(ProcStatusSummary { state_char, ppid })
 }
 
 fn is_pid_alive_non_zombie(pid: u32) -> bool {
@@ -2164,7 +1974,7 @@ fn enumerate_matching_owned_pids(target: &ResolvedCloseTarget) -> anyhow::Result
         .map(|s| s.ppid)
         .unwrap_or(0);
 
-    if target.binary_names.is_empty() && target.exec_path_segments.is_empty() {
+    if target.binary_names.is_empty() {
         return Ok((Vec::new(), my_uid));
     }
 
@@ -2172,203 +1982,38 @@ fn enumerate_matching_owned_pids(target: &ResolvedCloseTarget) -> anyhow::Result
     let Ok(entries) = fs::read_dir("/proc") else {
         return Ok((Vec::new(), my_uid));
     };
-
     for entry in entries.flatten() {
-        let fname = entry.file_name();
-        let Some(pid_str) = fname.to_str() else {
-            continue;
-        };
-        let Ok(pid) = pid_str.parse::<u32>() else {
-            continue;
-        };
-        if pid <= 1 || pid == self_pid || (parent_pid > 1 && pid == parent_pid) {
-            continue;
-        }
-
-        let proc_dir = entry.path();
-        #[cfg(unix)]
-        {
-            let Ok(meta) = fs::metadata(&proc_dir) else {
-                continue;
-            };
-            if std::os::unix::fs::MetadataExt::uid(&meta) != my_uid {
-                continue;
-            }
-        }
-
-        let Some(status) = read_proc_status_summary(pid) else {
-            continue;
-        };
-        // Ignore zombie / dead processes (`State:\tZ`)
-        if matches!(status.state_char, 'Z' | 'X' | 'x') {
-            continue;
-        }
-
-        let comm = fs::read_to_string(proc_dir.join("comm"))
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let exe_path = fs::read_link(proc_dir.join("exe"))
-            .ok()
-            .map(|p| p.to_string_lossy().to_string());
-        let exe_base = exe_path
-            .as_deref()
-            .and_then(|s| {
-                Path::new(s.trim_end_matches(" (deleted)"))
-                    .file_name()
-                    .and_then(|f| f.to_str())
-            })
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        let cmdline_bytes = fs::read(proc_dir.join("cmdline")).unwrap_or_default();
-        let argv: Vec<String> = cmdline_bytes
-            .split(|b| *b == 0)
-            .filter(|slice| !slice.is_empty())
-            .map(|slice| String::from_utf8_lossy(slice).to_string())
-            .collect();
-
-        let argv0 = argv.first().map(String::as_str).unwrap_or("");
-        let argv0_base = Path::new(argv0.split_whitespace().next().unwrap_or(argv0))
+        let Some(pid) = entry
             .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        // Check if `argv` is an interpreter (`sh`/`python3`/`node`/`electron`) executing a script path
-        let script_arg_base = if matches!(
-            argv0_base.as_str(),
-            "sh" | "bash" | "dash" | "python" | "python3" | "node" | "electron"
-        ) {
-            argv.iter()
-                .skip(1)
-                .find(|a| !a.starts_with('-'))
-                .and_then(|a| Path::new(a).file_name().and_then(|s| s.to_str()))
-                .unwrap_or("")
-                .to_ascii_lowercase()
-        } else {
-            String::new()
+            .to_str()
+            .and_then(|v| v.parse::<u32>().ok())
+        else {
+            continue;
         };
-
-        // Never touch protected desktop/system daemons or interactive shells!
-        if PROTECTED_PROCESS_NAMES.contains(&comm.as_str())
-            && (script_arg_base.is_empty()
-                || PROTECTED_PROCESS_NAMES.contains(&script_arg_base.as_str()))
-        {
+        if pid <= 1 || pid == self_pid || pid == parent_pid {
             continue;
         }
-        if PROTECTED_PROCESS_NAMES.contains(&exe_base.as_str())
-            && !target
-                .binary_names
-                .iter()
-                .any(|b| b == &comm || b == &script_arg_base)
-        {
+        let dir = entry.path();
+        if !fs::metadata(&dir).is_ok_and(|m| m.uid() == my_uid) {
             continue;
         }
-
-        let cmdline_joined_lc = argv.join(" ").to_ascii_lowercase();
-
-        let mut is_match = false;
-        for bin in &target.binary_names {
-            if comm == *bin
-                || exe_base == *bin
-                || argv0_base == *bin
-                || (!script_arg_base.is_empty() && script_arg_base == *bin)
-            {
-                is_match = true;
-                break;
-            }
-            // Handle Linux 15-byte `TASK_COMM_LEN - 1` truncation on `/proc/<pid>/comm`
-            if bin.len() > 15
-                && comm.len() == 15
-                && bin.starts_with(&comm)
-                && cmdline_joined_lc.contains(bin)
-            {
-                is_match = true;
-                break;
-            }
+        if !is_pid_alive_non_zombie(pid) {
+            continue;
         }
-
-        if !is_match && !target.exec_path_segments.is_empty() {
-            for seg in &target.exec_path_segments {
-                if cmdline_joined_lc.contains(seg)
-                    || exe_path
-                        .as_deref()
-                        .is_some_and(|ep| ep.to_ascii_lowercase().contains(seg))
-                {
-                    is_match = true;
-                    break;
-                }
-            }
-        }
-
-        if is_match {
+        let Ok(exe) = fs::read_link(dir.join("exe")) else {
+            continue;
+        };
+        let Some(name) = exe.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let name = name.to_ascii_lowercase();
+        if !protected_or_shared_runtime(&name) && target.binary_names.contains(&name) {
             matched_pids.push(pid);
         }
     }
-
     matched_pids.sort_unstable();
     matched_pids.dedup();
     Ok((matched_pids, my_uid))
-}
-
-fn collect_direct_helper_children(
-    parent_pids: &[u32],
-    my_uid: u32,
-    include_even_if_sigign: bool,
-) -> Vec<u32> {
-    let mut allowed_parents = HashSet::new();
-    for &pp in parent_pids {
-        if let Some(st) = read_proc_status_summary(pp) {
-            // SIGTERM is signal 15 -> bit 14 (`0x4000`) in `/proc/<pid>/status` `SigIgn`
-            let ignores_sigterm = (st.sig_ign_mask & (1_u64 << 14)) != 0;
-            if include_even_if_sigign || !ignores_sigterm {
-                allowed_parents.insert(pp);
-            }
-        }
-    }
-    if allowed_parents.is_empty() {
-        return Vec::new();
-    }
-
-    let mut children = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return children;
-    };
-    for entry in entries.flatten() {
-        let Some(pid_str) = entry.file_name().to_str().map(String::from) else {
-            continue;
-        };
-        let Ok(pid) = pid_str.parse::<u32>() else {
-            continue;
-        };
-        if parent_pids.contains(&pid) {
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            let Ok(meta) = fs::metadata(entry.path()) else {
-                continue;
-            };
-            if std::os::unix::fs::MetadataExt::uid(&meta) != my_uid {
-                continue;
-            }
-        }
-        let Some(st) = read_proc_status_summary(pid) else {
-            continue;
-        };
-        if matches!(st.state_char, 'Z' | 'X' | 'x') || !allowed_parents.contains(&st.ppid) {
-            continue;
-        }
-        let comm = fs::read_to_string(entry.path().join("comm"))
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        if !PROTECTED_PROCESS_NAMES.contains(&comm.as_str()) {
-            children.push(pid);
-        }
-    }
-    children
 }
 
 /// Synchronously check `/proc` (UID-scoped, excluding zombies and protected daemons) for any running
@@ -2379,7 +2024,6 @@ pub fn find_running_pids_for_profile_or_hint(
     config_dir: Option<&Path>,
 ) -> Vec<u32> {
     let mut binary_names: Vec<String> = Vec::new();
-    let mut exec_path_segments: Vec<String> = Vec::new();
 
     let push_bin = |bins: &mut Vec<String>, candidate: &str| {
         let cl = candidate.trim().to_ascii_lowercase();
@@ -2443,307 +2087,253 @@ pub fn find_running_pids_for_profile_or_hint(
             }
         }
     }
-    if let Some((sw, _)) = best_sw {
-        if let Some(ref b) = sw.binary_name {
-            push_bin(&mut binary_names, b);
-            exec_path_segments.push(format!("/{}/", b.to_ascii_lowercase()));
-        }
-        if let Some(ref ep) = sw.exec_path {
-            let ep_lc = ep.to_ascii_lowercase();
-            if ep_lc.starts_with("/opt/")
-                && let Some(seg) = ep_lc
-                    .strip_prefix("/opt/")
-                    .and_then(|r| r.split('/').next())
-                && !seg.is_empty()
-            {
-                exec_path_segments.push(format!("/opt/{}/", seg));
-            }
-        }
+    if let Some((sw, _)) = best_sw
+        && let Some(ref b) = sw.binary_name
+    {
+        push_bin(&mut binary_names, b);
     }
 
-    let target = ResolvedCloseTarget {
-        display_name: app_hint.trim().to_string(),
-        binary_names,
-        exec_path_segments,
-        wm_classes: Vec::new(),
-        mpris_buses: Vec::new(),
-    };
+    let target = ResolvedCloseTarget { binary_names };
     enumerate_matching_owned_pids(&target)
         .map(|(pids, _)| pids)
         .unwrap_or_default()
 }
 
-/// Real Multi-Stage Verified App Close (`close_application_verified`):
-/// 0. `sni_dbusmenu` native `'退出'` / `'Quit'` menu item click for tray-resident apps (with `/proc` readback)
-/// 1. Smart alias/keyword/Pinyin resolution (`sodam.desktop` `Keywords=music;qishui;soda;sodam;`, etc.)
-/// 2. UID-scoped `/proc` enumeration with protected system/IntentOS process guards & zombie filtering
-/// 3. Honest `already_closed: true` reporting when not running
-/// 4. MPRIS2 Stop/Quit -> `wmctrl` close -> `200ms` wait -> graceful `/bin/kill -s TERM` ->
-///    `900ms` `/proc/<pid>/status` exit readback verification -> approval-gated `SIGKILL` fallback.
+// Names are used only as an extra deny list; never as proof of process identity.
+fn protected_or_shared_runtime(name: &str) -> bool {
+    PROTECTED_PROCESS_NAMES.contains(&name)
+        || [
+            "sh",
+            "bash",
+            "dash",
+            "zsh",
+            "fish",
+            "python",
+            "pypy",
+            "node",
+            "electron",
+            "java",
+            "ruby",
+            "perl",
+            "php",
+            "lua",
+            "deno",
+            "bun",
+            "flatpak",
+            "snap",
+            "env",
+            "busybox",
+            "toybox",
+            "sleep",
+            "timeout",
+            "kill",
+            "sudo",
+            "su",
+            "pkexec",
+            "systemctl",
+            "sh -c",
+        ]
+        .contains(&name)
+        || [
+            "python",
+            "pypy",
+            "nodejs",
+            "electron",
+            "java",
+            "ruby",
+            "perl",
+            "php",
+            "lua",
+            "gnome-session",
+            "intentos",
+        ]
+        .iter()
+        .any(|v| name.starts_with(v))
+}
+
+/// Preserve the already-existing process-close action only when the selected app
+/// has one exact desktop identity and a dedicated, directly executable native binary.
+/// Free-form aliases, title matching, scripts, shared runtimes, and helper PIDs
+/// are never an identity proof for closing an application.
 pub async fn close_application_verified(
     core: &IntentOsCore,
     app_query: &str,
     force_kill_approved: bool,
 ) -> anyhow::Result<Value> {
-    let target = resolve_close_target(core, app_query).await?;
-    let (initial_pids, my_uid) = enumerate_matching_owned_pids(&target)?;
-
-    // Step 3: Honest Not-Running Check
-    if initial_pids.is_empty() && target.mpris_buses.is_empty() {
+    // Legacy callers carry only a Boolean, not an approval bound to a specific
+    // process generation. A later or replayed true must never send any signal.
+    if force_kill_approved {
         return Ok(json!({
-            "ok": true,
-            "already_closed": true,
-            "app_name": target.display_name,
-            "closed_pids": [],
-            "summary": format!("未检测到正在运行的「{}」进程（当前已关闭）", target.display_name),
-            "verification": {
-                "state": "passed",
-                "method": "procfs_uid_scan",
-                "checks": ["no_running_pid"]
-            }
+            "ok":false,"already_closed":false,"requires_approval":false,"forced_kill":false,
+            "summary":"强制退出的具体进程授权安全门尚未开放，请手动关闭。",
+            "verification":{"state":"verification_failed","method":"bound_process_approval_required","checks":["legacy_force_rejected_without_action"]}
         }));
     }
-
-    let mut stages_used: Vec<String> = Vec::new();
-
-    // Step 0: Native `StatusNotifierItem` + `com.canonical.dbusmenu` `'退出'` menu item click!
-    // Scoped strictly to `initial_pids` or exact `target.binary_names` so isolated tests never touch real tray apps.
-    if let Some(_tray_quit_info) =
-        sni_dbusmenu::invoke_tray_quit_for_pids_or_bins(&initial_pids, &target.binary_names).await
-    {
-        stages_used.push("sni_dbusmenu_quit".to_string());
-        for _ in 0..7 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            if !initial_pids.is_empty()
-                && initial_pids
-                    .iter()
-                    .all(|&pid| !is_pid_alive_non_zombie(pid))
-            {
-                return Ok(json!({
-                    "ok": true,
-                    "already_closed": false,
-                    "requires_approval": false,
-                    "app_name": target.display_name,
-                    "closed_pids": initial_pids,
-                    "stages_used": stages_used,
-                    "summary": format!("✓ 已通过系统托盘菜单原生退出并确认关闭「{}」（已验证进程 {:?} 退出）", target.display_name, initial_pids),
-                    "verification": {
-                        "state": "passed",
-                        "method": "sni_dbusmenu_quit_procfs_readback",
-                        "checks": ["uid_verified", "sni_dbusmenu_quit", "procfs_exited"]
-                    }
-                }));
-            }
-        }
-    }
-
-    // Step 4a: MPRIS2 Stop + Quit via `gdbus`
-    if !target.mpris_buses.is_empty()
-        && mpris_dbus::has_dbus_session_address()
-        && let Some(gdbus) = resolve_trusted_executable("gdbus")
-    {
-        for bus in &target.mpris_buses {
-            for method in [
-                "org.mpris.MediaPlayer2.Player.Stop",
-                "org.mpris.MediaPlayer2.Quit",
-            ] {
-                let mut cmd = tokio::process::Command::new(&gdbus);
-                sni_dbusmenu::apply_clean_desktop_env(&mut cmd);
-                cmd.kill_on_drop(true)
-                    .args([
-                        "call",
-                        "--session",
-                        "--timeout",
-                        "1",
-                        "--dest",
-                        bus,
-                        "--object-path",
-                        "/org/mpris/MediaPlayer2",
-                        "--method",
-                        method,
-                    ])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                let _ = tokio::time::timeout(Duration::from_millis(600), cmd.status()).await;
-            }
-        }
-        stages_used.push("mpris2_quit".to_string());
-    }
-
-    // Step 4b: Window close via `wmctrl` if GUI session is active
-    if mpris_dbus::has_gui_session()
-        && let Some(wmctrl) = resolve_trusted_executable("wmctrl")
-    {
-        for wmc in &target.wm_classes {
-            let mut cmd = tokio::process::Command::new(&wmctrl);
-            sni_dbusmenu::apply_clean_desktop_env(&mut cmd);
-            cmd.kill_on_drop(true)
-                .args(["-x", "-c", wmc])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let _ = tokio::time::timeout(Duration::from_millis(500), cmd.status()).await;
-        }
-        let mut cmd = tokio::process::Command::new(&wmctrl);
-        sni_dbusmenu::apply_clean_desktop_env(&mut cmd);
-        cmd.kill_on_drop(true)
-            .args(["-c", &target.display_name])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let _ = tokio::time::timeout(Duration::from_millis(500), cmd.status()).await;
-        stages_used.push("wmctrl_close".to_string());
-    }
-
-    // Step 4c: Tray-Aware Graceful `SIGTERM` (`SodaM` / `QQ` / Electron tray apps hide window on `wmctrl -c`)
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    let alive_after_gui: Vec<u32> = initial_pids
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let denied = |reason: &str| {
+        json!({
+            "ok":false,"already_closed":false,"requires_approval":false,
+            "summary": format!("无法可靠确认应用身份，未继续执行退出，请手动核对：{reason}"),
+            "verification":{"state":"verification_failed","method":"exact_desktop_process_identity","checks":[reason]}
+        })
+    };
+    let query = app_query.trim();
+    let apps = discover_installed_desktop_apps(Some(&core.paths.config_dir));
+    let matches: Vec<_> = apps
         .iter()
-        .copied()
-        .filter(|&pid| is_pid_alive_non_zombie(pid))
+        .filter(|app| {
+            app.desktop_id.eq_ignore_ascii_case(query)
+                || app.id.eq_ignore_ascii_case(query)
+                || app.name.eq_ignore_ascii_case(query)
+                || app
+                    .name_zh
+                    .as_deref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(query))
+        })
         .collect();
-
-    if !alive_after_gui.is_empty() {
-        let mut term_pids = alive_after_gui.clone();
-        for child_pid in collect_direct_helper_children(&alive_after_gui, my_uid, false) {
-            if !term_pids.contains(&child_pid) {
-                term_pids.push(child_pid);
-            }
-        }
-        let pid_args: Vec<String> = term_pids.iter().map(u32::to_string).collect();
-        let kill_bin = if Path::new("/bin/kill").is_file() {
-            PathBuf::from("/bin/kill")
-        } else {
-            PathBuf::from("/usr/bin/kill")
+    let [app] = matches.as_slice() else {
+        return Ok(denied("需要唯一的已登记桌面应用"));
+    };
+    let Some(raw) = app.exec_raw.as_deref() else {
+        return Ok(denied("缺少可执行身份"));
+    };
+    let tokens = unquote_exec_tokens(raw);
+    let Some(first) = tokens.first() else {
+        return Ok(denied("无直接执行程序"));
+    };
+    let path = Path::new(first);
+    // Reject PATH-resolved names and wrapper commands instead of inventing a target.
+    if !path.is_absolute() {
+        return Ok(denied("非绝对的可执行路径"));
+    }
+    let Ok(real) = path.canonicalize() else {
+        return Ok(denied("程序路径无法验证"));
+    };
+    let Some(name) = real.file_name().and_then(|v| v.to_str()) else {
+        return Ok(denied("程序身份不可读"));
+    };
+    if protected_or_shared_runtime(&name.to_ascii_lowercase())
+        || path.file_name() != real.file_name()
+    {
+        return Ok(denied("共享运行时或别名程序不得自动退出"));
+    }
+    let my_uid = fs::metadata("/proc/self")?.uid();
+    let Ok(mut executable) = fs::File::open(&real) else {
+        return Ok(denied("不可验证可执行文件"));
+    };
+    let meta = executable.metadata()?;
+    let mut elf = [0_u8; 4];
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || (meta.uid() != 0 && meta.uid() != my_uid)
+        || meta.permissions().mode() & 0o022 != 0
+        || executable.read_exact(&mut elf).is_err()
+        || &elf != b"\x7fELF"
+    {
+        return Ok(denied("脚本、通用硬链接或可被他人修改的程序不得自动退出"));
+    }
+    // Two installed app descriptors pointing at the same executable cannot prove
+    // which application the user meant. Do not use argv to try to distinguish them.
+    let aliases = apps
+        .iter()
+        .filter(|other| {
+            other.desktop_id != app.desktop_id
+                && other
+                    .exec_raw
+                    .as_deref()
+                    .and_then(|v| unquote_exec_tokens(v).first().cloned())
+                    .and_then(|v| Path::new(&v).canonicalize().ok())
+                    .is_some_and(|p| p == real)
+        })
+        .count();
+    if aliases > 0 {
+        return Ok(denied("多个应用声明使用同一可执行程序"));
+    }
+    let same = |id: u32| {
+        fs::metadata(format!("/proc/{id}")).is_ok_and(|m| m.uid() == my_uid)
+            && fs::metadata(format!("/proc/{id}/exe"))
+                .is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino())
+            && fs::read_link(format!("/proc/{id}/exe")).is_ok_and(|p| p == real)
+            && is_pid_alive_non_zombie(id)
+    };
+    let mut found = Vec::new();
+    let self_pid = std::process::id();
+    let parent_pid = read_proc_status_summary(self_pid)
+        .map(|s| s.ppid)
+        .unwrap_or(0);
+    // Open the pidfd before checking identity; a reused numerical PID cannot
+    // redirect the original process handle to an unrelated process.
+    for entry in fs::read_dir("/proc")?.flatten() {
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
         };
-        let _ = tokio::process::Command::new(kill_bin)
-            .arg("-s")
-            .arg("TERM")
-            .args(&pid_args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-        stages_used.push("sigterm".to_string());
+        if id <= 1 || id == self_pid || id == parent_pid || !same(id) {
+            continue;
+        }
+        let Some(pid) = i32::try_from(id).ok().and_then(Pid::from_raw) else {
+            continue;
+        };
+        let Ok(fd) = pidfd_open(pid, PidfdFlags::empty()) else {
+            return Ok(denied("无法锁定进程身份"));
+        };
+        if !same(id) {
+            return Ok(denied("进程身份在核验时发生变化"));
+        }
+        found.push((id, fd));
     }
-
-    // Step 4d: Post-Check Readback Verification (`100ms` intervals up to `900ms`)
-    let mut remaining_pids: Vec<u32> = initial_pids
-        .iter()
-        .copied()
-        .filter(|&pid| is_pid_alive_non_zombie(pid))
-        .collect();
-
+    if found.is_empty() {
+        // A wrapper, re-exec or tray-only application can remain running without
+        // a matching native ELF. Do not report a false successful close.
+        return Ok(denied("没有可证明的运行实例"));
+    }
+    if found.len() != 1 {
+        return Ok(denied("多个已登记运行实例，需要用户在桌面选择；不批量结束"));
+    }
+    let alive = |fd: &rustix::fd::OwnedFd| -> bool {
+        let mut pollfds = [PollFd::new(fd, PollFlags::IN)];
+        poll(
+            &mut pollfds,
+            Some(&Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            }),
+        )
+        .map(|n| n == 0)
+        .unwrap_or(true)
+    };
+    // No fuzzy SNI/MPRIS/WM fallback: those old paths lack authorization-bound
+    // unique process ownership. Also never send signals to guessed descendants.
+    let ids: Vec<_> = found.iter().map(|(id, _)| *id).collect();
+    for (id, fd) in &found {
+        if alive(fd) && (!same(*id) || pidfd_send_signal(fd, Signal::TERM).is_err()) {
+            return Ok(denied("身份失效或正常退出请求未获确认"));
+        }
+    }
     for _ in 0..9 {
-        if remaining_pids.is_empty() {
+        if found.iter().all(|(_, fd)| !alive(fd)) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-        remaining_pids.retain(|&pid| is_pid_alive_non_zombie(pid));
     }
-
-    if remaining_pids.is_empty() {
-        return Ok(json!({
-            "ok": true,
-            "already_closed": false,
-            "requires_approval": false,
-            "app_name": target.display_name,
-            "closed_pids": initial_pids,
-            "stages_used": stages_used,
-            "summary": format!("✓ 已确认关闭「{}」（已验证进程 {:?} 退出）", target.display_name, initial_pids),
-            "verification": {
-                "state": "passed",
-                "method": "procfs_post_close_readback",
-                "checks": ["uid_verified", "procfs_exited"]
-            }
-        }));
-    }
-
-    // Remaining PIDs ignored `SIGTERM`!
-    if force_kill_approved {
-        let mut kill_pids = remaining_pids.clone();
-        for child_pid in collect_direct_helper_children(&remaining_pids, my_uid, true) {
-            if !kill_pids.contains(&child_pid) {
-                kill_pids.push(child_pid);
-            }
-        }
-        let pid_args: Vec<String> = kill_pids.iter().map(u32::to_string).collect();
-        let kill_bin = if Path::new("/bin/kill").is_file() {
-            PathBuf::from("/bin/kill")
-        } else {
-            PathBuf::from("/usr/bin/kill")
-        };
-        let _ = tokio::process::Command::new(kill_bin)
-            .arg("-s")
-            .arg("KILL")
-            .args(&pid_args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-        stages_used.push("sigkill_approved".to_string());
-
-        for _ in 0..6 {
-            remaining_pids.retain(|&pid| is_pid_alive_non_zombie(pid));
-            if remaining_pids.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-
-        if remaining_pids.is_empty() {
-            return Ok(json!({
-                "ok": true,
-                "already_closed": false,
-                "requires_approval": false,
-                "forced_kill": true,
-                "app_name": target.display_name,
-                "closed_pids": initial_pids,
-                "stages_used": stages_used,
-                "summary": format!("✓ 已确认关闭「{}」（已批准强制结束并验证进程 {:?} 退出）", target.display_name, initial_pids),
-                "verification": {
-                    "state": "passed",
-                    "method": "procfs_post_sigkill_readback",
-                    "checks": ["uid_verified", "explicit_approval", "procfs_exited"]
-                }
-            }));
-        }
-
-        return Ok(json!({
-            "ok": false,
-            "requires_approval": false,
-            "app_name": target.display_name,
-            "alive_pids": remaining_pids,
-            "stages_used": stages_used,
-            "summary": format!("尝试强制结束「{}」后进程 {:?} 仍处于内核阻塞态", target.display_name, remaining_pids),
-            "verification": {
-                "state": "verification_failed",
-                "method": "procfs_post_sigkill_readback",
-                "checks": ["still_alive_after_sigkill"]
-            }
-        }));
-    }
-
+    let remaining: Vec<_> = found
+        .iter()
+        .filter(|(_, fd)| alive(fd))
+        .map(|(id, _)| *id)
+        .collect();
+    let ok = remaining.is_empty();
     Ok(json!({
-        "ok": false,
-        "requires_approval": true,
-        "app_name": target.display_name,
-        "alive_pids": remaining_pids,
-        "surviving_pids": remaining_pids,
-        "stages_used": stages_used,
-        "summary": format!(
-            "应用「{}」(PID {:?}) 未响应常规退出信号，是否批准强制结束该进程？",
-            target.display_name, remaining_pids
-        ),
-        "verification": {
-            "state": "verification_failed",
-            "method": "procfs_post_close_readback",
-            "checks": ["sigterm_unresponsive"]
-        }
+        "ok":ok,"already_closed":false,"requires_approval":false,
+        "forced_kill":false,"app_name":app.name,"closed_pids":ids.iter().filter(|id|!remaining.contains(id)).copied().collect::<Vec<_>>(),
+        "surviving_pids":remaining,"alive_pids":remaining,
+        "summary":if ok {"已核验专用本机程序退出"} else {"仍有未退出的已核验实例；强制退出安全门尚未开放，请手动关闭"},
+        "verification":{"state":if ok {"passed"} else {"verification_failed"},"method":"pidfd_identity_readback","checks":["exact_desktop_id","uid_and_executable_inode","specific_process_handle"]}
     }))
 }
 

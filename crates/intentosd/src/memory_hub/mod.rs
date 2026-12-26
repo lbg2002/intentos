@@ -18,6 +18,8 @@ pub mod context_compressor;
 pub mod conversational_entities;
 pub mod document_outline;
 pub mod long_term_habits;
+pub(crate) mod recent_chat;
+pub mod recent_files;
 pub mod schema_and_db;
 pub mod session_rag;
 
@@ -46,6 +48,7 @@ pub use long_term_habits::{
     query_frequent_files, query_software_catalog, query_software_catalog_scored, record_app_launch,
     record_file_usage, scan_desktop_directories, sync_system_usage_with_options,
 };
+pub use recent_files::{query_frequent_files_scoped, query_recently_opened_files};
 pub use schema_and_db::{
     CategoryCount, ChatMessageRecord, ChatSessionRecord, DocSection, DocumentOutlineHit,
     DocumentOutlinePreview, DocumentOutlineRecord, EntityMention, InstalledAppsSummary,
@@ -232,6 +235,10 @@ pub fn execute_memory_tool_with_policy(
             "apps": [],
         }));
     }
+    if tool_name.trim().replace('.', "_").eq_ignore_ascii_case("memory_search_past_chats") {
+        return Ok(json!({"ok":true,"status":"local_archive_only","count":0,"hits":[],
+            "note":"Local conversation archives are not an authorized model context. Search on-device in History."}));
+    }
     let allow_sync = policy.allows_memory_write() && policy.allows_habit_learning();
     session_rag::execute_memory_tool_with_sync(core, tool_name, args, allow_sync)
 }
@@ -243,12 +250,25 @@ pub async fn handle_module_rpc(
     payload: Value,
 ) -> anyhow::Result<Value> {
     let policy = parse_policy_from_json(&payload);
+    // Opening the archive schema may initialize a writable SQLite handle.
+    // Don't open it at all from an incognito/ephemeral RPC.
+    let archive_request = action == "list_quick_chat_archives"
+        || (action == "get_session"
+            && payload
+                .get("session_id")
+                .or_else(|| payload.get("id"))
+                .and_then(Value::as_str)
+                .is_some_and(|sid| sid.trim().starts_with("qcimport-")));
+    if archive_request && !policy.allows_memory_write() {
+        return Ok(json!({"incognito_isolated":true,"sessions":[],"messages":[],"more":false}));
+    }
     if !policy.allows_memory_read()
         && matches!(
             action,
             "get_memory_dashboard"
                 | "get_session"
                 | "list_sessions"
+                | "list_quick_chat_archives"
                 | "inspect_document"
                 | "get_context_compression_config"
                 | "preview_session_compression"
@@ -278,6 +298,11 @@ pub async fn handle_module_rpc(
             }))
         }
 
+        "query_recently_opened_files" => query_recently_opened_files(
+            core,
+            &payload,
+            policy.allows_memory_write() && policy.allows_habit_learning(),
+        ),
         "sync_system_usage" => {
             let db = MemoryHubDb::open_for_core(core)?;
             let custom_xbel = payload
@@ -310,7 +335,6 @@ pub async fn handle_module_rpc(
                 .unwrap_or(true);
             if auto_sync && policy.allows_memory_write() {
                 ensure_lazy_synced(core, &db);
-                ensure_document_outlines_synced(core, &db);
             }
 
             let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
@@ -318,7 +342,11 @@ pub async fn handle_module_rpc(
 
             let mentioned_files = list_recent_mentions(&db, true, session_id, limit)?;
             let mentioned_entities = list_recent_mentions(&db, false, session_id, limit)?;
-            let frequent_files = query_frequent_files(&db, None, None, limit)?;
+            let frequent_files = if policy.allows_habit_learning() {
+                query_frequent_files_scoped(core, &db, None, None, limit)?
+            } else {
+                Vec::new()
+            };
             let frequent_apps = query_software_catalog(&db, None, false, limit)?;
             let installed_apps_summary = get_installed_apps_summary(&db)?;
             let document_outlines_preview = list_document_outlines_preview(&db, 12)?;
@@ -490,9 +518,7 @@ pub async fn handle_module_rpc(
             let mut past_chats = Vec::new();
 
             if matches!(kind, "all" | "document_outlines") && !query.trim().is_empty() {
-                if allow_sync {
-                    ensure_document_outlines_synced(core, &db);
-                }
+                if allow_sync {}
                 let section_hint = payload.get("section").and_then(|v| v.as_str());
                 let outlines = search_document_outlines(&db, query, section_hint, limit)?;
                 for o in outlines {
@@ -537,7 +563,11 @@ pub async fn handle_module_rpc(
             }
 
             if matches!(kind, "all" | "frequent_files") {
-                let files = query_frequent_files(&db, Some(query), None, limit)?;
+                let files = if allow_sync {
+                    query_frequent_files_scoped(core, &db, Some(query), None, limit)?
+                } else {
+                    Vec::new()
+                };
                 for f in files {
                     hits.push(json!({
                         "kind": "frequent_file",
@@ -605,6 +635,34 @@ pub async fn handle_module_rpc(
             }))
         }
 
+        "list_quick_chat_archives" => {
+            let db = MemoryHubDb::open_for_core(core)?;
+            let conn = db
+                .conn
+                .lock()
+                .map_err(|_| anyhow::anyhow!("归档数据库不可用"))?;
+            let offset = payload
+                .get("offset")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(100000);
+            let mut stmt = conn.prepare(
+                "SELECT session_id,title,message_count FROM qc_archive_sessions
+                 ORDER BY updated_epoch DESC,session_id ASC LIMIT 51 OFFSET ?1",
+            )?;
+            let mut items = Vec::new();
+            for row in stmt.query_map([offset], |r| {
+                Ok(json!({
+                    "session_id": r.get::<_,String>(0)?, "title": r.get::<_,String>(1)?,
+                    "message_count":r.get::<_,i64>(2)?
+                }))
+            })? {
+                items.push(row?);
+            }
+            let more = items.len() > 50;
+            items.truncate(50);
+            Ok(json!({"sessions":items,"more":more}))
+        }
         "list_sessions" => {
             let db = MemoryHubDb::open_for_core(core)?;
             let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(30) as usize;
@@ -621,7 +679,8 @@ pub async fn handle_module_rpc(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("get_session 缺少 session_id 参数"))?;
             let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
-            match get_session_detail(&db, session_id, limit)? {
+            let offset = payload.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            match session_rag::get_session_detail_page(&db, session_id, limit, offset)? {
                 Some(detail) => Ok(serde_json::to_value(detail)?),
                 None => anyhow::bail!("未找到会话: {}", session_id),
             }
@@ -643,6 +702,7 @@ pub async fn handle_module_rpc(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("delete_session 缺少 session_id 参数"))?;
             let deleted = delete_session(&db, session_id)?;
+            core.outbound_history.clear(session_id);
             Ok(json!({
                 "session_id": session_id,
                 "deleted": deleted,
@@ -692,6 +752,146 @@ mod tests {
             .to_path_buf();
         let core = IntentOsCore::initialize(Some(tmp.path()), repo_root).expect("init core");
         (tmp, core)
+    }
+
+    // A non-hidden disposable base, with independent synthetic filesystem
+    // scopes. English default folders are the explicit authorized fixture roots;
+    // sibling folders and hidden paths must remain outside model metadata recall.
+    fn make_scoped_memory_fixture() -> (TempDir, std::sync::Arc<IntentOsCore>) {
+        let tmp = tempfile::Builder::new()
+            .prefix("intentos-memory-fixture-")
+            .tempdir()
+            .unwrap();
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let core = IntentOsCore::initialize(Some(tmp.path()), repo).unwrap();
+        (tmp, core)
+    }
+
+    async fn grant_fixture_history(core: &IntentOsCore, root: &std::path::Path) {
+        let domain = crate::config_center::handle_module_rpc(
+            core,
+            "get_domain",
+            json!({"domain_key":"memory_config"}),
+        )
+        .await
+        .unwrap()["data"]
+            .clone();
+        let data = json!({
+            "recent_file_history_enabled": true,
+            "recent_file_history_all_local": false,
+            "recent_file_history_roots": [root.to_str().unwrap()]
+        });
+        let expected: serde_json::Map<String, Value> = data
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|key| (key.clone(), domain[key].clone()))
+            .collect();
+        crate::config_center::handle_module_rpc(
+            core,
+            "update_domain",
+            json!({
+                "domain_key":"memory_config","data":data,"expected_memory_config":expected
+            }),
+        )
+        .await
+        .unwrap();
+    }
+
+    fn write_fixture_xbel(core: &IntentOsCore, files: &[(&std::path::Path, u64)]) {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut xml = String::from("<xbel>");
+        for (path, count) in files {
+            let encoded = urlencoding::encode(path.to_str().unwrap());
+            // Keep slash separators in the file URI while percent-encoding names.
+            let encoded = encoded.replace("%2F", "/");
+            xml.push_str(&format!(
+                r#"<bookmark href="file://{encoded}" visited="{now}"><info><application count="{count}" modified="{now}"/></info></bookmark>"#
+            ));
+        }
+        xml.push_str("</xbel>");
+        // A realistic GTK history fixture is owner-writable only. Do not depend
+        // on the invoking shell's umask (e.g. developer groups use 0002).
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = recent_files::default_xbel_path_for(core);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap();
+        file.write_all(xml.as_bytes()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn quick_chat_archive_is_readable_but_never_recalled_or_submitted() {
+        let (_tmp, core) = make_test_core();
+        for name in ["strict_isolated", "ephemeral_read_only"] {
+            let hidden = handle_module_rpc(
+                &core,
+                "list_quick_chat_archives",
+                json!({"privacy_policy":name}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(hidden["incognito_isolated"], true);
+        }
+        let db = MemoryHubDb::open_for_core(&core).unwrap();
+        let sid = "qcimport-synthetic";
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("INSERT INTO qc_archive_sessions(session_id,title,message_count,created_at,updated_at,updated_epoch) VALUES(?1,'fixture',2,'2026','2026',1)", [sid]).unwrap();
+            for n in [1, 2] {
+                conn.execute("INSERT INTO qc_archive_messages(id,session_id,role,content,created_at,created_epoch) VALUES(?1,?2,'user','archive sentinel','2026',1)", rusqlite::params![n.to_string(),sid]).unwrap();
+            }
+        }
+        // General history and dashboard must not expose archived project metadata,
+        // including the temporary read-only policy. Archive browsing is explicit.
+        let normal = create_session(&db, Some("normal"), Some("live fixture")).unwrap();
+        assert_eq!(normal.session_id, "normal");
+        for policy in ["standard", "ephemeral_read_only"] {
+            let payload = json!({"privacy_policy":policy,"auto_sync":false});
+            let sessions = handle_module_rpc(&core, "list_sessions", payload.clone())
+                .await
+                .unwrap();
+            let dashboard = handle_module_rpc(&core, "get_memory_dashboard", payload)
+                .await
+                .unwrap();
+            for response in [sessions, dashboard] {
+                let rows = response["sessions"].as_array().unwrap();
+                assert!(rows.iter().any(|row| row["session_id"] == "normal"));
+                assert!(rows.iter().all(|row| row["session_id"] != sid));
+            }
+        }
+        let list = handle_module_rpc(&core, "list_quick_chat_archives", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(list["sessions"][0]["session_id"], sid);
+        let page = handle_module_rpc(
+            &core,
+            "get_session",
+            json!({"session_id":sid,"limit":1,"offset":1}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["messages"][0]["id"], "2");
+        assert!(
+            search_past_chats(&db, "archive sentinel", None, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(hydrate_session_qa_turns(&core, None, sid, false).is_empty());
+        assert!(create_session(&db, Some(sid), None).is_err());
+        assert!(delete_session(&db, sid).is_err());
+        let error = crate::backend_bridge::handle_module_rpc(
+            &core,
+            "send_quick_chat_turn",
+            json!({"session_id":sid,"text":"never send"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("只读"));
     }
 
     #[test]
@@ -1011,8 +1211,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_rag_prompt_llm_tools_and_module_rpc_actions() {
-        let (tmp, core) = make_test_core();
-        let sample_file = tmp.path().join("architecture_v2.md");
+        let (tmp, core) = make_scoped_memory_fixture();
+        let sample_file = tmp.path().join("Documents/architecture_v2.md");
         fs::write(&sample_file, "# Architecture").unwrap();
 
         // Record a turn via handle_module_rpc
@@ -1030,7 +1230,35 @@ mod tests {
         .unwrap();
         assert_eq!(rec["recorded"], true);
 
-        // Test build_personal_memory_prompt
+        // A separate mentioned path is retained for local archival display,
+        // but cannot become context merely because it was mentioned.
+        let outside = tmp.path().join("unreviewed_architecture.md");
+        fs::write(&outside, "# unrelated private fixture").unwrap();
+        handle_module_rpc(&core,"record_conversation_turn",json!({
+            "session_id":"ses_rag_outside","user_text":format!("帮我修改 `{}` 的架构章节",outside.display()),
+            "assistant_text":"已记录","incognito":false
+        })).await.unwrap();
+        let (blocked_prompt, blocked_hits) =
+            build_personal_memory_prompt(&core, "刚才改的文档是哪个？", Some("ses_rag_outside"));
+        assert!(!blocked_prompt.contains("unreviewed_architecture.md"));
+        assert!(
+            blocked_hits
+                .iter()
+                .all(|hit| hit["value"] != outside.to_str().unwrap())
+        );
+        let blocked_tool = execute_memory_tool(
+            &core,
+            "memory_recall_mentioned_files",
+            &json!({"query":"刚才改的文档","session_id":"ses_rag_outside"}),
+        )
+        .unwrap();
+        assert!(
+            !blocked_tool
+                .to_string()
+                .contains("unreviewed_architecture.md")
+        );
+
+        // Test build_personal_memory_prompt with an authorized synthetic file.
         let (prompt, hits) =
             build_personal_memory_prompt(&core, "刚才改的文档是哪个？", Some("ses_rag_1"));
         assert!(
@@ -1056,7 +1284,8 @@ mod tests {
 
         // Test LLM memory tools (both underscore and dot-separated names)
         let specs = memory_tool_specs();
-        assert_eq!(specs.len(), 5);
+        assert_eq!(specs.len(), 6);
+        assert!(is_memory_tool("memory_get_recently_opened_files"));
         assert!(is_memory_tool("memory_recall_mentioned_files"));
         assert!(is_memory_tool("memory.get.software.catalog"));
         assert!(is_memory_tool("memory_inspect_document"));
@@ -1070,6 +1299,12 @@ mod tests {
         .unwrap();
         assert_eq!(recall_res["ok"], true);
         assert!(recall_res["count"].as_u64().unwrap() >= 1);
+        assert!(recall_res.to_string().contains("architecture_v2.md"));
+        assert!(
+            !recall_res
+                .to_string()
+                .contains("unreviewed_architecture.md")
+        );
 
         let chat_res = execute_memory_tool(
             &core,
@@ -1078,7 +1313,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(chat_res["ok"], true);
-        assert!(chat_res["count"].as_u64().unwrap() >= 1);
+        assert_eq!(chat_res["status"], "local_archive_only");
+        assert_eq!(chat_res["count"], 0);
 
         // Test remaining RPC actions: ping, get_memory_dashboard, query_personal_memory, session CRUD
         let ping = handle_module_rpc(&core, "ping", json!({})).await.unwrap();
@@ -1135,12 +1371,12 @@ mod tests {
 
     #[test]
     fn test_intent_gated_recall_zero_pollution_on_qq_and_sodam_and_system_controls() {
-        let (tmp, core) = make_test_core();
+        let (tmp, core) = make_scoped_memory_fixture();
         let db = MemoryHubDb::open_for_core(&core).unwrap();
 
         // Populate noisy installer artifacts (.deb, .pkg.tar.zst, .AppImage) AND .docx files
-        let dl_dir = tmp.path().join("下载");
-        let desk_dir = tmp.path().join("桌面");
+        let dl_dir = tmp.path().join("Downloads");
+        let desk_dir = tmp.path().join("Desktop");
         fs::create_dir_all(&dl_dir).unwrap();
         fs::create_dir_all(&desk_dir).unwrap();
 
@@ -1242,10 +1478,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_docx_thesis_outline_indexer_chinese_chapter_search_and_inspect_document_tool() {
-        let (tmp, core) = make_test_core();
+        let (tmp, core) = make_scoped_memory_fixture();
         let db = MemoryHubDb::open_for_core(&core).unwrap();
 
-        let desktop_dir = tmp.path().join("桌面");
+        let desktop_dir = tmp.path().join("Desktop");
         fs::create_dir_all(&desktop_dir).unwrap();
         let thesis_path = desktop_dir.join("paper_main.docx");
 
@@ -1292,6 +1528,20 @@ mod tests {
         let fallback_xml =
             extract_stored_zip_entry(&docx_bytes, "word/document.xml", 512 * 1024).unwrap();
         assert!(String::from_utf8_lossy(&fallback_xml).contains("第四章 实验设计与结果分析"));
+
+        // This legacy content parser runs ONLY in unit-test builds for synthetic
+        // files within explicit fixture roots. Neither a recent-history permission
+        // nor knowing an absolute path permits the installed daemon to invoke it.
+        let outside_path = tmp.path().join("unreviewed.docx");
+        fs::write(&outside_path, &docx_bytes).unwrap();
+        assert!(
+            index_document_file(&core, &db, &outside_path)
+                .unwrap()
+                .is_none()
+        );
+        let linked = desktop_dir.join("unreviewed_alias.docx");
+        std::os::unix::fs::symlink(&outside_path, &linked).unwrap();
+        assert!(index_document_file(&core, &db, &linked).unwrap().is_none());
 
         // Index via `index_document_file` and verify cover title + chapters + sections
         let rec = index_document_file(&core, &db, &thesis_path)
@@ -1414,12 +1664,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_explicit_overview_isolation_and_markup_and_real_docx_outline() {
-        let (tmp, core) = make_test_core();
+    #[tokio::test]
+    async fn test_explicit_overview_isolation_and_markup_and_real_docx_outline() {
+        let (tmp, core) = make_scoped_memory_fixture();
         let db = MemoryHubDb::open_for_core(&core).unwrap();
 
-        let doc_dir = tmp.path().join("文档");
+        let doc_dir = tmp.path().join("Documents");
         fs::create_dir_all(&doc_dir).unwrap();
         let md_path = doc_dir.join("毕业设计开题报告.md");
         fs::write(
@@ -1428,7 +1678,7 @@ mod tests {
         )
         .unwrap();
 
-        record_file_usage(&db, &md_path.to_string_lossy(), Some("code"), 9).unwrap();
+        record_file_usage(&db, &md_path.to_string_lossy(), Some("code"), 90).unwrap();
         record_conversation_turn(
             &core,
             &RecordTurnInput {
@@ -1460,16 +1710,36 @@ mod tests {
         assert!(sw_hits.iter().all(|h| h["kind"] == "software"));
         assert!(sw_md.chars().count() <= 900);
 
-        // Category isolation: asking for long-term frequent files MUST NOT dump software catalog
+        // Old cached/inferred counts are not opening history; no metadata access
+        // is granted merely by a file mention or existing document scope.
+        let outside = tmp.path().join("unreviewed_private.md");
+        fs::write(&outside, "# private fixture").unwrap();
+        write_fixture_xbel(&core, &[(md_path.as_path(), 9), (outside.as_path(), 999)]);
+        let (disabled, disabled_hits) =
+            build_personal_memory_prompt(&core, "我长期使用的文件有哪些", Some("ses_ov"));
+        assert!(disabled.is_empty() && disabled_hits.is_empty());
+        assert_eq!(
+            execute_memory_tool(&core, "memory_get_recently_opened_files", &json!({})).unwrap()["status"],
+            "disabled"
+        );
+        grant_fixture_history(&core, &doc_dir).await;
+        let files = execute_memory_tool(&core, "memory_get_frequent_files", &json!({})).unwrap();
+        assert_eq!(files["count"], 1, "actual scoped metadata: {files}");
+        assert_eq!(files["files"][0]["path"], md_path.to_str().unwrap());
+        assert_eq!(files["files"][0]["recorded_count"], 9);
+        assert_eq!(files["files"][0]["existence_verified"], false);
+        assert!(!files.to_string().contains("unreviewed_private.md"));
+        // Category isolation: asking for long-term frequent files MUST NOT dump software catalog.
         let (ff_md, ff_hits) =
             build_personal_memory_prompt(&core, "我长期使用的文件有哪些", Some("ses_ov"));
         assert!(ff_md.contains("毕业设计开题报告.md"));
         assert!(!ff_md.contains("Firefox 浏览器"));
         assert!(ff_hits.iter().all(|h| h["kind"] == "frequent_file"));
         assert!(ff_md.chars().count() <= 900);
+        assert!(!ff_md.contains("unreviewed_private.md"));
 
         // Verify synthetic `.docx` thesis indexing & Chapter 4 lookup!
-        let synth_docx_path = tmp.path().join("thesis_main.docx");
+        let synth_docx_path = doc_dir.join("thesis_main.docx");
         let doc_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>

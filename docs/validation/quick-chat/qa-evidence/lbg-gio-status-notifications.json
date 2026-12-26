@@ -1,0 +1,11 @@
+{
+  "transport": "org.gtk.Notifications.AddNotification over isolated GNOME 50.1/Wayland session D-Bus",
+  "message_count": 2,
+  "same_opaque_id": true,
+  "titles": [
+    "随问有一项操作待确认",
+    "随问任务已完成"
+  ],
+  "body_fields": 0,
+  "scope": "Synthetic turn; GNOME notification bus delivery, not physical lockscreen or proprietary Island UI."
+}

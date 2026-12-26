@@ -18,6 +18,16 @@ powered by `intentosd` over `${XDG_RUNTIME_DIR}/intentos/ui.sock`:
 
 from __future__ import annotations
 
+# A second process handling a pure show/toggle need not initialize GTK,
+# import markdown/backends, discover devices, or read a single user record.
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] in ("--show","--toggle"):
+        from quick_chat_fast import forward
+        forwarded = forward(sys.argv[1:])
+        if forwarded is not None:
+            sys.exit(forwarded)
+
 import html
 import json
 import os
@@ -38,6 +48,7 @@ BACKEND_ORDER: list[tuple[str, str]] = [
     ("auto", "自动"),
     ("zcode", "ZCode"),
     ("codex", "Codex"),
+    ("dsh", "DSH（只读）"),
     ("pi", "Pi"),
     ("openai", "OpenAI API"),
 ]
@@ -56,10 +67,10 @@ SECURITY_MODE_OPTIONS: list[tuple[str, str, str]] = [
 ]
 
 STARTER_PROMPTS: list[tuple[str, str]] = [
-    ("📂 最近与长期常用文件", "我之前说的文件和长期高频使用的文件有哪些？"),
-    ("🧩 本机已装与常用软件", "我电脑上装了哪些软件？最常用的软件是什么？"),
-    ("🎵 控制当前音乐播放", "用软件转译层查看或暂停当前正在播放的音乐"),
-    ("🌙 调暗屏幕并开启护眼", "屏幕太亮了，帮我把亮度调低一点并开启护眼模式"),
+    ("最近与常用文件", "我之前说的文件和长期高频使用的文件有哪些？"),
+    ("已装软件与常用项", "我电脑上装了哪些软件？最常用的软件是什么？"),
+    ("控制当前音乐播放", "用软件转译层查看或暂停当前正在播放的音乐"),
+    ("调暗屏幕与护眼", "屏幕太亮了，帮我把亮度调低一点并开启护眼模式"),
 ]
 
 TRACE_COLOR_MAP: dict[str, str] = {
@@ -113,37 +124,17 @@ def detect_system_light_theme() -> bool:
         return True
     if os.environ.get("INTENTOS_DARK_THEME") == "1":
         return False
-    if shutil.which("gsettings"):
-        try:
-            res = subprocess.run(
-                ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
-                capture_output=True,
-                text=True,
-                timeout=1.2,
-                check=False,
-            )
-            scheme = (res.stdout or "").strip().lower()
-            if "prefer-dark" in scheme:
-                return False
-            if "prefer-light" in scheme:
-                return True
-        except Exception:
-            pass
-        try:
-            res_gtk = subprocess.run(
-                ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
-                capture_output=True,
-                text=True,
-                timeout=1.2,
-                check=False,
-            )
-            gtk_theme = (res_gtk.stdout or "").strip().lower()
-            if "dark" in gtk_theme:
-                return False
-            if gtk_theme:
-                return True
-        except Exception:
-            pass
+    try:
+        from gi.repository import Gio
+        schema = Gio.SettingsSchemaSource.get_default().lookup("org.gnome.desktop.interface", True)
+        if schema:
+            cfg = Gio.Settings.new_full(schema, None, None)
+            scheme = cfg.get_string("color-scheme") if schema.has_key("color-scheme") else ""
+            if scheme in ("prefer-light", "prefer-dark"):
+                return scheme == "prefer-light"
+            return "dark" not in cfg.get_string("gtk-theme").lower()
+    except Exception:
+        pass
     return False
 
 
@@ -306,6 +297,7 @@ def normalize_backends_catalog(raw: dict[str, Any] | None) -> dict[str, Any]:
             "id": bid,
             "label": blabel,
             "available": available,
+            "availability_hint": str(binfo.get("label") or blabel),
             "models": models,  # Keep ALL live-queried /v1/models without truncation!
             "default_provider": str(binfo.get("default_provider") or (models[0][0] if models else "")),
             "default_model": str(binfo.get("default_model") or (models[0][1] if models else "")),
@@ -632,13 +624,12 @@ def normalize_trace_dots(turn_res: dict[str, Any]) -> list[dict[str, Any]]:
 def inline_markdown_to_pango(text: str, light_theme: bool = False) -> str:
     """Convert inline Markdown (`code`, **bold**, *italic*) safely to Pango markup."""
     placeholders: list[str] = []
-    code_bg = "#f1f5f9" if light_theme else "#1e293b"
-    code_fg = "#c2410c" if light_theme else "#93c5fd"
+    code_fg = "#0058b3" if light_theme else "#8ec0ff"
 
     def _stash_code(match: re.Match[str]) -> str:
         code_txt = html.escape(match.group(1))
         idx = len(placeholders)
-        placeholders.append(f'<tt><span background="{code_bg}" foreground="{code_fg}"> {code_txt} </span></tt>')
+        placeholders.append(f'<tt><span foreground="{code_fg}" font_weight="semibold">{code_txt}</span></tt>')
         return f"\x00CODE{idx}\x00"
 
     step = re.sub(r"`([^`\n]+)`", _stash_code, text)
@@ -716,6 +707,69 @@ def format_context_compression_tag(cc: Any) -> str:
     return f"📉 上下文 {comp_tok} tok ({inc_turns} 轮)"
 
 
+class TurnPreview:
+    """Single-turn, bounded presentation cursor. A gap is permanent until the final RPC."""
+    LIMIT = 16384
+
+    def __init__(self, turn_id):
+        self.turn_id, self.seq, self.text = turn_id, 0, ""
+        self.done = self.gap = self.truncated = False
+
+    def accept(self, snap):
+        if self.done or not isinstance(snap, dict) or not snap.get("found"):
+            return None
+        if snap.get("turn_id") != self.turn_id:
+            return None
+        floor = snap.get("dropped_before_seq", 0)
+        if type(floor) is not int or snap.get("gap") or self.seq < floor:
+            self.gap = True
+        out = None
+        for ev in snap.get("events") or ():
+            if self.gap:
+                break
+            seq = ev.get("seq") if isinstance(ev, dict) else None
+            if type(seq) is not int or ev.get("turn_id", self.turn_id) != self.turn_id:
+                self.gap = True
+                break
+            if seq <= self.seq:
+                continue
+            if seq != self.seq + 1:
+                self.gap = True
+                break
+            self.seq = seq
+            kind = ev.get("event")
+            if kind == "message_delta" and isinstance(ev.get("delta"), str):
+                extra = ev["delta"]
+                self.truncated |= len(self.text) + len(extra) > self.LIMIT
+                self.text = (self.text + extra[-self.LIMIT:])[-self.LIMIT:]
+                out = ("…（较早段落将在结束后展开）\n" if self.truncated else "") + self.text
+            elif not self.text and kind in ("progress", "tool_started"):
+                out = str(ev.get("detail") or ev.get("capability_id") or "")[:240]
+        self.done = self.gap or bool(snap.get("done"))
+        return "增量不完整，正在核对最终答复…" if self.gap else out
+
+
+class LatestFrame:
+    """At most one main-loop callback waiting; never queue a callback per token."""
+    def __init__(self, post, draw):
+        self.lock, self.post, self.draw = threading.Lock(), post, draw
+        self.latest, self.pending = None, False
+
+    def offer(self, value):
+        with self.lock:
+            self.latest = value
+            if self.pending:
+                return
+            self.pending = True
+        self.post(self.flush)
+
+    def flush(self):
+        with self.lock:
+            value, self.pending = self.latest, False
+        self.draw(value)
+        return False
+
+
 def poll_turn_events_sync(turn_id: str, since_seq: int = 0) -> dict[str, Any]:
     """Poll incremental `AgentEvent` stream items (`H10` `poll_turn_events`) for `turn_id`."""
     res = call_module_rpc(
@@ -727,6 +781,41 @@ def poll_turn_events_sync(turn_id: str, since_seq: int = 0) -> dict[str, Any]:
     if res.get("ok") and isinstance(res.get("result"), dict):
         return res["result"]
     return {"found": False, "events": [], "next_seq": since_seq}
+
+
+def cancel_scoped_turn(turn_id, rpc=None):
+    """Never guess by session/latest; an indeterminate write is followed by a read only."""
+    if not isinstance(turn_id, str) or not turn_id.strip():
+        return "没有明确的回合，未发送停止请求"
+    rpc = rpc or call_module_rpc
+    try:
+        ack = rpc("backend_bridge", "cancel_turn", {"turn_id": turn_id}, timeout=4.0)
+        data = ack.get("result") or {}
+        if ack.get("ok") and data.get("turn_id") == turn_id:
+            if data.get("status") in {"cancelled", "already_cancelled"}:
+                return "核心已接收停止；等待最终状态"
+            if data.get("status") == "already_completed":
+                return "该回合已经结束"
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        result = rpc("backend_bridge", "poll_turn_events", {"turn_id": turn_id, "wait_ms": 0}, timeout=3.0)
+        data = result.get("result") or {}
+        if result.get("ok") and data.get("turn_id") == turn_id and data.get("done"):
+            return "回合已结束：" + str(data.get("task_status") or "终态待核验")
+    except (OSError, ValueError, TypeError):
+        pass
+    return "停止结果待核验；没有重发，不影响其他任务"
+
+
+def bound_approval_payload(pa, mode, session_id):
+    if mode not in {"once", "deny", "session"}:
+        raise ValueError("未知审批决定")
+    if not all(isinstance(pa.get(k), str) and pa[k].strip() for k in ("approval_id", "nonce", "digest")):
+        raise ValueError("缺少绑定当前操作的审批凭证；请在任务中心核验")
+    result = {k: pa[k] for k in ("approval_id", "nonce", "digest")}
+    result.update(decision=mode, session_id=session_id)
+    return result
 
 
 def execute_chat_turn_sync(
@@ -746,63 +835,80 @@ def execute_chat_turn_sync(
         "incognito": incognito,
         "reasoning_effort": reasoning_effort,
     }
+    def normalize_result(r):
+        if not isinstance(r, dict):
+            return None
+        if r.get("status") != "stub" and (
+            any(isinstance(r.get(k), str) for k in ("reply_markdown", "reply", "assistant_message"))
+            or isinstance(r.get("pending_approval"), dict)
+        ):
+            pa_obj = r.get("pending_approval") if isinstance(r.get("pending_approval"), dict) else None
+            reply_md = str(
+                r.get("reply_markdown")
+                or r.get("reply")
+                or r.get("assistant_message")
+                or r.get("message")
+                or ("🛡️ 该操作涉及敏感路径或系统控制权限，请在下方审批卡片中确认。" if pa_obj else "未返回可显示的正文。")
+            )
+            phase = r.get("task_status") or r.get("status") or "completed"
+            return {
+                "ok": r.get("ok") is not False and phase not in {"failed","error","recovery_required","cancelled","aborted"},
+                "turn_id": r.get("turn_id") or turn_id,
+                "session_id": r.get("session_id") or session_id,
+                "backend_used": r.get("backend_used") or r.get("backend") or "auto",
+                "model_used": r.get("model_used") or r.get("model") or "",
+                "task_status": phase,
+                "completed_steps": r.get("completed_steps") if isinstance(r.get("completed_steps"), list) else [],
+                "unresolved_goals": r.get("unresolved_goals") if isinstance(r.get("unresolved_goals"), list) else [],
+                "recovery_required": bool(r.get("recovery_required")),
+                "reply_markdown": reply_md,
+                "trace_dots": normalize_trace_dots(r),
+                "pending_approval": pa_obj,
+                "context_compression": r.get("context_compression")
+                if isinstance(r.get("context_compression"), dict)
+                else None,
+                "changeset_ids": r.get("changeset_ids") if isinstance(r.get("changeset_ids"), list) else [],
+            }
+        return None
+
+    error = None
     try:
-        bridge_res = call_module_rpc("backend_bridge", "send_quick_chat_turn", req_payload, timeout=60.0)
-        if bridge_res.get("ok") and isinstance(bridge_res.get("result"), dict):
-            r = bridge_res["result"]
-            if r.get("status") != "stub" and (
-                any(isinstance(r.get(k), str) for k in ("reply_markdown", "reply", "assistant_message"))
-                or isinstance(r.get("pending_approval"), dict)
-            ):
-                pa_obj = r.get("pending_approval") if isinstance(r.get("pending_approval"), dict) else None
-                reply_md = str(
-                    r.get("reply_markdown")
-                    or r.get("reply")
-                    or r.get("assistant_message")
-                    or r.get("message")
-                    or ("🛡️ 该操作涉及敏感路径或系统控制权限，请在下方审批卡片中确认。" if pa_obj else "未返回可显示的正文。")
-                )
-                return {
-                    "ok": True,
-                    "turn_id": r.get("turn_id") or turn_id,
-                    "session_id": r.get("session_id") or session_id,
-                    "backend_used": r.get("backend_used") or r.get("backend") or "auto",
-                    "model_used": r.get("model_used") or r.get("model") or "",
-                    "task_status": r.get("task_status") or r.get("status") or "completed",
-                    "completed_steps": r.get("completed_steps") if isinstance(r.get("completed_steps"), list) else [],
-                    "unresolved_goals": r.get("unresolved_goals") if isinstance(r.get("unresolved_goals"), list) else [],
-                    "recovery_required": bool(r.get("recovery_required")),
-                    "reply_markdown": reply_md,
-                    "trace_dots": normalize_trace_dots(r),
-                    "pending_approval": pa_obj,
-                    "context_compression": r.get("context_compression")
-                    if isinstance(r.get("context_compression"), dict)
-                    else None,
-                    "changeset_ids": r.get("changeset_ids") if isinstance(r.get("changeset_ids"), list) else [],
-                }
+        bridge_res = call_module_rpc("backend_bridge", "send_quick_chat_turn", req_payload, timeout=110.0)
+        if bridge_res.get("ok"):
+            normalized=normalize_result(bridge_res.get("result"))
+            if normalized is not None:
+                return normalized
+        elif bridge_res.get("error"):
+            raw=str(bridge_res["error"]).lower()
+            error=("后端未配置或不可用" if any(x in raw for x in ("backend","provider","模型","供应商","后端"))
+                   else "连接或响应超时" if any(x in raw for x in ("timeout","超时","connect","连接"))
+                   else "核心拒绝或未能完成请求")
     except (OSError, ValueError, TypeError, AttributeError):
         pass
-    # After a missing reply only inspect the original turn. Never resend the action.
+    # One bounded read of the exact original turn/session. No prompt replay.
     status = None
-    if turn_id:
+    if turn_id and not incognito and session_id:
         try:
             snap = call_module_rpc("backend_bridge", "poll_turn_events",
-                                   {"turn_id": turn_id, "since_seq": 0}, timeout=3.0)
-            if snap.get("ok") and isinstance(snap.get("result"), dict):
-                status = snap["result"].get("task_status")
-        except (OSError, ValueError):
+                                   {"turn_id":turn_id,"session_id":session_id,"since_seq":0,"wait_ms":0},timeout=4.0)
+            receipt=snap.get("result")
+            if snap.get("ok") and isinstance(receipt,dict) and receipt.get("turn_id")==turn_id:
+                status=receipt.get("task_status")
+                saved=receipt.get("result")
+                if isinstance(saved,dict) and (saved.get("session_id")==session_id) and saved.get("turn_id")==turn_id:
+                    normalized=normalize_result(saved)
+                    if normalized is not None:return normalized
+        except (OSError,ValueError,TypeError,AttributeError):
             pass
-    label = {"completed": "回合已结束", "cancelled": "已取消", "failed": "执行失败",
-             "waiting_approval": "等待审批"}.get(status, "结果待核验")
-    return {
-        "ok": False, "turn_id": turn_id, "session_id": session_id,
-        "task_status": "recovery_required", "recovery_required": True,
-        "reply_markdown": f"{label}。未收到完整响应，未自动重复执行。",
-        "trace_dots": [], "pending_approval": None,
-    }
+    label={"completed":"回合已结束","cancelled":"已取消","failed":"执行失败",
+           "waiting_approval":"等待审批"}.get(status,"结果待核验")
+    return {"ok":False,"turn_id":turn_id,"session_id":session_id,
+        "task_status":"failed" if error else "recovery_required","recovery_required":not bool(error),
+        "reply_markdown":(f"请求失败：{error}" if error else f"{label}。未收到完整响应，未自动重复执行。"),
+        "trace_dots":[],"pending_approval":None}
 
 
-def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui: bool = False) -> int:
+def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui: bool = False, inspect_ui=None) -> int:
     if smoke_ui and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         print(json.dumps({"ok": True, "skipped": "no DISPLAY or WAYLAND_DISPLAY"}, ensure_ascii=False))
         return 0
@@ -815,7 +921,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         gi.require_version("Gtk", "4.0")
         gi.require_version("Gdk", "4.0")
         gi.require_version("Pango", "1.0")
-        from gi.repository import Gdk, GLib, Gtk, Pango  # type: ignore
+        from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # type: ignore
     except Exception as exc:
         sys_py = "/usr/bin/python3"
         if (
@@ -835,9 +941,25 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         print(json.dumps({"ok": True, "skipped": "Gtk.init_check() returned False"}, ensure_ascii=False))
         return 0
 
+    import quick_chat_activation as activation
+    from quick_chat_surface import QuickSurface
+    from quick_chat_prompts import defaults as prompt_defaults, validate as validate_prompts, matches as match_prompts
+
     class FloatingQuickChatApp(Gtk.Application):
         def __init__(self) -> None:
-            super().__init__(application_id="org.intentos.Launcher")
+            super().__init__(application_id="org.intentos.Launcher", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+            self.layout = "classic"
+            self.activation_epoch = 0
+            self.screen_locked = False
+            try:
+                from quick_chat_notifications import TurnNotifications
+            except ModuleNotFoundError:
+                self.quick_notifications = None
+            else:
+                self.quick_notifications = TurnNotifications(self)
+            self.last_toggle = 0.0
+            self.composing = False
+            self.startup_request = None
             self.session_id: str = f"ses_{int(time.time())}"
             self.incognito: bool = False
             self.pinned: bool = False
@@ -871,7 +993,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.voice_started_ts: float = 0.0
             self.voice_timer_source_id: int = 0
             self.default_placeholder_text: str = (
-                "随问 AIOS… (Enter 发送 · Shift+Enter 换行 · @ 引用文件/软件 · 🎙 语音)"
+                "提问，或输入 @ 引用…"
             )
             self.inspect_app_query: str = ""
             self.last_inspected_app: dict[str, Any] | None = None
@@ -879,6 +1001,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.message_count: int = 0
             self.suppress_buffer_signal: bool = False
             self.css_errors: list[str] = []
+            self._appearance_css_provider: Any = None
+            self._last_appearance_css: str = ""
             self._last_approval_ui_bundle: dict[str, Any] | None = None
 
         def _load_css(self) -> None:
@@ -901,6 +1025,125 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 Gtk.StyleContext.add_provider_for_display(
                     display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
                 )
+            ap = Gtk.CssProvider()
+            ap.connect(
+                "parsing-error",
+                lambda _p, sec, err: self.css_errors.append(
+                    f"appearance line {sec.get_start_location().lines}: {err.message if hasattr(err, 'message') else err}"
+                ),
+            )
+            self._appearance_css_provider = ap
+            self._last_appearance_css = ""
+            if display is not None:
+                Gtk.StyleContext.add_provider_for_display(
+                    display, ap, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
+                )
+
+        def _sync_system_theme(self) -> None:
+            self._apply_theme(detect_system_light_theme())
+
+        def _apply_appearance_css(self, cfg: dict[str, Any] | None = None) -> None:
+            provider = getattr(self, "_appearance_css_provider", None)
+            if provider is None:
+                return
+            data = cfg if isinstance(cfg, dict) else {}
+
+            def _clamp_int(key: str, default: int, lo: int, hi: int) -> int:
+                raw = data.get(key, default)
+                if isinstance(raw, bool):
+                    return default
+                try:
+                    return max(lo, min(hi, int(raw)))
+                except (TypeError, ValueError):
+                    return default
+
+            style = data.get("quick_chat_glass_style")
+            if style not in ("crystal", "frosted", "obsidian", "minimal"):
+                style = "crystal"
+            opacity = _clamp_int("quick_chat_opacity", 91, 60, 100)
+            reading_opacity = _clamp_int("quick_chat_reading_opacity", 97, 75, 100)
+            corner_radius = _clamp_int("quick_chat_corner_radius", 24, 12, 34)
+            blur_off = data.get("quick_chat_blur") == "off"
+
+            a_pill = max(0.985, opacity / 100.0) if blur_off else opacity / 100.0
+            a_read = max(0.985, reading_opacity / 100.0) if blur_off else reading_opacity / 100.0
+            r_exp = corner_radius
+            r_pill = min(34, corner_radius + 6)
+            r_cap = min(30, corner_radius + 2)
+            r_cap_exp = max(12, corner_radius - 2)
+
+            if style == "frosted":
+                d_rgb, l_rgb = (32, 36, 46), (243, 246, 251)
+                d_sheen = "linear-gradient(180deg, rgba(255,255,255,0.105) 0%, rgba(255,255,255,0.032) 45%, rgba(255,255,255,0.010) 100%)"
+                l_sheen = "linear-gradient(180deg, rgba(255,255,255,0.92) 0%, rgba(244,247,253,0.52) 45%, rgba(232,238,248,0.28) 100%)"
+                d_border, l_border = "rgba(255,255,255,0.18)", "rgba(15,23,42,0.12)"
+            elif style == "obsidian":
+                d_rgb, l_rgb = (13, 16, 22), (235, 240, 248)
+                d_sheen = "linear-gradient(180deg, rgba(255,255,255,0.075) 0%, rgba(255,255,255,0.010) 22%, rgba(0,0,0,0.16) 100%)"
+                l_sheen = "linear-gradient(180deg, rgba(255,255,255,0.90) 0%, rgba(234,239,248,0.34) 28%, rgba(220,228,242,0.22) 100%)"
+                d_border, l_border = "rgba(255,255,255,0.17)", "rgba(15,23,42,0.15)"
+            elif style == "minimal":
+                d_rgb, l_rgb = (24, 27, 35), (250, 251, 254)
+                d_sheen, l_sheen = "none", "none"
+                d_border, l_border = "rgba(255,255,255,0.10)", "rgba(15,23,42,0.09)"
+            else:  # crystal
+                d_rgb, l_rgb = (24, 28, 38), (248, 250, 254)
+                d_sheen = "linear-gradient(180deg, rgba(255,255,255,0.085) 0%, rgba(255,255,255,0.018) 32%, rgba(0,0,0,0.05) 100%)"
+                l_sheen = "linear-gradient(180deg, rgba(255,255,255,0.96) 0%, rgba(246,249,255,0.46) 38%, rgba(235,241,250,0.18) 100%)"
+                d_border, l_border = "rgba(255,255,255,0.15)", "rgba(15,23,42,0.10)"
+
+            if blur_off:
+                d_sheen = "none"
+                l_sheen = "none"
+
+            css = (
+                f".intentos-floating-card {{\n"
+                f"  border-radius: {r_exp}px;\n"
+                f"  background-color: rgba({d_rgb[0]}, {d_rgb[1]}, {d_rgb[2]}, {a_read:.3f});\n"
+                f"  background-image: {d_sheen};\n"
+                f"  border-color: {d_border};\n"
+                f"}}\n"
+                f".intentos-light-theme .intentos-floating-card {{\n"
+                f"  background-color: rgba({l_rgb[0]}, {l_rgb[1]}, {l_rgb[2]}, {a_read:.3f});\n"
+                f"  background-image: {l_sheen};\n"
+                f"  border-color: {l_border};\n"
+                f"}}\n"
+                f".qc-surface.intentos-floating-card {{\n"
+                f"  border-radius: {r_pill}px;\n"
+                f"  background-color: rgba({d_rgb[0]}, {d_rgb[1]}, {d_rgb[2]}, {a_pill:.3f});\n"
+                f"  background-image: {d_sheen};\n"
+                f"  border-color: {d_border};\n"
+                f"}}\n"
+                f".intentos-light-theme .qc-surface.intentos-floating-card {{\n"
+                f"  background-color: rgba({l_rgb[0]}, {l_rgb[1]}, {l_rgb[2]}, {a_pill:.3f});\n"
+                f"  background-image: {l_sheen};\n"
+                f"  border-color: {l_border};\n"
+                f"}}\n"
+                f".qc-surface.intentos-floating-card.qc-expanded {{\n"
+                f"  border-radius: {r_exp}px;\n"
+                f"}}\n"
+                f".qc-surface.intentos-floating-card.qc-capsule {{\n"
+                f"  border-radius: {r_cap}px;\n"
+                f"}}\n"
+                f".qc-surface.intentos-floating-card.qc-capsule.qc-expanded {{\n"
+                f"  border-radius: {r_cap_exp}px;\n"
+                f"}}\n"
+                f".qc-surface.intentos-floating-card.qc-reading,\n"
+                f".qc-surface.intentos-floating-card.qc-opaque {{\n"
+                f"  background-color: rgba({d_rgb[0]}, {d_rgb[1]}, {d_rgb[2]}, {a_read:.3f});\n"
+                f"}}\n"
+                f".intentos-light-theme .qc-surface.intentos-floating-card.qc-reading,\n"
+                f".intentos-light-theme .qc-surface.intentos-floating-card.qc-opaque {{\n"
+                f"  background-color: rgba({l_rgb[0]}, {l_rgb[1]}, {l_rgb[2]}, {a_read:.3f});\n"
+                f"}}\n"
+            )
+            if css == self._last_appearance_css:
+                return
+            self._last_appearance_css = css
+            if hasattr(provider, "load_from_string"):
+                provider.load_from_string(css)
+            else:
+                provider.load_from_data(css.encode("utf-8"))
 
         def _apply_theme(self, light: bool) -> None:
             self.light_theme = light
@@ -915,6 +1158,12 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     self.win.add_css_class("intentos-light-theme")
                 else:
                     self.win.remove_css_class("intentos-light-theme")
+            for md_box, md_src in list(getattr(self, "_rendered_md_boxes", [])):
+                try:
+                    if md_box.get_parent() is not None:
+                        self._render_markdown_into_box(md_box, md_src)
+                except Exception:
+                    pass
 
         def build_ui_onto_window(self, win: Gtk.Window, start_workers: bool = True) -> None:
             win.set_title("✦ IntentOS · 随问")
@@ -928,18 +1177,32 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             card.add_css_class("intentos-floating-card")
-            card.set_margin_top(6)
-            card.set_margin_bottom(6)
-            card.set_margin_start(6)
-            card.set_margin_end(6)
+            card.set_margin_top(10)
+            card.set_margin_bottom(16)
+            card.set_margin_start(14)
+            card.set_margin_end(14)
             win.set_child(card)
 
             # 1. Draggable Top Bar (`Gtk.WindowHandle`)
             drag_handle = Gtk.WindowHandle()
-            top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
             top_bar.add_css_class("intentos-top-bar")
+            # Keep all legacy actions reachable on a 480px classic window.
+            overflow_btn = Gtk.MenuButton(icon_name="view-more-symbolic")
+            overflow_btn.add_css_class("intentos-icon-btn")
+            overflow_btn.set_tooltip_text("更多经典工具")
+            overflow_pop = Gtk.Popover()
+            overflow_pop.add_css_class("qc-popover")
+            overflow_pop.set_has_arrow(False)
+            overflow = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            overflow.set_size_request(168, -1)
+            overflow_pop.set_child(overflow)
+            overflow_btn.set_popover(overflow_pop)
 
-            brand_lbl = Gtk.Label(label="✦ IntentOS", xalign=0.0)
+            brand_ring = Gtk.Image.new_from_file(str(Path(__file__).with_name("quick-chat-ring.svg")))
+            brand_ring.set_pixel_size(20)
+            top_bar.append(brand_ring)
+            brand_lbl = Gtk.Label(label="随问", xalign=0.0)
             brand_lbl.add_css_class("intentos-brand-mark")
             top_bar.append(brand_lbl)
 
@@ -958,58 +1221,71 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             spacer.set_hexpand(True)
             top_bar.append(spacer)
 
-            self.shield_btn = Gtk.ToggleButton(label="🛡 平衡")
+            self.shield_btn = Gtk.ToggleButton()
+            self._shield_lbl = Gtk.Label(label="平衡")
+            sh_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            sh_ico = Gtk.Image.new_from_icon_name("security-high-symbolic")
+            sh_ico.set_pixel_size(14)
+            sh_box.append(sh_ico)
+            sh_box.append(self._shield_lbl)
+            self.shield_btn.set_child(sh_box)
             self.shield_btn.add_css_class("intentos-shield-btn")
             self.shield_btn.set_tooltip_text("安全防护模式：平衡受控防护 (点击切换 严格 / 平衡 / 开发者 及查看会话授权)")
             self.shield_btn.connect("toggled", self.on_shield_toggled)
             top_bar.append(self.shield_btn)
 
-            clip_btn = Gtk.Button(label="📋")
-            clip_btn.add_css_class("intentos-icon-btn")
-            clip_btn.set_tooltip_text("剪贴板/选区随问 (附加当前复制或选中的文本)")
-            clip_btn.connect("clicked", lambda _b: self._capture_clipboard_context())
-            top_bar.append(clip_btn)
+            def _ov_btn(label: str, cb: Any) -> Gtk.Button:
+                b = Gtk.Button(label=label)
+                b.add_css_class("qc-menu-item")
+                b.set_halign(Gtk.Align.FILL)
+                b.connect("clicked", lambda _b: (overflow_pop.popdown(), cb(_b)))
+                overflow.append(b)
+                return b
 
-            self.mem_btn = Gtk.ToggleButton(label="🧠")
+            def _ov_toggle(label: str, cb: Any) -> Gtk.ToggleButton:
+                b = Gtk.ToggleButton(label=label)
+                b.add_css_class("qc-menu-item")
+                b.set_halign(Gtk.Align.FILL)
+                b.connect("toggled", cb)
+                overflow.append(b)
+                return b
+
+            _ov_btn("最近会话 (Ctrl+H)", lambda _b: self._open_recent_sessions_popover(overflow_btn))
+            clip_btn = _ov_btn("附加剪贴板", lambda _b: self._capture_clipboard_context())
+            clip_btn.set_tooltip_text("剪贴板/选区随问 (附加当前复制或选中的文本)")
+
+            self.mem_btn = Gtk.ToggleButton()
+            mem_ico = Gtk.Image.new_from_icon_name("folder-saved-search-symbolic")
+            mem_ico.set_pixel_size(15)
+            self.mem_btn.set_child(mem_ico)
             self.mem_btn.add_css_class("intentos-icon-btn")
-            self.mem_btn.set_tooltip_text("个人记忆与软件转译层快照 (之前提到的文件 / 长期高频文件 / 常用软件)")
+            self.mem_btn.set_tooltip_text("个人记忆与软件转译层快照")
             self.mem_btn.connect("toggled", self.on_memory_toggled)
             top_bar.append(self.mem_btn)
 
-            self.incog_btn = Gtk.ToggleButton(label="🔒")
-            self.incog_btn.add_css_class("intentos-icon-btn")
+            self.incog_btn = _ov_toggle("无痕会话", self.on_incog_toggled)
             self.incog_btn.set_tooltip_text("隐私会话开关 (开启后不记录会话与文件记忆)")
-            self.incog_btn.connect("toggled", self.on_incog_toggled)
-            top_bar.append(self.incog_btn)
 
-            new_btn = Gtk.Button(label="+")
+            new_btn = Gtk.Button(icon_name="list-add-symbolic")
             new_btn.add_css_class("intentos-icon-btn")
             new_btn.set_tooltip_text("新建对话 (Ctrl+N)")
             new_btn.connect("clicked", lambda _b: self.start_new_session())
             top_bar.append(new_btn)
 
-            self.pin_btn = Gtk.ToggleButton(label="📌")
-            self.pin_btn.add_css_class("intentos-icon-btn")
+            self.pin_btn = _ov_toggle("窗口置顶", self.on_pin_toggled)
             self.pin_btn.set_tooltip_text("置顶悬浮窗 (Always on Top)")
-            self.pin_btn.connect("toggled", self.on_pin_toggled)
-            top_bar.append(self.pin_btn)
 
-            theme_btn = Gtk.Button(label="◑")
-            theme_btn.add_css_class("intentos-icon-btn")
-            theme_btn.set_tooltip_text("切换深色/浅色高对比主题 (同步 GTK 主题偏好)")
-            theme_btn.connect("clicked", self.on_theme_clicked)
-            top_bar.append(theme_btn)
+            theme_btn = _ov_btn("切换主题", self.on_theme_clicked)
+            theme_btn.set_tooltip_text("切换深色/浅色主题")
 
-            cfg_btn = Gtk.Button(label="⚙")
-            cfg_btn.add_css_class("intentos-icon-btn")
-            cfg_btn.set_tooltip_text("打开 IntentOS 11 页设置中心")
-            cfg_btn.connect("clicked", lambda _b: launch_settings_window())
-            top_bar.append(cfg_btn)
+            cfg_btn = _ov_btn("打开设置", lambda _b: launch_settings_window())
+            cfg_btn.set_tooltip_text("打开 IntentOS 设置中心")
 
-            close_btn = Gtk.Button(label="✕")
+            close_btn = Gtk.Button(icon_name="window-close-symbolic")
             close_btn.add_css_class("intentos-icon-btn")
             close_btn.set_tooltip_text("收起悬浮窗 (Esc)")
             close_btn.connect("clicked", lambda _b: win.close())
+            top_bar.append(overflow_btn)
             top_bar.append(close_btn)
 
             drag_handle.set_child(top_bar)
@@ -1113,6 +1389,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
             input_overlay = Gtk.Overlay()
             input_overlay.set_hexpand(True)
+            input_overlay.set_valign(Gtk.Align.CENTER)
 
             self.input_buf = Gtk.TextBuffer()
             self.input_buf.connect("changed", self.on_input_buffer_changed)
@@ -1120,11 +1397,25 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.input_view.add_css_class("intentos-chat-textview")
             self.input_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             self.input_view.set_accepts_tab(False)
+            self.input_view.set_top_margin(5)
+            self.input_view.set_bottom_margin(5)
+            self.input_view.set_left_margin(2)
+            self.input_view.set_right_margin(2)
+            def preedit(_view, text):
+                self.composing = bool(text)
+                panel = getattr(self, "quick_surface", None)
+                if panel:
+                    panel.hide_choices()
+                    if not self.composing:
+                        if panel.pending_layout: panel.apply(panel.pending_layout)
+                        elif self.win.get_visible(): panel.draft_changed()
+            self.input_view.connect("preedit-changed", preedit)
 
             in_scroll = Gtk.ScrolledWindow()
             in_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            in_scroll.set_max_content_height(110)
+            in_scroll.set_max_content_height(112)
             in_scroll.set_propagate_natural_height(True)
+            in_scroll.set_valign(Gtk.Align.CENTER)
             in_scroll.set_child(self.input_view)
             input_overlay.set_child(in_scroll)
 
@@ -1133,28 +1424,32 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 xalign=0.0,
                 yalign=0.5,
             )
+            self.placeholder_lbl.set_margin_start(3)
             self.placeholder_lbl.add_css_class("intentos-placeholder-lbl")
             self.placeholder_lbl.set_can_target(False)
             input_overlay.add_overlay(self.placeholder_lbl)
             input_shell.append(input_overlay)
 
-            self.mic_btn = Gtk.Button(label="🎙")
+            self.mic_btn = Gtk.Button(icon_name="audio-input-microphone-symbolic")
             self.mic_btn.add_css_class("intentos-mic-btn")
-            self.mic_btn.set_valign(Gtk.Align.END)
+            self.mic_btn.set_valign(Gtk.Align.CENTER)
             self.mic_btn.set_tooltip_text("本地离线语音识别输入 (点击开始说话，再次点击完成识别)")
+            self.mic_btn.update_property([Gtk.AccessibleProperty.LABEL], ["语音输入"])
             self.mic_btn.connect("clicked", self.on_mic_clicked)
             input_shell.append(self.mic_btn)
 
-            self.send_btn = Gtk.Button(label="➤")
+            self.send_btn = Gtk.Button(icon_name="go-up-symbolic")
             self.send_btn.add_css_class("intentos-send-btn")
             self.send_btn.set_valign(Gtk.Align.END)
             self.send_btn.set_tooltip_text("发送 (Enter)")
-            self.send_btn.connect("clicked", self.on_send_or_stop_clicked)
+            self.send_btn.update_property([Gtk.AccessibleProperty.LABEL], ["发送"])
+            self.send_btn.connect("clicked", self._submit_input)
             input_shell.append(self.send_btn)
 
             bottom_area.append(input_shell)
             card.append(bottom_area)
 
+            self.quick_surface = QuickSurface(self, call_ui_rpc, launch_settings_window, card, drag_handle, input_shell)
             tv_key = Gtk.EventControllerKey()
             tv_key.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
             tv_key.connect("key-pressed", self.on_input_key_pressed)
@@ -1165,29 +1460,89 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             win.add_controller(win_key)
 
             if start_workers:
-                self._refresh_backends_async(force_remote=True)
+                self._refresh_backends_async(force_remote=False)
                 self._refresh_security_posture_async()
-                self._refresh_memory_hints_async()
-                self._refresh_speech_overview_async()
+                # Memory, live model and speech discovery start only on explicit use.
+
+        def do_startup(self):
+            Gtk.Application.do_startup(self)
+            action=Gio.SimpleAction.new("qc-display", GLib.VariantType.new("s"))
+            def display_only(_action, value):
+                if self.screen_locked:
+                    return
+                # Display intentions only: no bodies, clipboard, session, action
+                # arguments, approvals or filesystem references are accepted.
+                raw=value.get_string()
+                if len(raw)>32 or ":" not in raw:
+                    return
+                kind,layout=raw.split(":",1)
+                if kind not in ("show","toggle") or layout not in ("","default",*activation.LAYOUTS):
+                    return
+                flags=["--"+kind] + (["--layout="+layout] if layout else [])
+                self.startup_request=(activation.parse(flags,public=True),"")
+                self.activate()
+            action.connect("activate",display_only)
+            self.add_action(action)
+
+        def do_command_line(self, cmd):
+            try:
+                req = activation.parse(cmd.get_arguments()[1:], public=True)
+                draft = activation.consume(req.draft) if req.draft else ""
+            except (SystemExit, ValueError, OSError):
+                return 2
+            if self.screen_locked:
+                return 3
+            self.startup_request = (req, draft)
+            self.activate()
+            return 0
+
+        def _on_lock(self, _bus, _sender, _path, _iface, _sig, params):
+            self.screen_locked = bool(params.unpack()[0])
+            if self.screen_locked and getattr(self, "win", None):
+                self._hide_window()
+
+        def _hide_window(self):
+            self.activation_epoch += 1
+            self.quick_surface.hide_choices()
+            self.win.set_visible(False)
+            return True
 
         def do_activate(self) -> None:
-            if hasattr(self, "win") and self.win is not None:
-                self.win.present()
-                self.input_view.grab_focus()
-                if clipboard_ask:
-                    self._capture_clipboard_context()
+            req, draft = self.startup_request or (activation.parse([], public=True), "")
+            self.startup_request = None
+            if self.screen_locked:
                 return
-
-            self._load_css()
-            win = Gtk.ApplicationWindow(application=self)
-            self.build_ui_onto_window(win, start_workers=True)
-            win.present()
-            self.input_view.grab_focus()
-
-            if clipboard_ask:
+            if not getattr(self, "win", None):
+                self._load_css()
+                win = Gtk.ApplicationWindow(application=self)
+                self.build_ui_onto_window(win, start_workers=True)
+                win.connect("close-request", lambda *_: self._hide_window())
+                self.get_dbus_connection().signal_subscribe(
+                    "org.gnome.ScreenSaver", "org.gnome.ScreenSaver", "ActiveChanged",
+                    "/org/gnome/ScreenSaver", None, Gio.DBusSignalFlags.NONE, self._on_lock)
+            elif req.toggle:
+                now = time.monotonic()
+                if now - self.last_toggle < 0.18:
+                    return
+                self.last_toggle = now
+                if self.win.get_visible():
+                    self._hide_window()
+                    return
+            if req.toggle:
+                self.last_toggle = time.monotonic()
+            self.activation_epoch += 1
+            self.quick_surface.prefs(req.layout, call_module_rpc)
+            # GTK delegates positioning/focus to the compositor. No delayed refocus or resize loop.
+            if not self.win.get_visible() or not self.win.is_active():
+                self.win.set_focus(self.input_view)
+                self.win.present()
+            if self.quick_surface.compact:
+                self.quick_surface.ensure_catalog()
+                self.quick_surface.draft_changed()
+            if req.clipboard_ask:
                 self._capture_clipboard_context()
-            if initial_prompt.strip():
-                self._set_input_text(initial_prompt.strip())
+            if draft and not self._get_input_text().strip() and not self.composing:
+                self._set_input_text(draft)
 
         # ------------------------------------------------------------------
         # Top Switcher (`▾`) — Live `/v1/models` Searchable Selector
@@ -1334,6 +1689,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 base_lbl = dict(BACKEND_ORDER).get(bid, bid)
                 mark = " ·" if bdata.get("available") and bid not in ("auto", "openai") else ""
                 btn.set_label(f"{base_lbl}{mark}")
+                if bid == "dsh":
+                    btn.set_sensitive(bool(bdata.get("available")))
+                    btn.set_tooltip_text(bdata.get("availability_hint") or "DSH 未探测")
                 if bid == self.selected_backend:
                     btn.add_css_class("intentos-seg-btn-active")
                 else:
@@ -1345,7 +1703,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 else:
                     btn.remove_css_class("intentos-seg-btn-active")
 
-            self.openai_row.set_visible(self.selected_backend == "openai")
+            self.openai_row.set_visible(self.selected_backend in ("openai", "dsh"))
+            self.base_url_entry.set_visible(self.selected_backend == "openai")
             self._render_filtered_model_chips()
 
             b_disp = dict(BACKEND_ORDER).get(self.selected_backend, self.selected_backend)
@@ -1356,8 +1715,15 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             else:
                 pill_txt = f"{b_disp} · {ef_disp} ▾"
             self.model_pill_btn.set_label(pill_txt)
+            qs = getattr(self, "quick_surface", None)
+            if qs is not None and hasattr(qs, "set_compact_model_label"):
+                qs.set_compact_model_label(pill_txt)
 
         def _on_select_backend(self, _btn: Any, bid: str) -> None:
+            if self.turn_busy or (bid == "dsh" and not self.catalog.get("backends", {}).get(bid, {}).get("available", False)):
+                return
+            if bid != self.selected_backend:
+                self.api_key_entry.set_text("")
             self.selected_backend = bid
             binfo = self.catalog.get("backends", {}).get(bid, {})
             if binfo.get("default_provider"):
@@ -1398,22 +1764,37 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             if self.selected_backend == "openai":
                 if self.base_url_entry.get_text().strip():
                     payload["base_url"] = self.base_url_entry.get_text().strip()
-                if self.api_key_entry.get_text().strip():
-                    payload["api_key"] = self.api_key_entry.get_text().strip()
+            if self.selected_backend in ("openai", "dsh") and self.api_key_entry.get_text().strip():
+                payload["api_key"] = self.api_key_entry.get_text().strip()
 
-            def _worker() -> None:
-                ok = False
-                try:
-                    res = call_module_rpc("backend_bridge", "set_active_backend", payload, timeout=8.0)
-                    ok = bool(res.get("ok"))
-                except Exception:
-                    ok = False
-                GLib.idle_add(
-                    self.switcher_status_lbl.set_text,
-                    "✓ 已切换" if ok else "本地已记录",
-                )
-
-            threading.Thread(target=_worker, daemon=True).start()
+            # Coalesce quick clicks into the last request, with one writer; no stale save can win.
+            self._next_backend_save = payload
+            if getattr(self, "_saving_backend", False):
+                return
+            self._saving_backend = True
+            def start_next():
+                current = self._next_backend_save
+                self._next_backend_save = None
+                def worker():
+                    try:
+                        res = call_module_rpc("backend_bridge", "set_active_backend", current, timeout=8.0)
+                        ok = bool(res.get("ok") and (res.get("result") or {}).get("saved"))
+                    except (OSError, ValueError, TypeError):
+                        ok = False
+                    def finish():
+                        if self._next_backend_save is not None:
+                            start_next()
+                            return False
+                        self._saving_backend = False
+                        self.switcher_status_lbl.set_text("✓ 已保存" if ok else "未确认保存，正在核验")
+                        if ok and current.get("api_key") == self.api_key_entry.get_text():
+                            self.api_key_entry.set_text("")
+                        if not ok:
+                            self._refresh_backends_async()
+                        return False
+                    GLib.idle_add(finish)
+                threading.Thread(target=worker, daemon=True).start()
+            start_next()
 
         def _refresh_models_live(self) -> None:
             self.switcher_status_lbl.set_text("正在请求 /v1/models…")
@@ -1488,7 +1869,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             mode_short = {"strict": "严格", "balanced": "平衡", "developer": "开发者"}.get(
                 self.security_mode, "平衡"
             )
-            self.shield_btn.set_label(f"🛡 {mode_short}")
+            if hasattr(self, "_shield_lbl") and self._shield_lbl is not None:
+                self._shield_lbl.set_text(mode_short)
+            else:
+                self.shield_btn.set_label(mode_short)
             self.shield_btn.remove_css_class("intentos-shield-strict")
             self.shield_btn.remove_css_class("intentos-shield-dev")
             if self.security_mode == "strict":
@@ -1630,13 +2014,16 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     self.shield_btn.set_active(False)
             self.memory_revealer.set_reveal_child(active)
             if active:
+                self.memory_cache={};self.mention_candidates=[]
                 self._render_memory_panel()
                 self._refresh_memory_hints_async(re_render=True)
 
         def _refresh_memory_hints_async(self, re_render: bool = False) -> None:
-            if self.incognito:
+            if self.incognito or not (re_render or self.memory_revealer.get_reveal_child() or re.search(r"(?:^|\s)@([^\s@]*)$",self._get_input_text())):
                 return
             sid_now = self.session_id
+            if getattr(self,"_memory_hint_pending",None)==sid_now:return
+            self._memory_hint_pending=sid_now
 
             def _worker() -> None:
                 dash: dict[str, Any] = {}
@@ -1645,7 +2032,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 deep_scan: dict[str, Any] = {}
                 comp_prev: dict[str, Any] = {}
                 try:
-                    m_res = call_module_rpc("memory_hub", "get_memory_dashboard", {}, timeout=6.0)
+                    m_res = call_module_rpc("memory_hub", "get_memory_dashboard", {"auto_sync":False}, timeout=6.0)
                     if m_res.get("ok") and isinstance(m_res.get("result"), dict):
                         dash = m_res["result"]
                 except Exception:
@@ -1688,15 +2075,14 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                         live_trays = normalize_live_tray_apps_py(t_res.get("result"))
                 except Exception:
                     pass
-                GLib.idle_add(
-                    self._apply_memory_cache,
-                    dash,
-                    adapters,
-                    live_trays,
-                    deep_scan,
-                    comp_prev,
-                    re_render,
-                )
+                def deliver():
+                    if getattr(self,"_memory_hint_pending",None)==sid_now:self._memory_hint_pending=None
+                    if self.session_id!=sid_now or self.incognito:return False
+                    self._memory_hint_time=time.monotonic()
+                    self._apply_memory_cache(dash,adapters,live_trays,deep_scan,comp_prev,re_render)
+                    if re.search(r"(?:^|\s)@([^\s@]*)$", self._get_input_text()):self._update_at_mention_bar(self._get_input_text())
+                    return False
+                GLib.idle_add(deliver)
 
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -1711,8 +2097,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         ) -> bool:
             if self.incognito:
                 return False
-            if dash:
-                self.memory_cache = dash
+            self.memory_cache = dash
             if adapters:
                 self.adapters_cache = adapters
             self.live_tray_apps = live_trays
@@ -1749,8 +2134,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     if label and not any(h["value"] == label for h in hints):
                         hints.append({"kind": "🔌 转译", "label": label, "value": label})
 
-            if hints:
-                self.mention_candidates = hints
+            self.mention_candidates = hints
             if re_render and self.memory_revealer.get_reveal_child():
                 self._render_memory_panel()
             return False
@@ -2144,7 +2528,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             ]
 
             _add_chip_section("📂 之前对话提到的文件:", m_pairs, "intentos-mem-chip")
-            _add_chip_section("🔥 长期高频使用的文件 (XBEL + IntentOS):", f_pairs, "intentos-mem-chip")
+            _add_chip_section("🔥 旧缓存中的高频文件（不证明实际打开）:", f_pairs, "intentos-mem-chip")
             if o_pairs:
                 _add_chip_section("📑 已建立章节大纲语义索引的文档:", o_pairs, "intentos-mem-chip")
             _add_chip_section(f"🧩 本机常用与已安装软件 (共识别 {total_apps} 款):", a_pairs, "intentos-mem-chip")
@@ -2170,6 +2554,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     btn.set_active(self.incognito)
                 return
             self.incognito = btn.get_active()
+            self._qc_template_cache=None
+            self._qc_template_pending=None
+            self.memory_cache={}
+            self._memory_hint_time=0.0
             self._set_input_text("")
             self.mention_bar.set_visible(False)
             self.input_history.clear()
@@ -2208,12 +2596,100 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 self.clip_strip.set_visible(False)
             self.input_view.grab_focus()
 
+        def _qc_load_templates(self, done, force=False):
+            # Read only on user invocation. Private mode never reads custom
+            # templates, even if a preceding normal session cached them.
+            if self.incognito:
+                done(prompt_defaults(), "无痕：仅使用内置模板")
+                return
+            identity=(self.session_id,self.incognito)
+            cache=getattr(self,"_qc_template_cache",None)
+            if not force and cache and cache[0]==identity and time.monotonic()-cache[1]<15:
+                done(cache[2],"");return
+            pending=getattr(self,"_qc_template_pending",None)
+            if pending and pending[0]==identity:
+                pending[1].append(done);return
+            record=(identity,[done]);self._qc_template_pending=record
+            def worker():
+                try:
+                    res=call_module_rpc("config_center","get_domain",{"domain_key":"memory_config"},timeout=3)
+                    cfg=res.get("result",{}).get("data",{})
+                    if not res.get("ok") or "quick_prompts" not in cfg:
+                        raise ValueError("old core")
+                    items=validate_prompts(cfg["quick_prompts"]);status=""
+                except Exception:
+                    items=prompt_defaults();status="个人模板暂不可用 · 仅展示内置模板"
+                def deliver():
+                    if getattr(self,"_qc_template_pending",None) is record:
+                        self._qc_template_pending=None
+                    if identity!=(self.session_id,self.incognito):return False
+                    self._qc_template_cache=(identity,time.monotonic(),items)
+                    for callback in record[1]:callback(items,status)
+                    return False
+                GLib.idle_add(deliver)
+            threading.Thread(target=worker,daemon=True).start()
+
+        def _qc_insert_template(self):
+            """Explicit template picker: inserts editable text, never dispatches."""
+            if self.turn_busy or self.composing:return
+            chooser=Gtk.Dialog(title="快捷提示",transient_for=self.win,modal=True)
+            chooser.add_css_class("intentos-floating")
+            chooser.set_default_size(440,420)
+            chooser.add_button("取消",Gtk.ResponseType.CANCEL)
+            old=(self.session_id,self.incognito)
+            body=chooser.get_content_area()
+            status=Gtk.Label(label="正在读取…",xalign=0,wrap=True);body.append(status)
+            listing=Gtk.ScrolledWindow(vexpand=True,max_content_height=330,propagate_natural_height=True)
+            rows=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=6)
+            listing.set_child(rows);body.append(listing)
+            manage=Gtk.Button(label="管理个人提示与模板")
+            manage.set_sensitive(not self.incognito)
+            body.append(manage)
+            manage.connect("clicked",lambda *_:(chooser.close(),launch_settings_window("prompts")))
+            options=[];active=[True]
+            def close(*_):active[0]=False;return False
+            chooser.connect("close-request",close)
+            def render(items,note):
+                if not active[0] or old!=(self.session_id,self.incognito):return
+                options[:]=items
+                self._clear_box(rows)
+                status.set_text(note or ("选择模板插入草稿，不自动发送" if items else "尚无自定义模板，可在设置中添加"))
+                for n,item in enumerate(items,1):
+                    btn=Gtk.Button(label=item["label"]+(" · "+item["slash"] if item["slash"] else ""))
+                    btn.connect("clicked",lambda _,r=n:chooser.response(r));rows.append(btn)
+            def picked(d,response):
+                active[0]=False;d.close()
+                if old==(self.session_id,self.incognito) and not self.turn_busy and not self.composing and 1<=response<=len(options):
+                    base=self._get_input_text();self._set_input_text(base+("\n" if base else "")+options[response-1]["prompt"])
+                    self.input_view.grab_focus()
+            chooser.connect("response",picked)
+            chooser.present();self._qc_load_templates(render,force=True)
+
+        def _qc_choose_hint_file(self):
+            """Reference only: never read the file or submit on completion."""
+            chooser = Gtk.FileChooserNative.new("插入文件路径（不读取内容）", self.win,
+                                                Gtk.FileChooserAction.OPEN, "插入路径", "取消")
+            old = (self.session_id,self.incognito)
+            def picked(d, response):
+                f = d.get_file() if response == Gtk.ResponseType.ACCEPT else None
+                d.destroy()
+                if f and old == (self.session_id,self.incognito) and f.get_path():
+                    draft = self._get_input_text()
+                    self._set_input_text(draft+ ("\n" if draft else "") + "参考文件路径：" + f.get_path())
+            chooser.connect("response", picked)
+            chooser.show()
+
         def _capture_clipboard_context(self) -> None:
             display = Gdk.Display.get_default()
+            epoch, sid = self.activation_epoch, self.session_id
+            def apply_if_current(text):
+                if self.win.get_visible() and not self.screen_locked and epoch == self.activation_epoch and sid == self.session_id and text.strip():
+                    self._set_clipboard_context(text[:32768])
+                return False
+            def fallback():
+                threading.Thread(target=lambda: GLib.idle_add(apply_if_current, read_system_clipboard_fallback()),daemon=True).start()
             if display is None:
-                fallback_txt = read_system_clipboard_fallback()
-                if fallback_txt:
-                    self._set_clipboard_context(fallback_txt)
+                fallback()
                 return
 
             primary = display.get_primary_clipboard()
@@ -2225,10 +2701,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     txt = cb_obj.read_text_finish(res) or ""
                 except Exception:
                     txt = ""
-                if not txt.strip():
-                    txt = read_system_clipboard_fallback()
                 if txt.strip():
-                    self._set_clipboard_context(txt)
+                    apply_if_current(txt)
+                else:
+                    fallback()
 
             def _on_primary_read(p_obj: Any, res: Any) -> None:
                 txt = ""
@@ -2237,18 +2713,23 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 except Exception:
                     txt = ""
                 if txt.strip():
-                    self._set_clipboard_context(txt)
+                    apply_if_current(txt)
                 else:
                     clipboard.read_text_async(None, _on_clipboard_read)
 
             primary.read_text_async(None, _on_primary_read)
 
         def start_new_session(self) -> None:
+            if self.turn_busy:
+                return
             self.active_turn_token += 1
             self._set_busy_state(False)
+            self._set_status_dot("idle")
             self.session_id = f"ses_{int(time.time() * 1000)}"
             self.message_count = 0
             self.history_cursor = -1
+            if hasattr(self, "_rendered_md_boxes"):
+                self._rendered_md_boxes.clear()
             if not self.incognito:
                 threading.Thread(
                     target=self._create_remote_session, args=(self.session_id,),
@@ -2257,6 +2738,158 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self._clear_box(self.chat_stream)
             self._render_welcome_state()
             self.input_view.grab_focus()
+
+        def _open_recent_sessions_popover(self, anchor: Gtk.Widget) -> None:
+            """On-demand recent sessions switcher; never polls and skips qcimport-* archives."""
+            old_pop = getattr(self, "_recent_sessions_pop", None)
+            if old_pop is not None:
+                try:
+                    old_pop.popdown()
+                    old_pop.unparent()
+                except Exception:
+                    pass
+            pop = Gtk.Popover()
+            pop.add_css_class("qc-popover")
+            pop.set_has_arrow(False)
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            body.set_size_request(264, -1)
+            heading = Gtk.Label(label="最近会话", xalign=0)
+            heading.add_css_class("qc-menu-heading")
+            body.append(heading)
+            status_lbl = Gtk.Label(
+                label="无痕会话下不读取历史" if self.incognito else "正在读取…",
+                xalign=0,
+            )
+            status_lbl.add_css_class("intentos-bubble-meta")
+            status_lbl.set_margin_start(10)
+            status_lbl.set_margin_bottom(6)
+            body.append(status_lbl)
+            pop.set_child(body)
+            pop.set_parent(anchor)
+            self._recent_sessions_pop = pop
+            pop.connect("closed", lambda _p: _p.unparent() if _p.get_parent() is not None else None)
+            pop.popup()
+            if self.incognito:
+                return
+            if self.turn_busy:
+                status_lbl.set_text("当前回合进行中，请稍候切换")
+                return
+
+            def _load() -> None:
+                items: list[dict[str, Any]] = []
+                err = ""
+                try:
+                    res = call_module_rpc("memory_hub", "list_sessions", {"limit": 12}, timeout=3.0)
+                    if res.get("ok"):
+                        raw = (res.get("result") or {}).get("sessions") or []
+                        if isinstance(raw, list):
+                            items = [
+                                s for s in raw
+                                if isinstance(s, dict) and not str(s.get("session_id", "")).startswith("qcimport-")
+                            ][:10]
+                    else:
+                        err = "暂无法读取会话列表"
+                except Exception:
+                    err = "守护进程未连接"
+
+                def _render() -> bool:
+                    if not pop.get_visible():
+                        return False
+                    if err:
+                        status_lbl.set_text(err)
+                        return False
+                    if not items:
+                        status_lbl.set_text("暂无历史会话")
+                        return False
+                    body.remove(status_lbl)
+                    for sess in items:
+                        sid = str(sess.get("session_id") or "")
+                        if not sid:
+                            continue
+                        title = str(sess.get("title") or sid).strip() or "未命名会话"
+                        if len(title) > 22:
+                            title = title[:20] + "…"
+                        cnt = sess.get("message_count")
+                        btn = Gtk.Button()
+                        btn.add_css_class("qc-menu-item")
+                        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                        ico = Gtk.Image.new_from_icon_name(
+                            "object-select-symbolic" if sid == self.session_id else "user-bookmarks-symbolic"
+                        )
+                        ico.set_pixel_size(14)
+                        row.append(ico)
+                        t_lbl = Gtk.Label(label=title, xalign=0, hexpand=True)
+                        t_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                        row.append(t_lbl)
+                        if cnt is not None:
+                            c_lbl = Gtk.Label(label=str(cnt), xalign=1)
+                            c_lbl.add_css_class("qc-menu-shortcut")
+                            row.append(c_lbl)
+                        btn.set_child(row)
+                        btn.connect("clicked", lambda _b, s=sid: (pop.popdown(), self._restore_session_async(s)))
+                        body.append(btn)
+                    return False
+
+                GLib.idle_add(_render)
+
+            threading.Thread(target=_load, daemon=True).start()
+
+        def _restore_session_async(self, sid: str) -> None:
+            if self.turn_busy or self.incognito or not sid:
+                return
+            token = self.active_turn_token
+
+            def _worker() -> None:
+                msgs: list[dict[str, Any]] = []
+                ok = False
+                try:
+                    res = call_module_rpc(
+                        "memory_hub",
+                        "get_session",
+                        {"session_id": sid, "offset": 0, "limit": 24},
+                        timeout=4.0,
+                    )
+                    if res.get("ok") and isinstance(res.get("result"), dict):
+                        raw = res["result"].get("messages") or []
+                        if isinstance(raw, list):
+                            msgs = raw
+                            ok = True
+                except Exception:
+                    pass
+
+                def _apply() -> bool:
+                    if not ok or self.turn_busy or token != self.active_turn_token:
+                        return False
+                    self.session_id = sid
+                    self.message_count = 0
+                    self._clear_box(self.chat_stream)
+                    if not msgs:
+                        self._render_welcome_state()
+                    else:
+                        for m in msgs:
+                            if not isinstance(m, dict):
+                                continue
+                            role = str(m.get("role") or "")
+                            content = str(m.get("content") or "").strip()
+                            if not content:
+                                continue
+                            if role == "user":
+                                self._append_user_bubble(content, False)
+                            else:
+                                self._append_assistant_turn(
+                                    {"reply_markdown": content, "session_id": sid},
+                                    "",
+                                )
+                    qs = getattr(self, "quick_surface", None)
+                    if qs is not None:
+                        qs.collapsed_reply = False
+                        qs.sync_shape()
+                    self.input_view.grab_focus()
+                    return False
+
+                GLib.idle_add(_apply)
+
+            threading.Thread(target=_worker, daemon=True).start()
 
         def _create_remote_session(self, sid: str) -> None:
             try:
@@ -2278,37 +2911,65 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 box.remove(child)
                 child = nxt
 
+        def _watch_reading_position(self):
+            adj = self.chat_scroll.get_vadjustment()
+            if adj is getattr(self, "_reading_adjustment", None):
+                return
+            self._reading_adjustment = adj
+            self._follow_chat = True
+            def changed(a):
+                self._follow_chat = a.get_upper() - a.get_page_size() - a.get_value() <= 36
+                jump.set_visible(not self._follow_chat)
+            jump = Gtk.Button(label="↓ 回到最新")
+            jump.add_css_class("qc-jump-latest")
+            jump.set_halign(Gtk.Align.END)
+            jump.set_visible(False)
+            def resume(_):
+                self._follow_chat = True
+                self._scroll_to_bottom()
+                jump.set_visible(False)
+            jump.connect("clicked", resume)
+            parent = self.chat_scroll.get_parent()
+            if isinstance(parent, Gtk.Box):
+                parent.insert_child_after(jump, self.chat_scroll)
+            adj.connect("value-changed", changed)
+
         def _scroll_to_bottom(self) -> bool:
+            if not getattr(self, "_follow_chat", True):
+                return False
             adj = self.chat_scroll.get_vadjustment()
             if adj is not None:
                 adj.set_value(max(0.0, adj.get_upper() - adj.get_page_size()))
             return False
 
         def _render_welcome_state(self) -> None:
-            self.welcome_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            self.welcome_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             self.welcome_box.set_valign(Gtk.Align.CENTER)
+            self.welcome_box.set_halign(Gtk.Align.CENTER)
             self.welcome_box.set_vexpand(True)
-            self.welcome_box.set_margin_top(36)
+            self.welcome_box.set_margin_top(28)
             self.welcome_box.set_margin_bottom(24)
 
-            t_lbl = Gtk.Label(label="✦ IntentOS · 随问", xalign=0.5)
-            t_lbl.add_css_class("intentos-welcome-title")
+            ring = Gtk.Image.new_from_file(str(Path(__file__).with_name("quick-chat-ring.svg")))
+            ring.set_pixel_size(36)
+            ring.set_halign(Gtk.Align.CENTER)
+            self.welcome_box.append(ring)
+
             s_lbl = Gtk.Label(
-                label="浮在桌面之上的高可信 AIOS 对话窗\n文档章节大纲召回 · 敏感路径交互审批 · 个性化软件转译层",
+                label="随时提问，或输入 @ 引用文件与上下文",
                 xalign=0.5,
                 justify=Gtk.Justification.CENTER,
             )
             s_lbl.add_css_class("intentos-welcome-sub")
-            self.welcome_box.append(t_lbl)
             self.welcome_box.append(s_lbl)
 
-            starters = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            starters.set_margin_top(10)
-            for short_lbl, full_q in STARTER_PROMPTS:
+            starters = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True)
+            starters.set_margin_top(6)
+            for idx, (short_lbl, full_q) in enumerate(STARTER_PROMPTS):
                 b = Gtk.Button(label=short_lbl)
                 b.add_css_class("intentos-starter-pill")
                 b.connect("clicked", lambda _btn, q=full_q: self._send_prompt(q))
-                starters.append(b)
+                starters.attach(b, idx % 2, idx // 2, 1, 1)
             self.welcome_box.append(starters)
             self.chat_stream.append(self.welcome_box)
 
@@ -2318,6 +2979,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.message_count += 1
 
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+            row._qc_reading_size = ("question", text[:1024])
             spacer = Gtk.Box()
             spacer.set_hexpand(True)
             row.append(spacer)
@@ -2341,6 +3003,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _append_thinking_placeholder(self) -> Gtk.Box:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+            row._qc_reading_size = ("active", "")
             bub = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             bub.add_css_class("intentos-bubble-assistant")
 
@@ -2350,31 +3013,46 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             dot.set_sensitive(False)
             bub.append(dot)
 
-            lbl = Gtk.Label(label="正在思考与调度系统能力… (Esc 中止)", xalign=0.0)
+            lbl = Gtk.Label(label="正在思考…", xalign=0.0)
             lbl.set_wrap(True)
             lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
             lbl.set_hexpand(True)
-            lbl.add_css_class("intentos-trace-summary")
+            lbl.add_css_class("intentos-md-body")
             bub.append(lbl)
+            hint = Gtk.Label(label="Ctrl+. 停止", xalign=1.0)
+            hint.add_css_class("intentos-bubble-meta")
+            hint.set_valign(Gtk.Align.START)
+            bub.append(hint)
             row.append(bub)
             row._thinking_lbl = lbl  # type: ignore[attr-defined]
             self.chat_stream.append(row)
             GLib.idle_add(self._scroll_to_bottom)
             return row
 
+        def _flash_copy_feedback(self, btn: Gtk.Button, original_label: str) -> None:
+            btn.set_label("已复制")
+            def _restore() -> bool:
+                try:
+                    btn.set_label(original_label)
+                except Exception:
+                    pass
+                return False
+            GLib.timeout_add(1400, _restore)
+
         def _render_markdown_into_box(self, md_box: Gtk.Box, reply_md: str) -> None:
             self._clear_box(md_box)
             for seg_kind, arg1, arg2 in parse_markdown_segments(reply_md, light_theme=self.light_theme):
                 if seg_kind == "code":
-                    code_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                    code_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
                     code_card.add_css_class("intentos-code-card")
                     chdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    chdr.add_css_class("qc-code-header")
                     lang_lbl = Gtk.Label(label=arg1, xalign=0.0)
                     lang_lbl.add_css_class("intentos-bubble-meta")
                     lang_lbl.set_hexpand(True)
                     cp_btn = Gtk.Button(label="复制")
-                    cp_btn.add_css_class("intentos-seg-btn")
-                    cp_btn.connect("clicked", lambda _b, c=arg2: self._copy_text(c))
+                    cp_btn.add_css_class("intentos-footer-btn")
+                    cp_btn.connect("clicked", lambda b, c=arg2: (self._copy_text(c), self._flash_copy_feedback(b, "复制")))
                     chdr.append(lang_lbl)
                     chdr.append(cp_btn)
                     code_card.append(chdr)
@@ -2396,10 +3074,32 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                         lbl.set_markup(arg1)
                     except Exception:
                         lbl.set_text(arg2)
+                    line_height_fn = getattr(Pango, "attr_line_height_new", None)
+                    if callable(line_height_fn):
+                        try:
+                            attrs = lbl.get_attributes() or Pango.AttrList()
+                            attrs.insert(line_height_fn(1.52))
+                            lbl.set_attributes(attrs)
+                        except Exception:
+                            pass
                     md_box.append(lbl)
 
         def _append_assistant_turn(self, turn_data: dict[str, Any], orig_prompt: str) -> None:
+            if self.quick_surface and turn_data.get("pending_approval"):
+                self.quick_surface.collapsed_reply=False
+                self.quick_surface.sync_shape()
+            if self.layout == "capsule" and (turn_data.get("pending_approval") or len(str(turn_data.get("reply_markdown") or "")) > 160):
+                self.quick_surface.apply(self.quick_surface.full_mode, transient=True)
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+            if turn_data.get("pending_approval"):
+                role = "detail"
+            elif turn_data.get("ok") is False:
+                role = "error"
+            elif turn_data.get("trace_dots"):
+                role = "detail"
+            else:
+                role = "answer"
+            row._qc_reading_size = (role, str(turn_data.get("reply_markdown") or "")[:1024])
             bub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             bub.add_css_class("intentos-bubble-assistant")
             bub.set_hexpand(True)
@@ -2550,7 +3250,26 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             reply_text_holder: dict[str, str] = {"text": reply_md}
             md_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             self._render_markdown_into_box(md_box, reply_md)
+            if not hasattr(self, "_rendered_md_boxes"):
+                self._rendered_md_boxes = []
+            self._rendered_md_boxes.append((md_box, reply_md))
+            if len(self._rendered_md_boxes) > 32:
+                self._rendered_md_boxes = self._rendered_md_boxes[-32:]
             bub.append(md_box)
+
+            if turn_data.get("ok") is False:
+                bub.add_css_class("qc-error-card")
+                err_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                if orig_prompt:
+                    e_retry = Gtk.Button(label="重试")
+                    e_retry.add_css_class("intentos-seg-btn")
+                    e_retry.connect("clicked", lambda _b, q=orig_prompt: self._send_prompt(q))
+                    err_actions.append(e_retry)
+                e_cfg = Gtk.Button(label="打开设置")
+                e_cfg.add_css_class("intentos-seg-btn")
+                e_cfg.connect("clicked", lambda _b: launch_settings_window("brain"))
+                err_actions.append(e_cfg)
+                bub.append(err_actions)
 
             # 3. AUTO-EXPANDED Sensitive Permission & Safe Execution Approval Container
             approvals_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -2582,13 +3301,25 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
             cp_all = Gtk.Button(label="复制")
             cp_all.add_css_class("intentos-footer-btn")
-            cp_all.connect("clicked", lambda _b: self._copy_text(reply_text_holder["text"]))
-            retry_btn = Gtk.Button(label="↻")
+            cp_all.connect("clicked", lambda b: (self._copy_text(reply_text_holder["text"]), self._flash_copy_feedback(b, "复制")))
+            retry_btn = Gtk.Button(label="重试")
             retry_btn.add_css_class("intentos-footer-btn")
             retry_btn.set_tooltip_text("重新生成此回复")
             retry_btn.connect("clicked", lambda _b, q=orig_prompt: self._send_prompt(q))
             meta_row.append(cp_all)
             meta_row.append(retry_btn)
+            edit = Gtk.Button(label="编辑")
+            edit.add_css_class("intentos-footer-btn")
+            edit.set_tooltip_text("将原问题放回空白输入框，不会发送")
+            edit.connect("clicked", lambda _: self._set_input_text(orig_prompt)
+                         if not self._get_input_text().strip() else None)
+            more = Gtk.Button(label="继续")
+            more.add_css_class("intentos-footer-btn")
+            more.set_tooltip_text("继续当前会话")
+            more.connect("clicked", lambda _: self._send_prompt("请继续上一条回答。")
+                         if not self._get_input_text().strip() else None)
+            meta_row.append(edit)
+            meta_row.append(more)
             bub.append(meta_row)
 
             def _mount_approval_card(pa_item: dict[str, Any]) -> dict[str, Any]:
@@ -2598,7 +3329,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 app_card.set_visible(True)  # ALWAYS auto-expanded immediately!
 
                 hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                a_title = Gtk.Label(label="🛡️ 敏感权限与安全执行审批", xalign=0.0)
+                a_ico = Gtk.Image.new_from_icon_name("security-high-symbolic")
+                a_ico.set_pixel_size(16)
+                hdr_row.append(a_ico)
+                a_title = Gtk.Label(label="敏感权限与安全执行审批", xalign=0.0)
                 a_title.add_css_class("intentos-approval-header")
                 a_title.set_hexpand(True)
                 hdr_row.append(a_title)
@@ -2613,6 +3347,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 cap_name = pa_item.get("capability_id") or pa_item.get("intent_action") or "受控系统操作"
                 alive_pids = pa_item.get("alive_pids") or (pa_item.get("arguments") or {}).get("alive_pids")
                 meta_parts = [f"能力: {cap_name}", f"目标({scope_kind}): {human_target}"]
+                if pa_item.get("expires_at"):
+                    meta_parts.append("有效至: " + str(pa_item["expires_at"]))
                 if alive_pids:
                     meta_parts.append(f"PID: {alive_pids}")
                 meta_line = Gtk.Label(label=" · ".join(meta_parts), xalign=0.0)
@@ -2630,13 +3366,13 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     a_desc.set_selectable(True)
                     app_card.append(a_desc)
 
-                btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                b_once = Gtk.Button(label="✓ 批准本次")
+                btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                b_once = Gtk.Button(label="批准本次")
                 b_once.add_css_class("intentos-btn-approve")
-                b_scope = Gtk.Button(label="⏱ 本会话放行此范围")
+                b_scope = Gtk.Button(label="本会话放行此范围")
                 b_scope.add_css_class("intentos-btn-scope")
                 b_scope.set_tooltip_text(f"本会话 60 分钟内自动放行 {scope_kind}: {scope_val}")
-                b_deny = Gtk.Button(label="✕ 拒绝")
+                b_deny = Gtk.Button(label="拒绝")
                 b_deny.add_css_class("intentos-btn-deny")
 
                 res_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -2648,6 +3384,9 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
                 ui_bundle: dict[str, Any] = {
                     "pa": pa_item,
+                    "view_session": self.session_id,
+                    "session_id": turn_data.get("session_id") or self.session_id,
+                    "submitted": False,
                     "app_card": app_card,
                     "a_title": a_title,
                     "badge": badge,
@@ -2670,7 +3409,10 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 self._last_approval_ui_bundle = ui_bundle
 
                 def _resolve_approval(mode: str, start_rpc: bool = True) -> None:
-                    # 1. Instant unmistakable click feedback on UI thread!
+                    if ui_bundle["submitted"] or self.session_id != ui_bundle["view_session"]:
+                        return
+                    ui_bundle["submitted"] = True
+                    # Feedback never grants an operation by itself.
                     b_once.set_sensitive(False)
                     b_scope.set_sensitive(False)
                     b_deny.set_sensitive(False)
@@ -2727,6 +3469,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             fallback_cs_id: str | None = None,
             approved_ok: bool = True,
         ) -> bool:
+            if ui_bundle.get("view_session", self.session_id) != self.session_id:
+                return False
             app_card: Gtk.Box = ui_bundle["app_card"]
             a_title: Gtk.Label = ui_bundle["a_title"]
             badge: Gtk.Label = ui_bundle["badge"]
@@ -2746,7 +3490,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 a_desc.set_visible(False)
 
             app_card.remove_css_class("intentos-inline-approval")
-            is_denied = mode == "deny" or (
+            is_denied = (approved_ok and mode == "deny") or (
                 isinstance(resumed_turn, dict) and resumed_turn.get("approval_resolved") == "denied"
             )
             if is_denied or not approved_ok:
@@ -2755,16 +3499,16 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 app_card.add_css_class("intentos-inline-approval-resolved")
 
             if is_denied:
-                a_title.set_text("🛡️ 已拒绝执行该敏感操作")
+                a_title.set_text("已拒绝执行该敏感操作")
                 badge.set_text("已拒绝")
             elif not approved_ok:
-                a_title.set_text("🛡️ 审批执行未完成")
+                a_title.set_text("审批执行未完成")
                 badge.set_text("失败")
             elif mode == "session":
-                a_title.set_text("🛡️ 已放行本会话范围 · 已继续会话")
+                a_title.set_text("已放行本会话范围 · 已继续会话")
                 badge.set_text("本会话已放行")
             else:
-                a_title.set_text("🛡️ 敏感权限已批准 · 已继续会话")
+                a_title.set_text("敏感权限已批准 · 已继续会话")
                 badge.set_text("已批准并继续")
 
             cs_id: str | None = fallback_cs_id
@@ -2846,8 +3590,6 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             mode: str,
         ) -> None:
             pa = ui_bundle["pa"]
-            scope_kind, scope_val, _ = extract_approval_scope(pa)
-
             def _worker() -> None:
                 resumed_turn: dict[str, Any] | None = None
                 msg = ""
@@ -2855,98 +3597,14 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 cs_id: str | None = None
                 approved_ok = False
                 try:
-                    if pa.get("approval_id"):
-                        decision_val = "deny" if mode == "deny" else ("session" if mode == "session" else "once")
-                        resume_payload: dict[str, Any] = {
-                            "approval_id": str(pa.get("approval_id") or ""),
-                            "nonce": str(pa.get("nonce") or ""),
-                            "digest": str(pa.get("digest") or ""),
-                            "decision": decision_val,
-                            "scope_kind": scope_kind,
-                            "scope_value": scope_val,
-                            "ttl_minutes": 60,
-                        }
-                        res = call_module_rpc(
-                            "backend_bridge",
-                            "resume_approved_turn",
-                            resume_payload,
-                            timeout=45.0,
-                        )
-                        if res.get("ok") and isinstance(res.get("result"), dict):
-                            resumed_turn = res["result"]
-                            approved_ok = True
-                        else:
-                            err_str = str(res.get("error") or "")
-                            if "unknown action" in err_str.lower():
-                                # Graceful legacy fallback ONLY if backend lacks resume_approved_turn
-                                if mode == "deny":
-                                    call_ui_rpc("deny", {"approval_id": pa["approval_id"]}, timeout=10.0)
-                                    approved_ok = True
-                                    verified_md = "已拒绝执行该敏感操作。"
-                                    msg = "✕ 已拒绝执行"
-                                else:
-                                    if mode == "session":
-                                        try:
-                                            call_module_rpc(
-                                                "execution_hub",
-                                                "grant_session_scope",
-                                                {
-                                                    "scope_kind": scope_kind,
-                                                    "scope_value": scope_val,
-                                                    "ttl_minutes": 60,
-                                                },
-                                                timeout=8.0,
-                                            )
-                                        except Exception:
-                                            pass
-                                    leg = call_ui_rpc(
-                                        "approve",
-                                        {
-                                            "approval_id": pa["approval_id"],
-                                            "nonce": pa.get("nonce", ""),
-                                            "digest": pa.get("digest", ""),
-                                        },
-                                        timeout=25.0,
-                                    )
-                                    if leg.get("ok") and isinstance(leg.get("result"), dict):
-                                        lr = leg["result"]
-                                        approved_ok = True
-                                        verified_md = str(lr.get("assistant_message") or "✓ 已批准并验证执行完成")
-                                        msg = f"✓ {verified_md}"
-                                        csets = lr.get("changeset_ids") or []
-                                        if csets:
-                                            cs_id = str(csets[-1])
-                                    else:
-                                        msg = f"✗ 审批失败: {leg.get('error')}"
-                            else:
-                                msg = f"✗ 审批续接失败: {err_str}"
-                    elif pa.get("app_hint") or pa.get("intent_action"):
-                        if mode == "deny":
-                            approved_ok = True
-                            verified_md = "已按您的指令取消该软件控制操作。"
-                            msg = "✕ 已拒绝执行"
-                        else:
-                            res = call_module_rpc(
-                                "app_adapter",
-                                "translate_and_execute",
-                                {
-                                    "app_hint": pa.get("app_hint", ""),
-                                    "intent_action": pa.get("intent_action", ""),
-                                    "params": pa.get("params") or {},
-                                    "approved": True,
-                                },
-                                timeout=20.0,
-                            )
-                            if res.get("ok") and isinstance(res.get("result"), dict):
-                                approved_ok = True
-                                verified_md = str(res["result"].get("summary") or "✓ 已批准执行")
-                                msg = f"✓ {verified_md}"
-                                cs_id = res["result"].get("changeset_id")
-                            else:
-                                msg = f"✗ 执行失败: {res.get('error') or '未知错误'}"
+                    payload = bound_approval_payload(pa, mode, ui_bundle["session_id"])
+                    res = call_module_rpc("backend_bridge", "resume_approved_turn", payload, timeout=45.0)
+                    rr = res.get("result")
+                    if (res.get("ok") and isinstance(rr, dict)
+                            and rr.get("approval_resolved") == ("denied" if mode == "deny" else "approved")):
+                        resumed_turn, approved_ok = rr, True
                     else:
-                        approved_ok = True
-                        msg = "✕ 已拒绝执行" if mode == "deny" else "✓ 已确认执行"
+                        msg = "审批结果待核验，未改道执行：" + str(res.get("error") or "缺少服务端确认")
                 except Exception as exc:
                     msg = f"✗ 错误: {exc}"
 
@@ -3024,6 +3682,8 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         def on_input_buffer_changed(self, _buf: Gtk.TextBuffer) -> None:
             txt = self._get_input_text()
             self.placeholder_lbl.set_visible(len(txt) == 0)
+            if hasattr(self,"quick_surface"):
+                self.quick_surface.draft_changed()
             if self.suppress_buffer_signal:
                 return
             self.history_cursor = -1
@@ -3031,9 +3691,14 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _update_at_mention_bar(self, txt: str) -> None:
             m = re.search(r"(?:^|\s)@([^\s@]*)$", txt)
-            if not m:
+            if not m or self.incognito:
                 self.mention_bar.set_visible(False)
+                self._mention_active=False
                 return
+            if not getattr(self,"_mention_active",False):
+                self._mention_active=True
+                self.mention_candidates=[]
+                self._refresh_memory_hints_async()
             query = m.group(1).lower()
             matches = [
                 c
@@ -3071,14 +3736,24 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.mem_btn.set_active(False)
             self.input_view.grab_focus()
 
+        def _submit_input(self, btn):
+            if self.composing or self.quick_surface.submit(explicit_send=btn is not None):
+                return
+            self.on_send_or_stop_clicked(btn)
+
         def on_input_key_pressed(self, _ctrl: Any, keyval: int, _keycode: int, state: Any) -> bool:
             ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
             shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
 
+            if self.composing:
+                return False
+            if self.quick_surface.key(keyval):
+                return True
             if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
                 if shift:
                     return False
-                self.on_send_or_stop_clicked(None)
+                if not self.turn_busy:
+                    self._submit_input(None)
                 return True
 
             if keyval == Gdk.KEY_Tab and self.mention_bar.get_visible():
@@ -3107,9 +3782,13 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 return True
 
             if ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
-                self._undo_changeset(self.last_changeset_id)
-                return True
+                return False  # Editing undo belongs to the text buffer.
 
+            if ctrl and keyval in (Gdk.KEY_h, Gdk.KEY_H):
+                qs = getattr(self, "quick_surface", None)
+                anchor = (qs.history_btn if (qs and qs.reading_bar.get_visible()) else (qs.more if (qs and qs.compact) else self.model_pill_btn))
+                self._open_recent_sessions_popover(anchor)
+                return True
             if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
                 self.start_new_session()
                 return True
@@ -3118,9 +3797,24 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def on_window_key_pressed(self, _ctrl: Any, keyval: int, _keycode: int, state: Any) -> bool:
             ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+            if self.composing:
+                return False
+            if ctrl and bool(state & Gdk.ModifierType.SHIFT_MASK) and keyval in (Gdk.KEY_p,Gdk.KEY_P):
+                self._qc_insert_template()
+                return True
+            if ctrl and keyval == Gdk.KEY_period:
+                if self.turn_busy:
+                    self._abort_active_turn()
+                return True
+            if ctrl and keyval == Gdk.KEY_comma:
+                self.quick_surface.show_settings()
+                return True
             if keyval == Gdk.KEY_Escape:
                 if self.voice_recording:
                     self._cancel_voice_recording()
+                    return True
+                if self.quick_surface.candidates.get_visible():
+                    self.quick_surface.hide_choices()
                     return True
                 if self.mention_bar.get_visible():
                     self.mention_bar.set_visible(False)
@@ -3134,18 +3828,24 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 if self.mem_btn.get_active():
                     self.mem_btn.set_active(False)
                     return True
-                if self.turn_busy:
+                if self.quick_surface.escape():
+                    return True
+                if self.layout == "classic" and self.turn_busy:
                     self._abort_active_turn()
                     return True
-                self.win.close()
+                self._hide_window()
                 return True
 
+            if ctrl and keyval in (Gdk.KEY_h, Gdk.KEY_H):
+                qs = getattr(self, "quick_surface", None)
+                anchor = (qs.history_btn if (qs and qs.reading_bar.get_visible()) else (qs.more if (qs and qs.compact) else self.model_pill_btn))
+                self._open_recent_sessions_popover(anchor)
+                return True
             if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
                 self.start_new_session()
                 return True
             if ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
-                self._undo_changeset(self.last_changeset_id)
-                return True
+                return False  # Editing undo belongs to the text buffer.
             return False
 
         def _set_status_dot(self, mode: str) -> None:
@@ -3160,39 +3860,41 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _set_busy_state(self, busy: bool) -> None:
             self.turn_busy = busy
+            if hasattr(self, "quick_surface"):
+                self.quick_surface.sync_shape()
+            self._stopping_id = None
+            self.send_btn.set_sensitive(True)
             if busy:
-                self.send_btn.set_label("■")
+                self.send_btn.set_icon_name("media-playback-stop-symbolic")
                 self.send_btn.remove_css_class("intentos-send-btn")
                 self.send_btn.add_css_class("intentos-stop-btn")
-                self.send_btn.set_tooltip_text("中止当前回合 (Esc)")
+                self.send_btn.set_tooltip_text("停止此回合 (Ctrl+.)")
+                self.send_btn.update_property([Gtk.AccessibleProperty.LABEL], ["停止"])
                 self._set_status_dot("busy")
             else:
-                self.send_btn.set_label("➤")
+                self.send_btn.set_icon_name("go-up-symbolic")
                 self.send_btn.remove_css_class("intentos-stop-btn")
                 self.send_btn.add_css_class("intentos-send-btn")
                 self.send_btn.set_tooltip_text("发送 (Enter)")
+                self.send_btn.update_property([Gtk.AccessibleProperty.LABEL], ["发送"])
                 self._set_status_dot("idle")
 
         def _abort_active_turn(self) -> None:
-            self.active_turn_token += 1
-            self._set_busy_state(False)
-            sid = self.session_id
             tid = getattr(self, "active_turn_id", None)
-            self.active_turn_id = None
-
-            def _cancel_worker() -> None:
-                try:
-                    payload: dict[str, Any] = {"session_id": sid}
-                    if tid:
-                        payload["turn_id"] = tid
-                    call_module_rpc("backend_bridge", "cancel_turn", payload, timeout=4.0)
-                except Exception:
-                    try:
-                        call_ui_rpc("stop_all", None, timeout=4.0)
-                    except Exception:
-                        pass
-
-            threading.Thread(target=_cancel_worker, daemon=True).start()
+            if not self.turn_busy or not tid or getattr(self, "_stopping_id", None) == tid:
+                return
+            self._stopping_id = tid
+            self.send_btn.set_sensitive(False)
+            self.send_btn.set_tooltip_text("正在停止此回合…")
+            def worker():
+                label = cancel_scoped_turn(tid)
+                def finish():
+                    if getattr(self, "_stopping_id", None) == tid:
+                        self.send_btn.set_tooltip_text(label)
+                        self.status_dot.set_tooltip_text(label)
+                    return False
+                GLib.idle_add(finish)
+            threading.Thread(target=worker, daemon=True).start()
 
         def on_send_or_stop_clicked(self, _btn: Any) -> None:
             if self.turn_busy:
@@ -3214,11 +3916,20 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                 if not self.input_history or self.input_history[-1] != text:
                     self.input_history.append(text)
 
+            # A newly submitted question always brings its own live turn into
+            # view, even when the preceding conversation was manually folded.
+            surface = getattr(self,"quick_surface",None)
+            if surface:
+                surface.collapsed_reply = False
+                surface.hide_choices()
+                surface.sync_shape()
             clip_ctx = self.clipboard_context
             self._set_input_text("")
             self._set_clipboard_context("")
             self.mention_bar.set_visible(False)
 
+            self._watch_reading_position()
+            self._follow_chat = True
             self._append_user_bubble(text, bool(clip_ctx))
             placeholder_row = self._append_thinking_placeholder()
 
@@ -3234,57 +3945,29 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             stop_poll = threading.Event()
 
             def _poll_events_worker() -> None:
-                since_seq = 0
-                streamed_preview = ""
-                delay = 0.1
-                while not stop_poll.wait(delay):
-                    if token != self.active_turn_token:
-                        break
+                cursor = TurnPreview(client_turn_id)
+                delay = 0.06
+                while not stop_poll.wait(delay) and token == self.active_turn_token:
                     try:
-                        snap = poll_turn_events_sync(client_turn_id, since_seq)
+                        snap = poll_turn_events_sync(client_turn_id, cursor.seq)
                     except (OSError, ValueError, TimeoutError):
                         snap = {}
                     if stop_poll.is_set() or token != self.active_turn_token:
                         break
-                    gap = snap.get("gap") or since_seq < (snap.get("dropped_before_seq") or 0)
-                    events = snap.get("events") if isinstance(snap.get("events"), list) else []
-                    new_text: str | None = None
-                    for ev in events:
-                        if not isinstance(ev, dict):
-                            continue
-                        seq = int(ev.get("seq") or 0)
-                        if seq <= since_seq:
-                            continue
-                        if gap or seq != since_seq + 1:
-                            gap = True
-                            break
-                        since_seq = seq
-                        ev_name = str(ev.get("event") or "")
-                        if ev_name == "message_delta" and ev.get("delta"):
-                            streamed_preview = (streamed_preview + str(ev["delta"]))[-261:]
-                            new_text = (
-                                f"…{streamed_preview[-260:]}"
-                                if len(streamed_preview) > 260
-                                else streamed_preview
-                            )
-                        elif ev_name == "tool_started" and ev.get("capability_id") and not streamed_preview:
-                            new_text = f"⚡ 正在执行能力 {ev['capability_id']}… (Esc 中止)"
-                        elif ev_name == "progress" and ev.get("detail") and not streamed_preview:
-                            new_text = f"✦ {ev['detail']} (Esc 中止)"
-                    if gap:
-                        new_text = "正在同步完整结果…"
-                    if new_text is not None:
-                        def _apply_lbl(txt_val: str = new_text) -> bool:
-                            lbl_w = getattr(placeholder_row, "_thinking_lbl", None)
-                            if lbl_w is not None and placeholder_row.get_parent() is not None and token == self.active_turn_token:
-                                lbl_w.set_text(txt_val)
-                                self._scroll_to_bottom()
-                            return False
-                        GLib.idle_add(_apply_lbl)
-                    if gap or snap.get("done"):
+                    value = cursor.accept(snap)
+                    if value is not None:
+                        frame.offer(value)
+                    if cursor.done:
                         break
-                    delay = 0.06 if events else min(1.0, delay * 2)
+                    delay = 0.06 if snap.get("events") else min(1.0, delay * 2)
 
+            def draw_preview(value):
+                if (not stop_poll.is_set() and token == self.active_turn_token
+                        and placeholder_row.get_parent() is not None):
+                    placeholder_row._thinking_lbl.set_text(value)
+                    self._scroll_to_bottom()
+
+            frame = LatestFrame(GLib.idle_add, draw_preview)
             threading.Thread(target=_poll_events_worker, daemon=True).start()
 
             def _worker() -> None:
@@ -3318,17 +4001,24 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
                     }
                 finally:
                     stop_poll.set()
-                    if getattr(self, "active_turn_id", None) == client_turn_id:
-                        self.active_turn_id = None
 
                 def _finish() -> bool:
                     if placeholder_row.get_parent() is not None:
                         self.chat_stream.remove(placeholder_row)
                     if token != self.active_turn_token:
                         return False
+                    self.active_turn_id = None
                     self._set_busy_state(False)
                     if not incog and turn_res.get("session_id"):
                         self.session_id = str(turn_res["session_id"])
+                    notifier = getattr(self, "quick_notifications", None)
+                    phase = turn_res.get("task_status")
+                    event = ("approval" if isinstance(turn_res.get("pending_approval"), dict)
+                             else "failed" if phase not in {"cancelled","aborted"} and (not turn_res.get("ok") or phase in {"failed", "error", "recovery_required"})
+                             else "completed" if phase in {"succeeded", "completed"} and turn_res.get("ok")
+                             else None)
+                    if notifier and event and not incog:
+                        notifier.event(client_turn_id, event, hidden=bool(getattr(self,"win",None) and not self.win.get_visible()), private=incog, foreground_error=event=="failed")
                     self._append_assistant_turn(turn_res, text)
                     self._refresh_memory_hints_async()
                     return False
@@ -3418,7 +4108,7 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.voice_recording = False
             self.voice_transcribing = False
             self.mic_btn.remove_css_class("intentos-mic-recording")
-            self.mic_btn.set_label("🎙")
+            self.mic_btn.set_icon_name("audio-input-microphone-symbolic")
             self.mic_btn.set_sensitive(True)
             self.placeholder_lbl.set_text(self.default_placeholder_text)
 
@@ -3614,6 +4304,16 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
             threading.Thread(target=_worker, daemon=True).start()
 
+    if inspect_ui is not None:
+        app = FloatingQuickChatApp()
+        app._load_css()
+        win = Gtk.Window()
+        app.build_ui_onto_window(win,start_workers=False)
+        try:
+            return inspect_ui(app,win)
+        finally:
+            win.destroy()
+
     if smoke_ui:
         app = FloatingQuickChatApp()
         app._load_css()
@@ -3808,7 +4508,20 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
         return 0
 
     app = FloatingQuickChatApp()
-    return app.run(sys.argv[:1])
+    req = activation.parse(sys.argv[1:])
+    args = [sys.argv[0], "--toggle" if req.toggle else "--show"]
+    if req.clipboard_ask or clipboard_ask:
+        args.append("--clipboard-ask")
+    if req.layout:
+        args.append("--layout=" + req.layout)
+    draft = initial_prompt or " ".join(req.text)
+    if draft.strip():
+        try:
+            args.append("--draft=" + activation.stage(draft))
+        except (OSError, ValueError) as exc:
+            print(f"草稿无法安全传递: {exc}", file=sys.stderr)
+            return 2
+    return app.run(args)
 
 
 def run_smoke_rpc() -> int:
@@ -3864,6 +4577,4 @@ if __name__ == "__main__":
     if "--smoke-ui" in sys.argv:
         sys.exit(run_gtk_app(smoke_ui=True))
 
-    is_clip_ask = "--clipboard-ask" in sys.argv
-    extra_args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    sys.exit(run_gtk_app(clipboard_ask=is_clip_ask, initial_prompt=" ".join(extra_args)))
+    sys.exit(run_gtk_app())

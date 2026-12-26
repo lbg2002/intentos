@@ -232,45 +232,11 @@ pub fn discover_user_xdg_and_home_dirs(home: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn merge_discovered_user_dirs(app_cfg: &mut AppConfig, home: &Path) -> bool {
-    let discovered = discover_user_xdg_and_home_dirs(home);
-    let home_str = home.to_string_lossy().to_string();
-    let original = app_cfg.authorized_directories.clone();
-
-    // Keep existing non-home directories first so user customizations stay prioritized
-    let mut merged: Vec<String> = Vec::new();
-    for existing in &app_cfg.authorized_directories {
-        if existing != &home_str && !merged.iter().any(|x| x == existing) {
-            merged.push(existing.clone());
-        }
-    }
-    for dir in discovered {
-        let s = dir.to_string_lossy().to_string();
-        if s != home_str && !merged.iter().any(|x| x == &s) {
-            merged.push(s);
-        }
-    }
-    if !merged.iter().any(|x| x == &home_str) {
-        merged.push(home_str);
-    }
-
-    let changed = merged != original;
-    if changed {
-        app_cfg.authorized_directories = merged;
-    }
-    changed
-}
-
 impl Default for AppConfig {
     fn default() -> Self {
-        let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/home/user".into()));
-        let dirs = discover_user_xdg_and_home_dirs(&home)
-            .into_iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
         Self {
             hotkey: default_hotkey(),
-            authorized_directories: dirs,
+            authorized_directories: Vec::new(),
             allow_simulated_hardware_fallback: true,
             web: WebConfig::default(),
             undo: UndoConfig::default(),
@@ -617,22 +583,13 @@ pub fn load_or_create_configs(paths: &XdgPaths) -> anyhow::Result<(AppConfig, Br
             cfg
         }
     } else {
-        // Real user mode: merge XDG user-dirs + Chinese/English dirs + $HOME even if an older config.toml existed!
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        // Discovery is a UI suggestion, never a grant. Existing explicit values are
+        // preserved verbatim; fresh installations start without filesystem scopes.
         if app_cfg_path.exists() {
             let raw = std::fs::read_to_string(&app_cfg_path)?;
-            let mut cfg: AppConfig = toml::from_str(&raw)?;
-            if merge_discovered_user_dirs(&mut cfg, &home)
-                && let Ok(serialized) = toml::to_string_pretty(&cfg)
-            {
-                let _ = std::fs::write(&app_cfg_path, serialized);
-            }
-            cfg
+            toml::from_str(&raw)?
         } else {
-            let mut cfg = AppConfig::default();
-            merge_discovered_user_dirs(&mut cfg, &home);
+            let cfg = AppConfig::default();
             std::fs::write(&app_cfg_path, toml::to_string_pretty(&cfg)?)?;
             cfg
         }
@@ -684,27 +641,8 @@ XDG_VIDEOS_DIR="$HOME/视频"
         assert!(discovered.contains(&mock_home.join("pydoc")));
         assert_eq!(discovered.last(), Some(&mock_home));
 
-        // Merge into an older English-only config upgrades it with Chinese XDG dirs + home!
-        let mut legacy_cfg = AppConfig {
-            hotkey: default_hotkey(),
-            authorized_directories: vec![
-                mock_home.join("Downloads").to_string_lossy().to_string(),
-                mock_home.join("Documents").to_string_lossy().to_string(),
-            ],
-            allow_simulated_hardware_fallback: true,
-            web: WebConfig::default(),
-            undo: UndoConfig::default(),
-        };
-        assert!(merge_discovered_user_dirs(&mut legacy_cfg, &mock_home));
-        assert!(
-            legacy_cfg
-                .authorized_directories
-                .contains(&mock_home.join("桌面").to_string_lossy().to_string())
-        );
-        assert_eq!(
-            legacy_cfg.authorized_directories.last().map(String::as_str),
-            Some(mock_home.to_string_lossy().as_ref())
-        );
+        // Suggested directories never grant access by themselves.
+        assert!(AppConfig::default().authorized_directories.is_empty());
 
         // Hermetic custom_base mode MUST NOT leak real $HOME into test authorized_directories
         let isolated = TempDir::new().unwrap();

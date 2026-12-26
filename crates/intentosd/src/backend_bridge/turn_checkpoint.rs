@@ -643,6 +643,12 @@ impl TurnBudgetTracker {
 /// read caches upon state mutation, and prevents fallback side-effect replay!
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnEffectLedger {
+    /// Only the live dispatcher may bind a recipient to a verified source chain.
+    #[serde(skip)]
+    pub(crate) outbound_target: Option<String>,
+    /// Version marker for persisted checkpoints; absent on legacy transcripts.
+    #[serde(default)]
+    pub(crate) verified_history_source: bool,
     pub turn_id: String,
     next_step_seq: usize,
     #[serde(default)]
@@ -694,6 +700,8 @@ impl TurnEffectLedger {
     pub fn new(turn_id: impl Into<String>) -> Self {
         Self {
             turn_id: turn_id.into(),
+            outbound_target: None,
+            verified_history_source: false,
             next_step_seq: 0,
             state_epoch: 0,
             records: Vec::new(),
@@ -2057,14 +2065,30 @@ pub fn poll_turn_events(payload: &Value) -> Value {
         .unwrap_or(0);
 
     let now = Instant::now();
-    let (bus_opt, lifecycle_opt) = {
+    let (bus_opt, lifecycle_opt, result) = {
         let mut reg = turn_registry().lock().unwrap();
         let bus = reg.find_event_bus(turn_id, session_id, now);
         let lc = bus
             .as_ref()
             .and_then(|b| reg.lifecycle_state(&b.turn_id, now))
             .or_else(|| turn_id.and_then(|t| reg.lifecycle_state(t, now)));
-        (bus, lc)
+        // A receipt is read-only recovery of an already completed standard
+        // turn, never a resubmission. Require BOTH exact identifiers. Private/
+        // ephemeral turns never gain durable or replayable answer storage.
+        let result = match (turn_id, session_id) {
+            (Some(t), Some(s)) => reg
+                .completed
+                .iter()
+                .rev()
+                .find(|entry| {
+                    entry.identity.turn_id == t
+                        && entry.identity.session_id == s
+                        && entry.identity.privacy.allows_replay_cache()
+                })
+                .map(|entry| entry.result.clone()),
+            _ => None,
+        };
+        (bus, lc, result)
     };
 
     if let Some(bus) = bus_opt {
@@ -2080,6 +2104,7 @@ pub fn poll_turn_events(payload: &Value) -> Value {
             "done": snap.done,
             "lifecycle_state": lifecycle_opt,
             "task_status": snap.task_status,
+            "result": result,
             "events": snap.events,
         });
     }
@@ -2102,6 +2127,7 @@ pub fn poll_turn_events(payload: &Value) -> Value {
         "done": is_known_terminal,
         "lifecycle_state": lifecycle_opt,
         "task_status": Value::Null,
+        "result": result,
         "events": [],
     })
 }
@@ -2174,9 +2200,7 @@ pub(crate) fn complete_turn(turn_id: &str, result: Value, cache_for_replay: bool
 
 pub fn cancel_turn(core: &IntentOsCore, payload: &Value) -> Value {
     let target_turn_id = payload.get("turn_id").and_then(|v| v.as_str());
-    let target_session_id = payload.get("session_id").and_then(|v| v.as_str());
     let now = Instant::now();
-
     if let Some(tid) = target_turn_id.map(str::trim).filter(|s| !s.is_empty()) {
         let mut task_to_cancel: Option<String> = None;
         let response = {
@@ -2241,66 +2265,8 @@ pub fn cancel_turn(core: &IntentOsCore, payload: &Value) -> Value {
         return response;
     }
 
-    // Cancel by `session_id` or latest active turn
-    let mut task_to_cancel: Option<String> = None;
-    let cancelled_info = {
-        let mut reg = turn_registry().lock().unwrap();
-        reg.evict_expired(now);
-        let target_key =
-            if let Some(sid) = target_session_id.map(str::trim).filter(|s| !s.is_empty()) {
-                reg.active
-                    .iter()
-                    .find(|(_, e)| {
-                        e.handle.session_id.as_deref() == Some(sid)
-                            || e.handle.identity.session_id == sid
-                    })
-                    .map(|(k, _)| k.clone())
-            } else {
-                reg.active
-                    .iter()
-                    .max_by_key(|(_, e)| e.handle.started_at)
-                    .map(|(k, _)| k.clone())
-            };
-
-        if let Some(tid) = target_key
-            && let Some(active_entry) = reg.active.remove(&tid)
-        {
-            let first_cancel = active_entry.handle.cancel();
-            reg.retain_event_bus(&active_entry.handle, now);
-            task_to_cancel = active_entry.handle.task_id.lock().unwrap().clone();
-            reg.push_cancelled_entry(CancelledTurnEntry {
-                turn_id: tid.clone(),
-                instance_seq: Some(active_entry.instance_seq),
-                identity: Some(active_entry.handle.identity.clone()),
-                cancelled_at: now,
-            });
-            Some((tid, first_cancel))
-        } else {
-            None
-        }
-    };
-
-    if let Some(ref task_id) = task_to_cancel {
-        core.gateway.cancel_task_leases(task_id);
-    }
-
-    if let Some((tid, first_cancel)) = cancelled_info {
-        json!({
-            "ok": true,
-            "turn_id": tid,
-            "status": if first_cancel { "cancelled" } else { "already_cancelled" },
-            "was_running": first_cancel,
-            "idempotent": !first_cancel,
-        })
-    } else {
-        json!({
-            "ok": true,
-            "turn_id": Value::Null,
-            "status": "idle",
-            "was_running": false,
-            "idempotent": true,
-        })
-    }
+    // There may be several tasks in a session: neither "latest" nor a session is an identity.
+    json!({"ok": false, "status": "missing_target"})
 }
 
 pub(crate) fn build_cancelled_turn_response(
@@ -2686,6 +2652,93 @@ fn suspended_approval_turns() -> &'static Mutex<HashMap<String, SuspendedTurnChe
     SUSPENDED_APPROVAL_TURNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Read only the identity needed for adjudication; invalid requests must not consume a checkpoint.
+pub fn pending_binding(id: &str) -> Option<(String, PendingApproval)> {
+    suspended_approval_turns()
+        .lock()
+        .unwrap()
+        .get(id)
+        .map(|c| (c.session.session_id.clone(), c.pending_approval.clone()))
+}
+
+pub fn validate_quick_approval(
+    pa: &PendingApproval,
+    sid: &str,
+    payload: &Value,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        matches!(
+            payload
+                .get("decision")
+                .or_else(|| payload.get("mode"))
+                .and_then(Value::as_str),
+            Some("once" | "approve" | "deny" | "reject" | "cancel" | "scope" | "session")
+        ),
+        "需要明确的审批决定"
+    );
+    anyhow::ensure!(
+        !sid.is_empty() && payload["session_id"].as_str() == Some(sid),
+        "session_id 不匹配"
+    );
+    anyhow::ensure!(
+        payload["digest"].as_str() == Some(pa.digest.as_str()) && !pa.digest.is_empty(),
+        "approval_digest 不匹配"
+    );
+    anyhow::ensure!(
+        payload["nonce"].as_str() == Some(pa.nonce.as_str()) && !pa.nonce.is_empty(),
+        "审批 nonce 不匹配"
+    );
+    anyhow::ensure!(pa.expires_at >= Utc::now(), "审批已过期");
+    anyhow::ensure!(
+        pa.digest == PendingApproval::compute_digest(&pa.capability_id, &pa.arguments),
+        "审批原始参数已变化"
+    );
+    let kind = payload["scope_kind"].as_str();
+    let value = payload["scope_value"].as_str();
+    if kind.is_some() || value.is_some() {
+        anyhow::ensure!(
+            kind.is_some()
+                && value.is_some()
+                && extract_approval_grant_target(kind, value, Some(pa))
+                    == extract_approval_grant_target(None, None, Some(pa)),
+            "审批作用域不匹配"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod qc_approval_gate_tests {
+    use super::*;
+    #[test]
+    fn requires_original_session_scope_credentials_and_live_expiry() {
+        let args = json!({});
+        let mut pa = PendingApproval {
+            approval_id: "a".into(),
+            task_id: "t".into(),
+            capability_id: "mock.read".into(),
+            arguments: args.clone(),
+            summary: String::new(),
+            diff_preview: String::new(),
+            effects: vec![],
+            reversible: false,
+            nonce: "nonce".into(),
+            digest: PendingApproval::compute_digest("mock.read", &args),
+            created_at: Utc::now(),
+            expires_at: Utc::now() + chrono::Duration::minutes(1),
+        };
+        let valid = json!({"decision":"once","session_id":"s","nonce":pa.nonce,"digest":pa.digest});
+        assert!(validate_quick_approval(&pa, "s", &valid).is_ok());
+        for key in ["decision", "session_id", "nonce", "digest", "scope_value"] {
+            let mut bad = valid.clone();
+            bad[key] = json!("different");
+            assert!(validate_quick_approval(&pa, "s", &bad).is_err());
+        }
+        pa.expires_at = Utc::now() - chrono::Duration::seconds(1);
+        assert!(validate_quick_approval(&pa, "s", &valid).is_err());
+    }
+}
+
 fn insert_in_memory_suspended_checkpoint(cp: SuspendedTurnCheckpoint) {
     let mut map = suspended_approval_turns().lock().unwrap();
     let now = Instant::now();
@@ -2733,19 +2786,48 @@ pub fn save_suspended_checkpoint(mut cp: SuspendedTurnCheckpoint) {
     insert_in_memory_suspended_checkpoint(cp);
 }
 
-pub fn take_suspended_checkpoint(approval_id: &str) -> Option<SuspendedTurnCheckpoint> {
-    let removed = {
-        let mut map = suspended_approval_turns().lock().unwrap();
-        let now = Instant::now();
-        map.retain(|_, v| now.duration_since(v.created_at_instant) <= SUSPENDED_CHECKPOINT_TTL);
-        map.remove(approval_id)
-    };
-    if let Some(ref cp) = removed
+static APPROVAL_CLAIMS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+pub struct ApprovalClaim(String);
+impl ApprovalClaim {
+    pub fn start(id: &str) -> anyhow::Result<Self> {
+        let mut claims = APPROVAL_CLAIMS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap();
+        anyhow::ensure!(claims.insert(id.to_owned()), "该审批已在处理中");
+        Ok(Self(id.to_owned()))
+    }
+}
+impl Drop for ApprovalClaim {
+    fn drop(&mut self) {
+        if let Some(lock) = APPROVAL_CLAIMS.get() {
+            lock.lock().unwrap().remove(&self.0);
+        }
+    }
+}
+
+pub fn take_suspended_checkpoint(
+    approval_id: &str,
+) -> anyhow::Result<Option<SuspendedTurnCheckpoint>> {
+    let mut map = suspended_approval_turns().lock().unwrap();
+    let now = Instant::now();
+    map.retain(|_, v| now.duration_since(v.created_at_instant) <= SUSPENDED_CHECKPOINT_TTL);
+    if let Some(cp) = map.get(approval_id)
+        && !cp.incognito
+        && cp.effect_ledger.privacy().allows_memory_write()
         && let Some(db) = cp.effect_ledger.state_db()
     {
-        let _ = db.delete_suspended_checkpoint_row(approval_id);
+        let row = db
+            .get_suspended_checkpoint_row(approval_id)?
+            .ok_or_else(|| anyhow::anyhow!("审批未持久化或已被消费，未执行"))?;
+        anyhow::ensure!(
+            row.session_id == cp.session.session_id
+                && row.approval_digest == cp.pending_approval.digest
+                && db.consume_suspended_checkpoint(approval_id, &row.checkpoint_json)?,
+            "无法确认消费，未执行"
+        );
     }
-    removed
+    Ok(map.remove(approval_id))
 }
 
 /// Clear in-memory suspended approval checkpoints (used in daemon restart simulation tests).
@@ -2999,7 +3081,11 @@ pub fn load_and_verify_persisted_checkpoint(
         PrivacySessionPolicy::Standard,
     );
 
-    core.state_db.delete_suspended_checkpoint_row(approval_id)?;
+    anyhow::ensure!(
+        core.state_db
+            .consume_suspended_checkpoint(approval_id, &row.checkpoint_json)?,
+        "审批检查点已消费或改变，未执行"
+    );
     Ok(cp)
 }
 
@@ -3007,7 +3093,7 @@ pub fn load_and_verify_persisted_checkpoint(
 ///
 /// Strictly re-verifies `session_id`, `approval_digest` (`digest`), optional `nonce`,
 /// non-expired `expires_at`, `target_scope`, and `PolicyEngine` scope before executing!
-pub async fn resume_persisted_checkpoint_across_restart(
+pub(super) async fn resume_persisted_checkpoint_across_restart(
     core: &IntentOsCore,
     payload: &Value,
     opts: &DiscoveryOptions,
@@ -3024,7 +3110,7 @@ pub async fn resume_persisted_checkpoint_across_restart(
         .get("decision")
         .or_else(|| payload.get("mode"))
         .and_then(|v| v.as_str())
-        .unwrap_or("once")
+        .ok_or_else(|| anyhow::anyhow!("需要明确的审批决定"))?
         .trim()
         .to_ascii_lowercase();
     let decision = match raw_decision.as_str() {
@@ -3075,6 +3161,15 @@ pub async fn resume_persisted_checkpoint_across_restart(
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     );
 
+    {
+        let row = core
+            .state_db
+            .get_suspended_checkpoint_row(&approval_id)?
+            .ok_or_else(|| anyhow::anyhow!("持久化审批检查点不存在或已被消费"))?;
+        let dto: PersistedCheckpointDto = serde_json::from_str(&row.checkpoint_json)?;
+        let cp = dto.into_checkpoint();
+        validate_quick_approval(&cp.pending_approval, &row.session_id, payload)?;
+    }
     if decision == "deny" {
         let row = core
             .state_db
@@ -3086,7 +3181,11 @@ pub async fn resume_persisted_checkpoint_across_restart(
         let dto: Option<PersistedCheckpointDto> = serde_json::from_str(&row.checkpoint_json).ok();
         let cp = dto.map(|d| d.into_checkpoint());
         let pa_ref = cp.as_ref().map(|c| c.pending_approval.clone());
-        let _ = core.state_db.delete_suspended_checkpoint_row(&approval_id);
+        anyhow::ensure!(
+            core.state_db
+                .consume_suspended_checkpoint(&approval_id, &row.checkpoint_json)?,
+            "审批检查点已消费或改变，未执行"
+        );
         if let Some(ref c) = cp
             && let Some(ref prep_step_id) = c.effect_ledger.pending_approval_step_id
             && let Ok(Some(mut step_row)) = core
@@ -3144,19 +3243,6 @@ pub async fn resume_persisted_checkpoint_across_restart(
             "任务 '{}' 存在未确认副作用或处于 recovery_required 状态，已阻止自动恢复执行",
             cp.task_id
         );
-    }
-
-    if matches!(decision, "session" | "scope")
-        && let Some((sk, sv)) = extract_approval_grant_target(
-            req_scope_kind,
-            req_scope_value,
-            Some(&cp.pending_approval),
-        )
-    {
-        let grant_out = core.policy.add_session_grant(&sk, &sv, ttl_minutes);
-        if grant_out.get("rejected").and_then(|v| v.as_bool()) == Some(true) {
-            anyhow::bail!("会话授权作用域被安全策略拒绝: {}", sv);
-        }
     }
 
     // Transition step `Prepared -> Executing` in SQLite before running the approved OS action
@@ -3268,6 +3354,14 @@ pub async fn resume_persisted_checkpoint_across_restart(
         }
     };
 
+    if matches!(decision, "session" | "scope")
+        && res.status == ExecutionStatus::Exited
+        && res.verification.state == intentos_protocol::VerificationState::Passed
+        && let Some((sk, sv)) = extract_approval_grant_target(None, None, Some(&pa))
+    {
+        core.policy
+            .add_quick_chat_grant(&cp.session.session_id, &pa, &sk, &sv, ttl_minutes);
+    }
     let mut approved_changeset_ids = cp.effect_ledger.committed_changeset_ids();
     if let Some(ref csid) = res.changeset_id
         && !approved_changeset_ids.contains(csid)
@@ -3410,8 +3504,24 @@ pub(crate) async fn resume_suspended_checkpoint_and_finalize(
         opts.clone()
     };
 
-    let dialect = cp.dialect.clone();
-    let outcome = match dialect {
+    // Authorization permits the one operation, not re-disclosure of an old
+    // model transcript. Finish the approved local step without contacting any
+    // provider when the checkpoint has sensitive or unverified history.
+    let private_or_legacy = !cp.effect_ledger.verified_history_source
+        || cp.data_class != DataClass::Public || !cp.memory_hits.is_empty()
+        || cp.memory_dot.is_some() || cp.extra_blocks.iter().any(|b| !b.content.is_empty()
+            && b.data_class != DataClass::Public);
+    let outcome = if private_or_legacy {
+        if !cp.remaining_tool_calls.is_empty() {
+            cp.effect_ledger.budget_skipped_steps.push("为保护旧上下文，未续接排队操作；请重新提出。".into());
+        }
+        crate::backend_bridge::broker_bridge::finalize_completed_turn_outcome(
+            core,&cp.active,BackendExecutionMode::OfflineCore,&cp.task_id,&cp.session,
+            &cp.user_text,cp.incognito,cp.taints.clone(),cp.data_class,
+            format!("已处理获批步骤：{}。为保护此前的私密或旧版上下文，未向模型重新发送内容，也未继续排队的操作；如需继续，请重新提出。",step.message),
+            &mut cp.effect_ledger,
+        )
+    } else { match cp.dialect.clone() {
         SuspendedDialectState::OpenAi { messages, tools } => {
             continue_resumed_openai_turn(
                 core,
@@ -3474,7 +3584,7 @@ pub(crate) async fn resume_suspended_checkpoint_and_finalize(
             )
             .await?
         }
-    };
+    }};
 
     if outcome.pending_approval.is_none() {
         cp.effect_ledger.budget_tracker.finish_active_execution();
@@ -3761,7 +3871,7 @@ pub(crate) fn build_denied_resume_response(
     checkpoint: Option<SuspendedTurnCheckpoint>,
 ) -> anyhow::Result<Value> {
     let _ = core.state_db.delete_suspended_checkpoint_row(approval_id);
-    let denied_task = core.deny_pending(approval_id).ok();
+    let denied_task = core.deny_pending_after_binding(approval_id).ok();
     let cap_id = pa_ref
         .as_ref()
         .map(|p| p.capability_id.clone())
@@ -3996,6 +4106,43 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::Barrier;
+
+    #[test]
+    fn qc_receipt_requires_exact_turn_and_owner_without_resubmission() {
+        for privacy in [
+            PrivacySessionPolicy::Standard,
+            PrivacySessionPolicy::StrictIsolated,
+            PrivacySessionPolicy::EphemeralReadOnly,
+        ] {
+            let id = format!("qc_receipt_{}", uuid::Uuid::new_v4().simple());
+            let identity = TurnIdentity::from_request(
+                &id,
+                Some("synthetic_owner"),
+                "synthetic",
+                None,
+                true,
+                "fixture",
+                "managed_broker_tools",
+                privacy,
+            );
+            let TurnRegistrationOutcome::Started(handle) = register_or_join_turn(identity) else {
+                panic!("unexpected prior turn");
+            };
+            let reply = json!({"status":"completed","reply_markdown":"synthetic answer","session_id":"synthetic_owner"});
+            assert!(complete_turn_atomic(&handle, reply.clone(), true));
+            let good = poll_turn_events(&json!({"turn_id":id,"session_id":"synthetic_owner"}));
+            if privacy == PrivacySessionPolicy::Standard {
+                assert_eq!(good["result"], reply);
+            } else {
+                assert!(good["result"].is_null());
+            }
+            assert!(
+                poll_turn_events(&json!({"turn_id":id,"session_id":"other"}))["result"].is_null()
+            );
+            assert!(poll_turn_events(&json!({"turn_id":id}))["result"].is_null());
+            assert!(poll_turn_events(&json!({"session_id":"synthetic_owner"}))["result"].is_null());
+        }
+    }
 
     #[tokio::test]
     async fn h01_ten_concurrent_identical_turn_requests_execute_side_effect_once() {
@@ -4626,7 +4773,7 @@ mod tests {
             &json!({
                 "approval_id": approval_id,
                 "session_id": "ses_h03_restart_owner",
-                "digest": valid_digest,
+                "digest": valid_digest, "nonce": valid_nonce,
                 "decision": "session",
                 "scope_kind": "directory",
                 "scope_value": "/etc"
@@ -4671,7 +4818,7 @@ mod tests {
                 &json!({
                     "approval_id": "apr_poisoned_ssh",
                     "session_id": "ses_h03_restart_owner",
-                    "digest": forbidden_digest,
+                    "digest": forbidden_digest, "nonce": valid_nonce,
                     "decision": "once"
                 }),
                 &offline_opts,

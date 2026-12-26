@@ -1,0 +1,457 @@
+#!/usr/bin/python3
+"""Opt-in local migration: bounded read-only source preview; transactional import or guarded undo."""
+import argparse
+from contextlib import contextmanager, closing
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+import uuid
+from urllib.parse import quote
+
+SAFE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}\Z")
+FLAGS = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+MAX_FILE, MAX_RECORD, MAX_ROWS, MAX_DIR = 24 << 20, 2 << 20, 32_000, 8192
+FILES = ("meta.json", "archive.jsonl", "messages.jsonl", "rewound.jsonl", "corrupt.jsonl")
+KNOWN = set("role content text id ts createdAt revision turnId replyTo status modelId backend displayText archiveKind archivedAt endpoint partial finishReason memoryReferences memoryReason taskChoices taskProgress attachments thinking toolCalls toolResult errorMessage modelSignature contextSignature rewoundAt rewindFromMessageId rewindRevision".split())
+
+class Problem(ValueError):
+    pass
+
+def require(ok, msg):
+    if not ok: raise Problem(msg)
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+@contextmanager
+def directory(path):
+    p = Path(path).absolute()
+    require(".." not in p.parts, "目录包含越界路径")
+    fd = os.open("/", FLAGS | os.O_DIRECTORY)
+    try:
+        for part in p.parts[1:]:
+            new = os.open(part, FLAGS | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd); fd = new
+        s = os.fstat(fd)
+        require(s.st_uid == os.getuid() and not s.st_mode & 0o022, "该目录不属于当前用户或允许他人写入")
+        yield fd
+    finally:
+        os.close(fd)
+
+def snapshot(fd, name, limit=MAX_FILE):
+    try: f = os.open(name, FLAGS | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError: return None
+    with os.fdopen(f, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        require(stat.S_ISREG(before.st_mode) and before.st_uid == os.getuid() and
+                not before.st_mode & 0o022 and before.st_nlink == 1, "非普通私有来源或硬链接")
+        require(before.st_size <= limit, "文件过大，请先在旧客户端导出选定会话")
+        b = stream.read(limit + 1)
+        after = os.fstat(stream.fileno())
+        require(len(b) == before.st_size and (before.st_mtime_ns,before.st_ctime_ns) ==
+                (after.st_mtime_ns,after.st_ctime_ns), "源文件变化，请重新预览")
+        return b
+
+def safe_id(x):
+    require(isinstance(x, str) and SAFE_ID.fullmatch(x), "不安全的会话/项目 ID")
+    return x
+
+def ids(root):
+    with directory(root) as fd, os.scandir(fd) as it:
+        valid = set(); ignored = 0
+        for i, ent in enumerate(it):
+            require(i < MAX_DIR, "来源目录过大，请用 --session 限定")
+            name = ent.name
+            if SAFE_ID.fullmatch(name) and ent.is_dir(follow_symlinks=False): valid.add(name)
+            elif name.endswith(".qc.json") and SAFE_ID.fullmatch(name[:-8]) and ent.is_file(follow_symlinks=False): valid.add(name[:-8])
+            else: ignored += 1
+    return sorted(valid), ignored
+
+def stamp(raw):
+    ts = raw.get("createdAt")
+    try:
+        if isinstance(ts,str) and len(ts)<=48:
+            parsed = dt.datetime.fromisoformat(ts.replace("Z","+00:00"))
+            if parsed.tzinfo is not None: return parsed.astimezone(dt.timezone.utc).isoformat()
+        ms = raw.get("ts", ts)
+        if isinstance(ms,(int,float)) and 0 < ms < 253402300799000:
+            return dt.datetime.fromtimestamp(ms/1000,dt.timezone.utc).isoformat()
+    except (ValueError,OverflowError,OSError): pass
+    return None
+
+def decode_session(root, sid):
+    safe_id(sid)
+    require(not sid.startswith(("incog_","ephemeral_ro_")), "不导入无痕会话")
+    notes = {k:0 for k in ("invalid","overlap","conflict","ignored_rows","detached","unmapped_fields","unknown_time","quarantined_files","legacy_shadowed")}
+    rows, keys, shapes, anonymous_sections = [], {}, [], {}
+    def consume(raw, section, ordinal):
+        if not isinstance(raw,dict):
+            notes["invalid"]+=1; return
+        notes["unmapped_fields"] += len(set(raw)-KNOWN)
+        role=raw.get("role")
+        # Tools, prompts, traces, permissions and credentials are never interpreted/imported.
+        if role not in ("user","assistant") or raw.get("archiveKind")=="rewound_branch":
+            notes["ignored_rows"]+=1; return
+        content = raw.get("content", raw.get("text"))
+        if isinstance(content,list):
+            txt = [b["text"] for b in content if isinstance(b,dict) and b.get("type")=="text" and isinstance(b.get("text"),str)]
+            notes["detached"] += len(content)-len(txt); content="\n".join(txt)
+        if raw.get("attachments"): notes["detached"]+=1
+        if not isinstance(content,str) or not content.strip(): notes["ignored_rows"]+=1; return
+        # Reject unpaired UTF-16 surrogates from invalid JSON strings before SQLite.
+        try: content.encode("utf-8")
+        except UnicodeEncodeError: notes["invalid"]+=1; return
+        timestamp=stamp(raw)
+        if timestamp is None: notes["unknown_time"]+=1
+        shape=digest([role, timestamp, content])
+        key=raw.get("id")
+        if not isinstance(key,str) or not key or len(key)>300:
+            # Identical user messages without IDs remain distinct. Do not guess across files.
+            old_section=anonymous_sections.setdefault(shape,section)
+            if old_section!=section:
+                # Identical no-ID archive/hot observations are ambiguous, not automatically duplicates.
+                notes["conflict"]+=1; return
+            key="pos:" + digest([section, ordinal, shape])
+        else: key="id:" + digest(key)
+        if key in keys:
+            if keys[key]==shape: notes["overlap"]+=1
+            else: notes["conflict"]+=1
+            return
+        keys[key]=shape; shapes.append([key,shape]); rows.append([key, role, content, timestamp])
+        require(len(rows)<=MAX_ROWS,"会话记录数超出上限")
+    with directory(root) as top:
+        # Identify the verified *open directory*, not the caller-supplied path.
+        # Moving the same directory preserves identity; copying it creates another
+        # source namespace. No paths/devices/inodes are exposed in the history.
+        root_stat=os.fstat(top)
+        namespace=digest(["gnome-quick-chat/sessions",root_stat.st_dev,root_stat.st_ino])
+        legacy = None
+        try: f=os.open(sid, FLAGS | os.O_DIRECTORY, dir_fd=top)
+        except FileNotFoundError: f=None
+        if f is not None:
+            try:
+                st=os.fstat(f)
+                require(st.st_uid==os.getuid() and not st.st_mode & 0o022,"会话目录不安全")
+                signature = []
+                for name in FILES:
+                    try: s=os.stat(name,dir_fd=f,follow_symlinks=False)
+                    except FileNotFoundError: signature.append(None); continue
+                    signature.append((s.st_dev,s.st_ino,s.st_size,s.st_ctime_ns))
+                    require(stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and not s.st_mode & 0o022 and s.st_nlink==1,"拒绝非普通或不安全的输入文件")
+                    if name in ("rewound.jsonl","corrupt.jsonl"):
+                        notes["quarantined_files"]+=1; continue
+                    data=snapshot(f,name,1<<20 if name=="meta.json" else MAX_FILE)
+                    if name=="meta.json":
+                        try:
+                            meta=json.loads(data)
+                            if not isinstance(meta,dict): raise ValueError()
+                        except (ValueError,UnicodeError,RecursionError):
+                            # A corrupt manifest may hide privacy/ephemeral flags.
+                            raise Problem("元数据损坏；此会话暂不导入") from None
+                        require(not any(meta.get(k) is True for k in ("incognito","ephemeral","private")), "不导入无痕会话")
+                        continue
+                    for n,line in enumerate(io.BytesIO(data)):
+                        require(n < 2*MAX_ROWS, "源文件行数过多")
+                        if not line.strip(): continue
+                        if len(line)>MAX_RECORD: notes["invalid"]+=1; continue
+                        try: raw=json.loads(line)
+                        except (ValueError,UnicodeError,RecursionError): notes["invalid"]+=1; continue
+                        consume(raw,name,n)
+                # All touched files must still match the initial view.
+                for name,old in zip(FILES,signature):
+                    try: s=os.stat(name,dir_fd=f,follow_symlinks=False); new=(s.st_dev,s.st_ino,s.st_size,s.st_ctime_ns)
+                    except FileNotFoundError: new=None
+                    require(old==new,"来源正在写入，请稍后重试")
+                if signature[1] is None and signature[2] is None:
+                    legacy=snapshot(top,sid+".qc.json")
+                else:
+                    try: os.stat(sid+".qc.json",dir_fd=top,follow_symlinks=False); notes["legacy_shadowed"]+=1
+                    except FileNotFoundError: pass
+            finally: os.close(f)
+        else:
+            legacy=snapshot(top,sid+".qc.json"); require(legacy is not None,"来源会话不存在")
+        if legacy is not None:
+            obj=json.loads(legacy)
+            require(isinstance(obj,dict) and isinstance(obj.get("messages"),list),"旧会话格式无效")
+            require(not any(obj.get(k) is True for k in ("incognito","ephemeral","private")), "不导入无痕会话")
+            require(len(obj["messages"])<=MAX_ROWS,"旧会话过长")
+            for n,r in enumerate(obj["messages"]): consume(r,"legacy",n)
+    return rows,notes,namespace,digest([namespace,sid,shapes,notes])
+
+def timestamp_now(): return dt.datetime.now(dt.timezone.utc).isoformat()
+def epoch(value): return int(dt.datetime.fromisoformat(value).timestamp())
+
+def scrub(rows):
+    # The exact same Rust SensitiveDataGuard as ordinary history; fail closed if unavailable.
+    # Do not execute a random PATH entry with raw history on its stdin.
+    candidates = [Path(__file__).absolute().with_name("intentos-import-redact"),
+                  Path(__file__).resolve().with_name("intentos-import-redact"),
+                  Path.home()/".local/bin/intentos-import-redact",
+                  Path("/usr/bin/intentos-import-redact"), Path("/usr/local/bin/intentos-import-redact")]
+    helper = None
+    for candidate in candidates:
+        try:
+            real=candidate.resolve(strict=True); st=real.stat()
+            parent=real.parent.stat()
+            if (stat.S_ISREG(st.st_mode) and st.st_uid in (0,os.getuid())
+                and parent.st_uid in (0,os.getuid()) and not (st.st_mode|parent.st_mode)&0o022
+                and os.access(real,os.X_OK)):
+                helper=real; break
+        except OSError: pass
+    require(helper, "缺少安全安装的本版核心脱敏组件；未导入")
+    try:
+        result=subprocess.run([str(helper)],input=json.dumps([r[2] for r in rows],ensure_ascii=False).encode(),capture_output=True,timeout=45)
+        require(result.returncode==0,"核心脱敏失败")
+        clean=json.loads(result.stdout)
+        require(isinstance(clean,list) and len(clean)==len(rows) and all(isinstance(x,str) for x in clean),"脱敏返回不完整")
+        for r,c in zip(rows,clean): r[2]=c
+    except (OSError,ValueError,subprocess.TimeoutExpired) as e: raise Problem("核心脱敏失败；未写入") from e
+
+def open_db(path):
+    require(path.is_absolute(),"请明确指定绝对数据库路径")
+    with directory(path.parent) as fd:
+        s=os.stat(path.name,dir_fd=fd,follow_symlinks=False)
+        require(stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and not s.st_mode&0o022 and s.st_nlink==1,"目标数据库不安全")
+    con=sqlite3.connect("file:"+quote(str(path))+"?mode=rw",uri=True,timeout=3,isolation_level=None)
+    con.execute("PRAGMA foreign_keys=ON")
+    if not {"chat_sessions","chat_messages","schema_meta","qc_archive_sessions","qc_archive_messages"} <= {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+        con.close(); raise Problem("指定的库不支持隔离归档，请先打开新版 IntentOS")
+    return con
+
+def ensure_backup(con, path, batch):
+    backup = path.parent / ("memory_hub.before-qc-"+batch+".sqlite3")
+    need=max(path.stat().st_size, con.execute("pragma page_count").fetchone()[0]*con.execute("pragma page_size").fetchone()[0])
+    require(shutil.disk_usage(path.parent).free>need*2+(4<<20),"可用空间不足，未导入")
+    fd=os.open(backup,os.O_WRONLY|os.O_EXCL|os.O_CREAT|os.O_NOFOLLOW,0o600); os.close(fd)
+    try:
+        with closing(sqlite3.connect(backup)) as dst:
+            deadline=time.monotonic()+20
+            def budget(*args): require(time.monotonic()<deadline,"备份超时，请稍后再试")
+            con.backup(dst,pages=256,progress=budget,sleep=.05)
+            require(dst.execute("pragma quick_check").fetchone()==("ok",),"备份校验未通过")
+    except BaseException:
+        # The migration created this uncommitted empty/incomplete temp backup exclusively.
+        backup.unlink(missing_ok=True); raise
+    return backup
+
+def tables(c):
+    c.execute("CREATE TABLE IF NOT EXISTS qc_migration_batches (batch TEXT PRIMARY KEY,project TEXT NOT NULL, target TEXT NOT NULL, created_session INTEGER NOT NULL, original_title TEXT NOT NULL, header_guard TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS qc_migration_rows (mid TEXT PRIMARY KEY, batch TEXT NOT NULL, fingerprint TEXT NOT NULL, anon_shape TEXT, origin_key TEXT NOT NULL)")
+    c.execute("CREATE INDEX IF NOT EXISTS qc_migration_rows_batch ON qc_migration_rows(batch)")
+
+def row_fp(sqlrow): return digest(list(sqlrow))
+SQLROW = "id,session_id,role,content,created_at,created_epoch,thinking,trace_dots_json,tool_steps_json,mentioned_entities_json"
+def session_guard(c,sid):
+    return c.execute("SELECT title,summary,pinned,last_message_preview,created_at FROM qc_archive_sessions WHERE session_id=?",(sid,)).fetchone()
+
+def target_token(preview,project,path):
+    s=path.lstat()
+    require(stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and s.st_nlink==1,"目标不安全")
+    return digest([preview,project,str(path),s.st_dev,s.st_ino])
+
+def apply(path,sid,project,rows,namespace,preview,confirmation):
+    token=target_token(preview,project,path)
+    require(token==confirmation,"预览失效，目标或内容已变化")
+    require(rows,"没有可导入的正文")
+    scrub(rows)
+    target="qcimport-"+digest([namespace,project,sid])[:40]; batch=uuid.uuid4().hex
+    with closing(open_db(path)) as c:
+        backup=ensure_backup(c,path,batch)
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            tables(c)
+            # A pre-existing untracked name is a conflict, never claim it.
+            own = c.execute("SELECT 1 FROM qc_migration_batches WHERE target=? AND undone=0",(target,)).fetchone()
+            created = False
+            title="随问归档 · "+project+" · "+digest([namespace,sid])[:8]
+            now=timestamp_now(); old=session_guard(c,target)
+            if old is None:
+                t=next((r[3] for r in rows if r[3]), now)
+                c.execute("INSERT INTO qc_archive_sessions(session_id,title,created_at,updated_at,updated_epoch) VALUES(?,?,?,?,?)",(target,title,t,t,epoch(t)))
+                created=True
+            else: require(own, "目标会话冲突，未修改")
+            # No-ID rows can move between the hot file and archive during donor
+            # compaction. If an old positional key disappeared while an identical
+            # new observation appeared, it is ambiguous: do not silently double it.
+            before={}
+            for shape,key in c.execute("""SELECT q.anon_shape,q.origin_key FROM qc_migration_rows q
+                JOIN qc_archive_messages m ON m.id=q.mid WHERE m.session_id=? AND q.anon_shape IS NOT NULL""",(target,)):
+                before.setdefault(shape,set()).add(key)
+            now_keys={}
+            for key,role,content,ts in rows:
+                if key.startswith("pos:"): now_keys.setdefault(digest([role,content,ts]),set()).add(key)
+            for shape,previous in before.items():
+                current=now_keys.get(shape,set())
+                require(not (previous-current and current-previous),
+                        "旧无 ID 记录可能已移入归档；保留原历史，请先核对来源快照")
+            added=skipped=0
+            for key,role,content,ts in rows:
+                mid="qcm-"+digest([target,key])
+                previous=c.execute("SELECT "+SQLROW+" FROM qc_archive_messages WHERE id=?",(mid,)).fetchone()
+                if previous:
+                    known=c.execute("SELECT fingerprint FROM qc_migration_rows WHERE mid=?",(mid,)).fetchone()
+                    require(known and row_fp(previous)==known[0] and (previous[2],previous[3])==(role,content)
+                           and (not ts or previous[4]==ts), "同一来源记录有冲突；保留现状")
+                    skipped+=1; continue
+                anon_shape=digest([role,content,ts]) if key.startswith("pos:") else None
+                ts=ts or now
+                row=(mid,target,role,content,ts,epoch(ts),None,"[]","[]","[]")
+                c.execute("INSERT INTO qc_archive_messages("+SQLROW+") VALUES(?,?,?,?,?,?,?,?,?,?)",row)
+                c.execute("INSERT INTO qc_migration_rows(mid,batch,fingerprint,anon_shape,origin_key) VALUES(?,?,?,?,?)",(mid,batch,row_fp(row),anon_shape,key))
+                added+=1
+            if added:
+                c.execute("INSERT INTO qc_migration_batches(batch,project,target,created_session,original_title,header_guard) VALUES(?,?,?,?,?,?)",(batch,project,target,int(created),title,digest(session_guard(c,target))))
+                refresh(c,target); c.execute("COMMIT")
+            else: c.execute("ROLLBACK")
+        except BaseException: c.execute("ROLLBACK"); raise
+    if not added: backup.unlink() # exclusively created redundant backup for this no-op
+    return {"added":added,"existing":skipped,"batch":batch if added else None,"backup":backup.name if added else None}
+
+def refresh(c,sid):
+    tail=c.execute("SELECT created_at,created_epoch FROM qc_archive_messages WHERE session_id=? ORDER BY created_epoch DESC,rowid DESC LIMIT 1",(sid,)).fetchone()
+    if tail:
+        c.execute("UPDATE qc_archive_sessions SET message_count=(SELECT count(*) FROM qc_archive_messages WHERE session_id=?),updated_at=?,updated_epoch=? WHERE session_id=?",(sid,*tail,sid))
+    else: c.execute("UPDATE qc_archive_sessions SET message_count=0 WHERE session_id=?",(sid,))
+
+def undo(path,batch,confirmed):
+    require(confirmed==batch and re.fullmatch(r"[a-f0-9]{32}",batch),"请明确确认撤回批次")
+    with closing(open_db(path)) as c:
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='qc_pref_candidates'").fetchone():
+                pref=c.execute("SELECT value,fingerprint FROM qc_pref_candidates WHERE batch=?",(batch,)).fetchone()
+                if pref:
+                    require(digest(pref[0])==pref[1],"这个候选已被修改，撤回取消")
+                    c.execute("DELETE FROM qc_pref_candidates WHERE batch=?",(batch,))
+                    c.execute("COMMIT");return {"removed":1,"changed_kept":0}
+            require(c.execute("SELECT 1 FROM sqlite_master WHERE name='qc_migration_batches'").fetchone(),"没有可撤回的该批次")
+            b=c.execute("SELECT target,undone FROM qc_migration_batches WHERE batch=?",(batch,)).fetchone()
+            require(b,"未找到批次")
+            sid,done=b; removed=changed=0
+            if not done:
+                for mid,fp in c.execute("SELECT mid,fingerprint FROM qc_migration_rows WHERE batch=?",(batch,)).fetchall():
+                    current=c.execute("SELECT "+SQLROW+" FROM qc_archive_messages WHERE id=?",(mid,)).fetchone()
+                    if current and row_fp(current)!=fp: changed+=1; continue
+                    if current: c.execute("DELETE FROM qc_archive_messages WHERE id=?",(mid,)); removed+=1
+                    c.execute("DELETE FROM qc_migration_rows WHERE mid=?",(mid,))
+                if not changed: c.execute("UPDATE qc_migration_batches SET undone=1 WHERE batch=?",(batch,))
+                refresh(c,sid)
+                # Preserve changed or newly added messages, renamed or pinned sessions.
+                if not c.execute("SELECT 1 FROM qc_archive_messages WHERE session_id=?",(sid,)).fetchone():
+                    expect=c.execute("SELECT header_guard FROM qc_migration_batches WHERE target=? AND created_session=1",(sid,)).fetchone()
+                    if expect and digest(session_guard(c,sid))==expect[0]:
+                        c.execute("DELETE FROM qc_archive_sessions WHERE session_id=?",(sid,))
+            c.execute("COMMIT")
+        except BaseException: c.execute("ROLLBACK"); raise
+    return {"removed":removed,"changed_kept":changed}
+
+PREFS={
+    "hotkeys":["toggle-shortcut","clipboard-shortcut","capsule-shortcut"],
+    "models":["backend","zcode-model","codex-model","dsh-model","zcode-reasoning-effort","codex-reasoning-effort"],
+    "project":["workspace","zcode-workspace","codex-workspace","dsh-workspace"],
+    "prompts":["quick-prompts-json"], "notifications":["notify-on-complete","notify-on-approval","notify-on-error"],
+    "retention":["session-retention-max-count","session-retention-max-days"],
+}
+def read_prefs(group):
+    # Exact per-group allowlist, user-set values only. No schema is not a migration error.
+    from gi.repository import Gio
+    schema=Gio.SettingsSchemaSource.get_default().lookup("org.gnome.shell.extensions.quick-chat",True)
+    if not schema: return None
+    st=Gio.Settings.new_full(schema,None,None)
+    fields={}
+    for key in PREFS[group]:
+        if schema.has_key(key):
+            value=st.get_user_value(key)
+            if value is not None: fields[key]=value.unpack()
+    return fields
+
+def preferences(a):
+    group=a.group
+    if a.mode!="review": original=read_prefs(group)
+    if a.mode=="inventory":
+        return {"schema":"available" if original is not None else "not_installed","group":group,
+            "explicitly_set_keys":sorted(original or {}),"values_copied":False}
+    project=safe_id(a.project)
+    if a.mode=="review":
+        with closing(open_db(a.db)) as c:
+            exists=c.execute("select 1 from sqlite_master where name='qc_pref_candidates'").fetchone()
+            r=c.execute("select value,batch from qc_pref_candidates where project=? and category=?",(project,group)).fetchone() if exists else None
+        return {"project":project,"group":group,"candidates":json.loads(r[0]) if r else {},"batch":r[1] if r else None}
+    require(original,"没有用户显式保存的该组偏好，或未安装原扩展 schema")
+    require(len(json.dumps(original,ensure_ascii=False).encode())<=128<<10,"偏好过大，不导入")
+    # Preserve primitive types, scrub every string on the same path as history.
+    text_rows=[]
+    def register(v):
+        if isinstance(v,str): text_rows.append([None,None,v,None]);return ("text",len(text_rows)-1)
+        if isinstance(v,bool) or isinstance(v,int): return ("scalar",v)
+        if isinstance(v,list) and len(v)<=64:return ("list",[register(i) for i in v])
+        raise Problem("不支持的偏好类型")
+    mapping={k:register(v) for k,v in original.items()}
+    if text_rows: scrub(text_rows)
+    def unpack(spec):
+        kind,val=spec
+        if kind=="text":return text_rows[val][2]
+        if kind=="list":return [unpack(x) for x in val]
+        return val
+    clean={k:unpack(v) for k,v in mapping.items()}
+    # These are local inactive suggestions, not live permissions, reconnects, or shortcuts.
+    token=target_token(digest(["prefs",group,original]),project,a.db)
+    if a.mode=="preview": return {"project":project,"group":group,"fields":sorted(clean),"confirm":token,"activate":False}
+    require(a.mode=="apply" and a.confirm==token,"偏好预览失效或未确认")
+    batch=uuid.uuid4().hex
+    with closing(open_db(a.db)) as c:
+        backup=ensure_backup(c,a.db,batch)
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            c.execute("CREATE TABLE IF NOT EXISTS qc_pref_candidates(project TEXT,category TEXT,value TEXT NOT NULL,batch TEXT NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(project,category))")
+            raw=json.dumps(clean,ensure_ascii=False,sort_keys=True)
+            prev=c.execute("SELECT value FROM qc_pref_candidates WHERE project=? AND category=?",(project,group)).fetchone()
+            if prev:
+                require(prev[0]==raw,"已有不同候选；保留原候选，先撤回原批次再重选")
+                c.execute("ROLLBACK");backup.unlink();return {"added":0,"active_settings_changed":False}
+            c.execute("INSERT INTO qc_pref_candidates VALUES(?,?,?,?,?)",(project,group,raw,batch,digest(raw)))
+            c.execute("COMMIT")
+        except BaseException:c.execute("ROLLBACK");raise
+    return {"added":1,"batch":batch,"backup":backup.name,"active_settings_changed":False}
+
+def main():
+    xdg=Path(os.environ.get("XDG_DATA_HOME") or Path.home()/".local/share")
+    p=argparse.ArgumentParser(description="从随问导入只读归档；纯文本，无模型、旧权限或网络。")
+    p.add_argument("action",choices=["list","preview","apply","undo","preferences"])
+    p.add_argument("--source",type=Path,default=xdg/"gnome-quick-chat/sessions")
+    p.add_argument("--db",type=Path,default=xdg/"intentos/memory_hub.db")
+    p.add_argument("--session",help="显式选择单个源会话 ID")
+    p.add_argument("--project",help="自选归档所属项目标识（分区，不授予目录访问）")
+    p.add_argument("--batch"); p.add_argument("--confirm",help="apply 使用预览返回的确认指纹；undo 使用批次 ID")
+    p.add_argument("--group",choices=PREFS)
+    p.add_argument("--mode",choices=["inventory","preview","apply","review"],default="inventory",help="偏好：盘点、预览、显式保存为非活动候选、查看候选")
+    a=p.parse_args()
+    if a.action=="preferences":
+        require(a.group,"选择要盘点的偏好分组"); return preferences(a)
+    if a.action=="undo": return undo(a.db,a.batch or "",a.confirm)
+    if a.action=="list":
+        arr,ignored=ids(a.source); return {"sessions":arr,"ignored":ignored,"messages_read":0}
+    sid,project=safe_id(a.session),safe_id(a.project)
+    rows,notes,namespace,fingerprint=decode_session(a.source,sid)
+    plan=target_token(fingerprint,project,a.db)
+    if a.action=="preview":
+        return {"session":sid,"project":project,"messages":len(rows),"counts":notes,"confirm":plan if not notes["conflict"] else None}
+    require(not notes["conflict"],"源中同一记录版本冲突，请先选择或整理源快照；未写入")
+    return apply(a.db,sid,project,rows,namespace,fingerprint,a.confirm)
+
+if __name__=="__main__":
+    os.umask(0o077)
+    try: print(json.dumps(main(),ensure_ascii=False))
+    except (OSError,TypeError,ValueError,sqlite3.Error,ImportError,RecursionError) as exc:
+        # Don't leak source paths/content, SQL text, credentials or JSON snippets.
+        print(str(exc) if isinstance(exc,Problem) else "迁移未完成："+type(exc).__name__, file=sys.stderr); sys.exit(1)

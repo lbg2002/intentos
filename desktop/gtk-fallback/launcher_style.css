@@ -1,5 +1,11 @@
-/* IntentOS · 随问 — GTK4 Native Desktop Floating Quick-Chat Stylesheet (Wave 3 High-Contrast Dark/Light) */
+/* IntentOS · 随问 — Liquid Glass × Apple Spotlight GTK4 Stylesheet
+ * 5-layer elevation hierarchy; zero desktop screenshots, zero continuous shaders.
+ * Static frosted-glass fallback keeps high legibility on GNOME Wayland & X11.
+ */
 
+/* --------------------------------------------------------------------------
+ * Layer 0 — Transparent Window & Immersive Theater Canvas
+ * -------------------------------------------------------------------------- */
 window.intentos-launcher-win,
 window.intentos-launcher-win.background {
   background: transparent;
@@ -7,7 +13,7 @@ window.intentos-launcher-win.background {
   background-image: none;
   box-shadow: none;
   border: none;
-  color: #f1f5f9;
+  color: #f3f6fc;
 }
 
 window.intentos-launcher-win.intentos-light-theme,
@@ -17,27 +23,31 @@ window.intentos-launcher-win.intentos-light-theme.background {
   background-image: none;
   box-shadow: none;
   border: none;
-  color: #0f172a;
+  color: #141923;
 }
 
-.intentos-floating-card {
-  background-color: rgba(20, 24, 36, 0.97);
-  background-image: none;
-  color: #f1f5f9;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  border-radius: 20px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.52);
+window.qc-immersive,
+window.qc-immersive.background {
+  background-color: #10131b;
+  background-image: radial-gradient(ellipse at 50% 24%, #1b2234 0%, #10131b 72%);
 }
 
-.intentos-light-theme .intentos-floating-card {
-  background-color: rgba(255, 255, 255, 0.98);
-  background-image: none;
-  color: #0f172a;
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.15);
+window.qc-immersive.intentos-light-theme,
+window.qc-immersive.intentos-light-theme.background {
+  background-color: #eceff6;
+  background-image: radial-gradient(ellipse at 50% 22%, #fbfcfe 0%, #e9edf5 74%);
 }
 
-/* Strip GTK4 Adwaita dark charcoal background-image gradients across all custom controls */
+/* Honor reduced-motion preference locally without altering global desktop prefs */
+window.qc-reduced-motion *,
+window.qc-reduced-motion button,
+window.qc-reduced-motion .intentos-floating-card,
+window.qc-reduced-motion .qc-surface {
+  transition-duration: 0ms;
+  animation: none;
+}
+
+/* Strip Adwaita default gradients / text shadows inside launcher surfaces */
 .intentos-floating-card button,
 .intentos-floating-card button:hover,
 .intentos-floating-card button:active,
@@ -53,29 +63,139 @@ window.intentos-launcher-win.intentos-light-theme.background {
   -gtk-icon-shadow: none;
 }
 
-/* Draggable Top Header Bar */
+/* --------------------------------------------------------------------------
+ * Layer 1 — Floating Liquid Glass Shell (clean uniform hairline + top sheen)
+ * -------------------------------------------------------------------------- */
+.intentos-floating-card {
+  background-color: rgba(23, 27, 37, 0.96);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.062) 0%,
+    rgba(255, 255, 255, 0.012) 24%,
+    rgba(0, 0, 0, 0.04) 100%
+  );
+  color: #f3f6fc;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 22px;
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, 0.48),
+    0 4px 12px rgba(0, 0, 0, 0.24);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.intentos-light-theme .intentos-floating-card {
+  background-color: rgba(251, 252, 255, 0.975);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(246, 249, 255, 0.42) 30%,
+    rgba(235, 240, 249, 0.18) 100%
+  );
+  color: #141923;
+  border: 1px solid rgba(15, 23, 42, 0.11);
+  box-shadow:
+    0 16px 38px rgba(15, 23, 42, 0.16),
+    0 3px 10px rgba(15, 23, 42, 0.08);
+}
+
+/* Compact Floating Pill (empty idle state) */
+.qc-surface.intentos-floating-card {
+  border-radius: 30px;
+  background-color: rgba(24, 28, 38, 0.91);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.085) 0%,
+    rgba(255, 255, 255, 0.018) 32%,
+    rgba(0, 0, 0, 0.05) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 16px 38px rgba(0, 0, 0, 0.44),
+    0 3px 10px rgba(0, 0, 0, 0.22);
+}
+
+.intentos-light-theme .qc-surface.intentos-floating-card {
+  background-color: rgba(248, 250, 254, 0.93);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(246, 249, 255, 0.46) 38%,
+    rgba(235, 241, 250, 0.18) 100%
+  );
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow:
+    0 14px 34px rgba(15, 23, 42, 0.14),
+    0 3px 9px rgba(15, 23, 42, 0.07);
+}
+
+/* Expanded state (candidates or reading) transitions to calm card radius */
+.qc-surface.intentos-floating-card.qc-expanded {
+  border-radius: 22px;
+}
+
+/* Distinct Capsule form factor */
+.qc-surface.intentos-floating-card.qc-capsule {
+  border-radius: 26px;
+}
+
+.qc-surface.intentos-floating-card.qc-capsule.qc-expanded {
+  border-radius: 20px;
+}
+
+/* High-opacity reading & static fallback when blur is off */
+.qc-surface.intentos-floating-card.qc-reading,
+.qc-surface.intentos-floating-card.qc-opaque {
+  background-color: rgba(22, 26, 36, 0.97);
+}
+
+.intentos-light-theme .qc-surface.intentos-floating-card.qc-reading,
+.intentos-light-theme .qc-surface.intentos-floating-card.qc-opaque {
+  background-color: rgba(251, 252, 255, 0.985);
+}
+
+.qc-immersive .qc-surface.intentos-floating-card {
+  margin-top: 28px;
+  margin-bottom: 28px;
+}
+
+.qc-immersive .qc-surface.intentos-floating-card.qc-reading {
+  box-shadow:
+    0 22px 54px rgba(0, 0, 0, 0.45),
+    0 4px 14px rgba(0, 0, 0, 0.22);
+}
+
+.intentos-light-theme.qc-immersive .qc-surface.intentos-floating-card.qc-reading {
+  box-shadow:
+    0 18px 46px rgba(15, 23, 42, 0.13),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+}
+
+/* --------------------------------------------------------------------------
+ * Classic Utility Header Bar (quiet, de-cluttered)
+ * -------------------------------------------------------------------------- */
 .intentos-top-bar {
-  padding: 9px 10px 8px 12px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+  padding: 9px 10px 8px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
 }
 
 .intentos-light-theme .intentos-top-bar {
-  border-bottom: 1px solid rgba(15, 23, 42, 0.10);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.075);
 }
 
 .intentos-brand-mark {
-  font-weight: 800;
-  font-size: 11pt;
-  color: #fb923c;
+  font-weight: 700;
+  font-size: 10.5pt;
+  color: #edf1f9;
+  margin-left: 2px;
 }
 
 .intentos-light-theme .intentos-brand-mark {
-  color: #ea580c;
+  color: #1a2130;
 }
 
 .intentos-status-dot-idle {
   color: #64748b;
-  font-size: 9pt;
+  font-size: 7.5pt;
 }
 
 .intentos-light-theme .intentos-status-dot-idle {
@@ -83,497 +203,705 @@ window.intentos-launcher-win.intentos-light-theme.background {
 }
 
 .intentos-status-dot-busy {
-  color: #3b82f6;
-  font-size: 9pt;
+  color: #5e9eff;
+  font-size: 7.5pt;
 }
 
 .intentos-status-dot-pending {
   color: #f59e0b;
-  font-size: 9.5pt;
+  font-size: 8pt;
 }
 
-/* Inline Model & Backend Pill (▾) */
+/* Model & Backend Pill */
 button.intentos-model-pill {
   padding: 3px 10px;
   min-height: 26px;
   border-radius: 999px;
-  background-color: rgba(255, 255, 255, 0.08);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  color: #e2e8f0;
+  background-color: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e6ebf5;
   font-size: 8.8pt;
-  font-weight: 700;
+  font-weight: 600;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 button.intentos-model-pill:hover,
 button.intentos-model-pill:checked {
-  background-color: rgba(249, 115, 22, 0.22);
-  background-image: none;
-  box-shadow: none;
-  border-color: rgba(249, 115, 22, 0.62);
-  color: #ffedd5;
+  background-color: rgba(94, 158, 255, 0.18);
+  border-color: rgba(94, 158, 255, 0.45);
+  color: #ffffff;
 }
 
 .intentos-light-theme button.intentos-model-pill {
-  background-color: #f1f5f9;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid #cbd5e1;
-  color: #0f172a;
+  background-color: rgba(15, 23, 42, 0.05);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: #1f2937;
 }
 
 .intentos-light-theme button.intentos-model-pill:hover,
 .intentos-light-theme button.intentos-model-pill:checked {
-  background-color: #fff7ed;
-  background-image: none;
-  box-shadow: none;
-  border-color: #ea580c;
-  color: #ea580c;
+  background-color: rgba(0, 113, 227, 0.10);
+  border-color: rgba(0, 113, 227, 0.34);
+  color: #0058b3;
 }
 
-/* Header Trust Shield Button (🛡) */
+/* Compact Trust Shield Pill */
 button.intentos-shield-btn {
-  padding: 2px 7px;
+  padding: 2px 9px;
   min-height: 26px;
   border-radius: 999px;
-  background-color: rgba(16, 185, 129, 0.15);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid rgba(16, 185, 129, 0.42);
+  background-color: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.34);
   color: #6ee7b7;
-  font-size: 8.3pt;
-  font-weight: 700;
+  font-size: 8.4pt;
+  font-weight: 600;
 }
 
 button.intentos-shield-btn:hover,
 button.intentos-shield-btn:checked {
-  background-color: rgba(16, 185, 129, 0.26);
-  background-image: none;
-  border-color: rgba(16, 185, 129, 0.72);
-  color: #a7f3d0;
+  background-color: rgba(16, 185, 129, 0.24);
+  border-color: rgba(16, 185, 129, 0.62);
 }
 
 button.intentos-shield-strict {
-  background-color: rgba(245, 158, 11, 0.18);
-  border-color: rgba(245, 158, 11, 0.50);
+  background-color: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.42);
   color: #fcd34d;
 }
 
 button.intentos-shield-dev {
-  background-color: rgba(59, 130, 246, 0.18);
-  border-color: rgba(59, 130, 246, 0.50);
-  color: #93c5fd;
+  background-color: rgba(94, 158, 255, 0.16);
+  border-color: rgba(94, 158, 255, 0.42);
+  color: #9bc3ff;
 }
 
 .intentos-light-theme button.intentos-shield-btn {
-  background-color: #ecfdf5;
-  background-image: none;
-  box-shadow: none;
-  border: 1px solid #6ee7b7;
+  background-color: rgba(16, 185, 129, 0.10);
+  border: 1px solid rgba(5, 150, 105, 0.30);
   color: #047857;
 }
 
 .intentos-light-theme button.intentos-shield-btn:hover,
 .intentos-light-theme button.intentos-shield-btn:checked {
-  background-color: #d1fae5;
-  background-image: none;
-  border-color: #10b981;
-  color: #065f46;
+  background-color: rgba(16, 185, 129, 0.18);
+  border-color: rgba(5, 150, 105, 0.55);
 }
 
 .intentos-light-theme button.intentos-shield-strict {
-  background-color: #fffbeb;
-  border-color: #fbbf24;
+  background-color: rgba(245, 158, 11, 0.12);
+  border-color: rgba(217, 119, 6, 0.36);
   color: #b45309;
 }
 
 .intentos-light-theme button.intentos-shield-dev {
-  background-color: #eff6ff;
-  border-color: #93c5fd;
-  color: #1d4ed8;
+  background-color: rgba(0, 113, 227, 0.09);
+  border-color: rgba(0, 113, 227, 0.30);
+  color: #0058b3;
 }
 
-/* Compact Top Bar Icon Buttons */
+/* Header & Compact Icon Buttons */
 button.intentos-icon-btn {
-  min-width: 26px;
-  min-height: 26px;
-  padding: 2px 5px;
-  border-radius: 8px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 5px;
+  border-radius: 999px;
   background-color: transparent;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
   border: 1px solid transparent;
-  color: #cbd5e1;
-  font-size: 9.5pt;
+  color: #c2cada;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 button.intentos-icon-btn:hover {
   background-color: rgba(255, 255, 255, 0.10);
-  background-image: none;
-  box-shadow: none;
-  border-color: rgba(148, 163, 184, 0.22);
   color: #ffffff;
 }
 
 button.intentos-icon-btn:checked,
 button.intentos-icon-btn-active {
-  background-color: rgba(249, 115, 22, 0.24);
-  background-image: none;
-  box-shadow: none;
-  border-color: rgba(249, 115, 22, 0.58);
-  color: #fdba74;
+  background-color: rgba(94, 158, 255, 0.20);
+  border-color: rgba(94, 158, 255, 0.38);
+  color: #9bc3ff;
 }
 
 .intentos-light-theme button.intentos-icon-btn {
-  background-color: #f8fafc;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid #e2e8f0;
-  color: #334155;
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: #4b5565;
 }
 
 .intentos-light-theme button.intentos-icon-btn:hover {
-  background-color: #e2e8f0;
-  background-image: none;
-  box-shadow: none;
-  border-color: #cbd5e1;
-  color: #0f172a;
+  background-color: rgba(15, 23, 42, 0.07);
+  color: #111827;
 }
 
 .intentos-light-theme button.intentos-icon-btn:checked,
 .intentos-light-theme button.intentos-icon-btn-active {
-  background-color: #ffedd5;
-  background-image: none;
-  box-shadow: none;
-  border-color: #fb923c;
-  color: #c2410c;
+  background-color: rgba(0, 113, 227, 0.12);
+  border-color: rgba(0, 113, 227, 0.28);
+  color: #0066cc;
 }
 
-/* Footer Copy / Regenerate Action Buttons */
-button.intentos-footer-btn {
-  padding: 2px 8px;
+/* Quiet Reading Top Strip (only shown in compact modes when a reply is visible) */
+.qc-reading-bar {
+  padding: 7px 10px 6px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+  background-color: rgba(255, 255, 255, 0.02);
+  border-radius: 22px 22px 0 0;
+}
+
+.intentos-light-theme .qc-reading-bar {
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+  background-color: rgba(15, 23, 42, 0.018);
+}
+
+button.qc-bar-pill {
+  padding: 2px 10px;
   min-height: 24px;
-  border-radius: 7px;
+  border-radius: 999px;
   background-color: rgba(255, 255, 255, 0.06);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid rgba(148, 163, 184, 0.20);
-  color: #cbd5e1;
-  font-size: 8.3pt;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  color: #c8d0e0;
+  font-size: 8.6pt;
   font-weight: 600;
 }
 
-button.intentos-footer-btn:hover {
+button.qc-bar-pill:hover {
   background-color: rgba(255, 255, 255, 0.12);
-  background-image: none;
-  border-color: rgba(148, 163, 184, 0.35);
   color: #ffffff;
 }
 
-.intentos-light-theme button.intentos-footer-btn {
-  background-color: #f1f5f9;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid #cbd5e1;
-  color: #334155;
+.intentos-light-theme button.qc-bar-pill {
+  background-color: rgba(15, 23, 42, 0.045);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  color: #374151;
 }
 
-.intentos-light-theme button.intentos-footer-btn:hover {
-  background-color: #e2e8f0;
-  background-image: none;
-  border-color: #94a3b8;
+.intentos-light-theme button.qc-bar-pill:hover {
+  background-color: rgba(15, 23, 42, 0.09);
+  color: #111827;
+}
+
+button.qc-bar-icon {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: transparent;
+  border: none;
+  color: #9aa5b8;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+button.qc-bar-icon:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #f3f6fc;
+}
+
+.intentos-light-theme button.qc-bar-icon {
+  color: #5a6475;
+}
+
+.intentos-light-theme button.qc-bar-icon:hover {
+  background-color: rgba(15, 23, 42, 0.07);
+  color: #111827;
+}
+
+.qc-incog-badge {
+  font-size: 8pt;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background-color: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+.intentos-light-theme .qc-incog-badge {
+  background-color: rgba(15, 23, 42, 0.07);
+  color: #475569;
+}
+
+/* Collapse/Restore Session Chip (shown when user collapses reply back to pill) */
+button.qc-restore-pill {
+  padding: 3px 10px;
+  min-height: 26px;
+  border-radius: 999px;
+  background-color: rgba(94, 158, 255, 0.16);
+  border: 1px solid rgba(94, 158, 255, 0.34);
+  color: #a9ccff;
+  font-size: 8.6pt;
+  font-weight: 600;
+}
+
+button.qc-restore-pill:hover {
+  background-color: rgba(94, 158, 255, 0.26);
+  color: #ffffff;
+}
+
+.intentos-light-theme button.qc-restore-pill {
+  background-color: rgba(0, 113, 227, 0.10);
+  border: 1px solid rgba(0, 113, 227, 0.28);
+  color: #0066cc;
+}
+
+.intentos-light-theme button.qc-restore-pill:hover {
+  background-color: rgba(0, 113, 227, 0.18);
+}
+
+/* --------------------------------------------------------------------------
+ * Layer 2 — Spotlight Candidate Tray & Inline Notice Banner
+ * -------------------------------------------------------------------------- */
+.qc-choices {
+  padding: 6px 10px 10px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.intentos-light-theme .qc-choices {
+  border-top: 1px solid rgba(15, 23, 42, 0.075);
+}
+
+.qc-choices button.qc-choice-row {
+  min-height: 44px;
+  padding: 6px 12px;
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: #f0f4fb;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.intentos-light-theme .qc-choices button.qc-choice-row {
+  color: #141923;
+}
+
+.qc-choices button.qc-choice-row:hover {
+  background-color: rgba(255, 255, 255, 0.075);
+}
+
+.intentos-light-theme .qc-choices button.qc-choice-row:hover {
+  background-color: rgba(15, 23, 42, 0.05);
+}
+
+.qc-choices button.qc-choice-row.qc-selected {
+  background-color: rgba(94, 158, 255, 0.18);
+  border-color: rgba(94, 158, 255, 0.34);
+}
+
+.intentos-light-theme .qc-choices button.qc-choice-row.qc-selected {
+  background-color: rgba(0, 113, 227, 0.11);
+  border-color: rgba(0, 113, 227, 0.24);
+}
+
+.qc-choices label.qc-choice-title {
+  font-size: 11pt;
+  font-weight: 500;
+}
+
+.qc-choices label.qc-calc-value {
+  font-size: 15pt;
+  font-weight: 700;
+  font-feature-settings: "tnum";
+  color: #ffffff;
+}
+
+.intentos-light-theme .qc-choices label.qc-calc-value {
   color: #0f172a;
 }
 
-/* Collapsible Top Switcher Strip, Security Strip & Memory Panel */
+.qc-choices .dim-label {
+  color: #9ba6ba;
+  opacity: 1;
+  font-size: 9.2pt;
+}
+
+.intentos-light-theme .qc-choices .dim-label {
+  color: #5b6678;
+}
+
+.qc-choice-keycap {
+  font-size: 9pt;
+  font-weight: 600;
+  padding: 2px 7px;
+  min-height: 20px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #dce7ff;
+}
+
+.intentos-light-theme .qc-choice-keycap {
+  background-color: rgba(0, 113, 227, 0.12);
+  color: #0058b3;
+}
+
+.qc-fallback-sep {
+  min-height: 1px;
+  margin: 4px 10px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.intentos-light-theme .qc-fallback-sep {
+  background-color: rgba(15, 23, 42, 0.08);
+}
+
+button.qc-notice-banner {
+  margin: 0 12px 10px 12px;
+  padding: 6px 12px;
+  min-height: 30px;
+  border-radius: 10px;
+  background-color: rgba(94, 158, 255, 0.13);
+  border: 1px solid rgba(94, 158, 255, 0.28);
+  color: #bdd8ff;
+  font-size: 9pt;
+  font-weight: 500;
+}
+
+button.qc-notice-banner:hover {
+  background-color: rgba(94, 158, 255, 0.22);
+}
+
+.intentos-light-theme button.qc-notice-banner {
+  background-color: rgba(0, 113, 227, 0.08);
+  border: 1px solid rgba(0, 113, 227, 0.22);
+  color: #0058b3;
+}
+
+/* --------------------------------------------------------------------------
+ * Collapsible Drawers (Model Switcher / Security / Memory)
+ * -------------------------------------------------------------------------- */
 .intentos-drawer-strip {
-  background-color: rgba(13, 17, 26, 0.94);
-  background-image: none;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  background-color: rgba(15, 19, 28, 0.90);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   padding: 10px 14px;
 }
 
 .intentos-light-theme .intentos-drawer-strip {
-  background-color: #f8fafc;
-  background-image: none;
-  border-bottom: 1px solid #e2e8f0;
+  background-color: rgba(244, 246, 251, 0.96);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
 }
 
 .intentos-strip-label {
   font-size: 8.5pt;
-  font-weight: 700;
-  color: #94a3b8;
+  font-weight: 600;
+  color: #9aa6ba;
 }
 
 .intentos-light-theme .intentos-strip-label {
-  color: #334155;
+  color: #4b5565;
 }
 
 button.intentos-seg-btn {
-  padding: 2px 8px;
+  padding: 3px 9px;
   min-height: 24px;
-  border-radius: 7px;
+  border-radius: 999px;
   background-color: rgba(255, 255, 255, 0.06);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid rgba(148, 163, 184, 0.20);
-  color: #cbd5e1;
-  font-size: 8.5pt;
-  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #d1d8e5;
+  font-size: 8.4pt;
+  font-weight: 500;
 }
 
 button.intentos-seg-btn:hover {
   background-color: rgba(255, 255, 255, 0.12);
-  background-image: none;
   color: #ffffff;
 }
 
 button.intentos-seg-btn-active {
-  background-color: rgba(234, 88, 12, 0.30);
-  background-image: none;
-  box-shadow: none;
-  border-color: rgba(249, 115, 22, 0.72);
-  color: #ffedd5;
+  background-color: rgba(94, 158, 255, 0.22);
+  border-color: rgba(94, 158, 255, 0.50);
+  color: #dcebff;
+  font-weight: 600;
 }
 
 .intentos-light-theme button.intentos-seg-btn {
-  background-color: #f1f5f9;
-  background-image: none;
-  box-shadow: none;
-  border: 1px solid #cbd5e1;
-  color: #334155;
+  background-color: rgba(15, 23, 42, 0.05);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: #374151;
 }
 
 .intentos-light-theme button.intentos-seg-btn:hover {
-  background-color: #e2e8f0;
-  background-image: none;
-  border-color: #94a3b8;
-  color: #0f172a;
+  background-color: rgba(15, 23, 42, 0.09);
+  color: #111827;
 }
 
 .intentos-light-theme button.intentos-seg-btn-active {
-  background-color: #ffedd5;
-  background-image: none;
-  box-shadow: none;
-  border: 1px solid #ea580c;
-  color: #c2410c;
+  background-color: rgba(0, 113, 227, 0.13);
+  border: 1px solid rgba(0, 113, 227, 0.36);
+  color: #0058b3;
 }
 
 entry.intentos-compact-entry {
-  min-height: 26px;
-  padding: 2px 8px;
-  border-radius: 7px;
+  min-height: 28px;
+  padding: 2px 10px;
+  border-radius: 9px;
   font-size: 9pt;
-  background-color: rgba(255, 255, 255, 0.07);
-  background-image: none;
-  box-shadow: none;
-  border: 1px solid rgba(148, 163, 184, 0.26);
-  color: #f8fafc;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f3f6fc;
 }
 
 entry.intentos-compact-entry:focus {
-  border-color: #fb923c;
-  box-shadow: none;
+  border-color: #5e9eff;
 }
 
 .intentos-light-theme entry.intentos-compact-entry {
   background-color: #ffffff;
-  background-image: none;
-  box-shadow: none;
-  color: #0f172a;
-  border: 1px solid #cbd5e1;
+  color: #141923;
+  border: 1px solid rgba(15, 23, 42, 0.14);
 }
 
 .intentos-light-theme entry.intentos-compact-entry:focus {
-  border-color: #ea580c;
+  border-color: #0071e3;
 }
 
-/* Memory Popover / Drawer Items */
-button.intentos-mem-chip {
-  padding: 4px 8px;
-  min-height: 24px;
-  border-radius: 8px;
-  background-color: rgba(168, 85, 247, 0.14);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid rgba(168, 85, 247, 0.34);
-  color: #e9d5ff;
-  font-size: 8.5pt;
-}
-
-button.intentos-mem-chip:hover {
-  background-color: rgba(168, 85, 247, 0.25);
-  background-image: none;
-  border-color: rgba(168, 85, 247, 0.55);
-}
-
-.intentos-light-theme button.intentos-mem-chip {
-  background-color: #faf5ff;
-  background-image: none;
-  box-shadow: none;
-  border: 1px solid #d8b4fe;
-  color: #6b21a8;
-}
-
-.intentos-light-theme button.intentos-mem-chip:hover {
-  background-color: #f3e8ff;
-  background-image: none;
-  border-color: #a855f7;
-}
-
+button.intentos-mem-chip,
 button.intentos-adapter-chip {
-  padding: 4px 8px;
-  min-height: 24px;
-  border-radius: 8px;
-  background-color: rgba(6, 182, 212, 0.14);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid rgba(6, 182, 212, 0.34);
-  color: #cffafe;
+  padding: 4px 10px;
+  min-height: 26px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #dde5f2;
   font-size: 8.5pt;
 }
 
-.intentos-light-theme button.intentos-adapter-chip {
-  background-color: #ecfeff;
-  background-image: none;
-  box-shadow: none;
-  border: 1px solid #67e8f9;
-  color: #155e75;
+button.intentos-mem-chip:hover,
+button.intentos-adapter-chip:hover {
+  background-color: rgba(94, 158, 255, 0.18);
+  border-color: rgba(94, 158, 255, 0.38);
 }
 
-/* Welcome Empty State */
+.intentos-light-theme button.intentos-mem-chip,
+.intentos-light-theme button.intentos-adapter-chip {
+  background-color: #f3f5fa;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: #273041;
+}
+
+.intentos-light-theme button.intentos-mem-chip:hover,
+.intentos-light-theme button.intentos-adapter-chip:hover {
+  background-color: rgba(0, 113, 227, 0.10);
+  border-color: rgba(0, 113, 227, 0.28);
+  color: #0058b3;
+}
+
+/* --------------------------------------------------------------------------
+ * Quiet Classic Empty State (zero redundant welcome walls)
+ * -------------------------------------------------------------------------- */
 .intentos-welcome-title {
-  font-size: 14pt;
-  font-weight: 800;
-  color: #f8fafc;
+  font-size: 13pt;
+  font-weight: 600;
+  color: #e6ebf5;
 }
 
 .intentos-light-theme .intentos-welcome-title {
-  color: #0f172a;
+  color: #1c2432;
 }
 
 .intentos-welcome-sub {
   font-size: 9.5pt;
-  color: #94a3b8;
+  color: #8f9bb0;
 }
 
 .intentos-light-theme .intentos-welcome-sub {
-  color: #475569;
+  color: #626d80;
 }
 
 button.intentos-starter-pill {
-  padding: 8px 12px;
-  border-radius: 12px;
-  background-color: rgba(255, 255, 255, 0.05);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid rgba(148, 163, 184, 0.20);
-  color: #e2e8f0;
-  font-size: 9.5pt;
+  padding: 7px 12px;
+  border-radius: 11px;
+  background-color: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #cfd6e4;
+  font-size: 9.2pt;
+  font-weight: 500;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 button.intentos-starter-pill:hover {
-  background-color: rgba(249, 115, 22, 0.18);
-  background-image: none;
-  border-color: rgba(249, 115, 22, 0.50);
+  background-color: rgba(94, 158, 255, 0.14);
+  border-color: rgba(94, 158, 255, 0.34);
+  color: #ffffff;
 }
 
 .intentos-light-theme button.intentos-starter-pill {
-  background-color: #f8fafc;
-  background-image: none;
-  box-shadow: none;
-  border: 1px solid #cbd5e1;
-  color: #0f172a;
+  background-color: rgba(15, 23, 42, 0.032);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  color: #364152;
 }
 
 .intentos-light-theme button.intentos-starter-pill:hover {
-  background-color: #fff7ed;
-  background-image: none;
-  border-color: #ea580c;
-  color: #c2410c;
+  background-color: rgba(0, 113, 227, 0.08);
+  border-color: rgba(0, 113, 227, 0.28);
+  color: #0058b3;
 }
 
-/* Chat Stream Bubbles */
+/* --------------------------------------------------------------------------
+ * Layer 3 — Editorial Chat Stream, Bubbles, Code Well & Ghost Actions
+ * -------------------------------------------------------------------------- */
 .intentos-bubble-user {
-  background-color: #ea580c;
-  background-image: none;
-  color: #ffffff;
-  border-radius: 16px 16px 4px 16px;
-  padding: 9px 13px;
-  font-size: 10pt;
+  background-color: rgba(94, 158, 255, 0.19);
+  border: 1px solid rgba(94, 158, 255, 0.30);
+  color: #f4f8ff;
+  border-radius: 18px 18px 6px 18px;
+  padding: 8px 14px;
+  font-size: 10.5pt;
+}
+
+.intentos-light-theme .intentos-bubble-user {
+  background-color: rgba(0, 113, 227, 0.10);
+  border: 1px solid rgba(0, 113, 227, 0.22);
+  color: #102a4c;
 }
 
 .intentos-bubble-assistant {
-  background-color: rgba(30, 37, 54, 0.92);
-  background-image: none;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  color: #f1f5f9;
-  border-radius: 16px 16px 16px 4px;
-  padding: 10px 13px;
+  background-color: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  color: #edf2fa;
+  border-radius: 16px;
+  padding: 10px 14px;
 }
 
 .intentos-light-theme .intentos-bubble-assistant {
-  background-color: #ffffff;
-  background-image: none;
-  border: 1px solid #e2e8f0;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
-  color: #0f172a;
+  background-color: #f7f9fc;
+  border: 1px solid rgba(15, 23, 42, 0.07);
+  color: #141923;
+}
+
+/* Borderless editorial flow in compact Spotlight / Immersive surfaces */
+.qc-surface .intentos-bubble-assistant,
+.intentos-light-theme .qc-surface .intentos-bubble-assistant {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 4px 6px 6px 6px;
 }
 
 .intentos-md-body {
-  font-size: 10pt;
-  color: #f1f5f9;
+  font-size: 10.5pt;
+  color: #edf2fa;
+}
+
+.qc-surface .intentos-md-body {
+  font-size: 11pt;
 }
 
 .intentos-light-theme .intentos-md-body {
-  color: #0f172a;
+  color: #161c28;
 }
 
 .intentos-bubble-meta {
-  font-size: 8pt;
-  color: #64748b;
+  font-size: 8.2pt;
+  color: #828ea3;
 }
 
-/* 20px Horizontal Colored Trace Dots (●) & Compact +N Collapse Pill */
-button.intentos-trace-dot {
-  min-width: 20px;
-  min-height: 20px;
-  padding: 0px;
+.intentos-light-theme .intentos-bubble-meta {
+  color: #6b7688;
+}
+
+/* Subtle ghost message footer actions (copy / retry / edit / continue) */
+button.intentos-footer-btn {
+  padding: 2px 8px;
+  min-height: 24px;
   border-radius: 999px;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  font-size: 9pt;
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: #8c98ad;
+  font-size: 8.3pt;
+  font-weight: 500;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+button.intentos-footer-btn:hover {
+  background-color: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #f3f6fc;
+}
+
+.intentos-light-theme button.intentos-footer-btn {
+  color: #647084;
+}
+
+.intentos-light-theme button.intentos-footer-btn:hover {
+  background-color: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.06);
+  color: #111827;
+}
+
+/* Floating Jump-to-Latest Pill */
+button.qc-jump-latest {
+  margin-bottom: 6px;
+  margin-right: 16px;
+  padding: 4px 12px;
+  min-height: 26px;
+  border-radius: 999px;
+  background-color: rgba(34, 41, 56, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e6ecf7;
+  font-size: 8.4pt;
+  font-weight: 600;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.30);
+}
+
+button.qc-jump-latest:hover {
+  background-color: rgba(94, 158, 255, 0.24);
+  border-color: rgba(94, 158, 255, 0.45);
+}
+
+.intentos-light-theme button.qc-jump-latest {
+  background-color: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  color: #1f2937;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+}
+
+/* Recessed Code Block Well */
+.intentos-code-card {
+  background-color: #0e121b;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  padding: 0;
+  margin: 4px 0;
+}
+
+.intentos-light-theme .intentos-code-card {
+  background-color: #f3f5fa;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+}
+
+.qc-code-header {
+  padding: 6px 10px 5px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.intentos-light-theme .qc-code-header {
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+}
+
+.intentos-code-text {
+  font-family: monospace;
+  font-size: 9.2pt;
+  color: #dce4f3;
+  padding: 8px 12px 10px 12px;
+}
+
+.intentos-light-theme .intentos-code-text {
+  color: #1f2937;
+}
+
+/* --------------------------------------------------------------------------
+ * Layer 4 — Inline Trace Dots, Security Approvals & Error Recovery
+ * -------------------------------------------------------------------------- */
+button.intentos-trace-dot {
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border-radius: 999px;
+  font-size: 8.5pt;
   font-weight: 800;
 }
 
 button.intentos-dot-gray {
-  background-color: rgba(148, 163, 184, 0.24);
-  border: 1px solid rgba(148, 163, 184, 0.65);
+  background-color: rgba(148, 163, 184, 0.22);
+  border: 1px solid rgba(148, 163, 184, 0.55);
   color: #cbd5e1;
 }
 
@@ -584,8 +912,8 @@ button.intentos-dot-gray {
 }
 
 button.intentos-dot-purple {
-  background-color: rgba(168, 85, 247, 0.26);
-  border: 1px solid rgba(168, 85, 247, 0.75);
+  background-color: rgba(168, 85, 247, 0.24);
+  border: 1px solid rgba(168, 85, 247, 0.65);
   color: #d8b4fe;
 }
 
@@ -596,8 +924,8 @@ button.intentos-dot-purple {
 }
 
 button.intentos-dot-cyan {
-  background-color: rgba(6, 182, 212, 0.26);
-  border: 1px solid rgba(6, 182, 212, 0.75);
+  background-color: rgba(6, 182, 212, 0.24);
+  border: 1px solid rgba(6, 182, 212, 0.65);
   color: #67e8f9;
 }
 
@@ -608,8 +936,8 @@ button.intentos-dot-cyan {
 }
 
 button.intentos-dot-amber {
-  background-color: rgba(245, 158, 11, 0.28);
-  border: 1px solid rgba(245, 158, 11, 0.85);
+  background-color: rgba(245, 158, 11, 0.26);
+  border: 1px solid rgba(245, 158, 11, 0.80);
   color: #fcd34d;
 }
 
@@ -620,7 +948,7 @@ button.intentos-dot-amber {
 }
 
 button.intentos-dot-blue {
-  background-color: rgba(56, 189, 248, 0.28);
+  background-color: rgba(56, 189, 248, 0.24);
   border: 1px solid #38bdf8;
   color: #38bdf8;
 }
@@ -632,9 +960,9 @@ button.intentos-dot-blue {
 }
 
 button.intentos-dot-green {
-  background-color: rgba(16, 185, 129, 0.26);
+  background-color: rgba(16, 185, 129, 0.22);
   border: 1px solid #10b981;
-  color: #10b981;
+  color: #34d399;
 }
 
 .intentos-light-theme button.intentos-dot-green {
@@ -644,9 +972,9 @@ button.intentos-dot-green {
 }
 
 button.intentos-dot-red {
-  background-color: rgba(239, 68, 68, 0.28);
+  background-color: rgba(239, 68, 68, 0.24);
   border: 1px solid #ef4444;
-  color: #ef4444;
+  color: #f87171;
 }
 
 .intentos-light-theme button.intentos-dot-red {
@@ -655,88 +983,39 @@ button.intentos-dot-red {
   color: #b91c1c;
 }
 
-.intentos-tray-card {
-  background-color: rgba(15, 23, 42, 0.62);
-  background-image: none;
-  border: 1px solid rgba(56, 189, 248, 0.38);
-  border-radius: 9px;
-  padding: 6px 8px;
-}
-
-.intentos-light-theme .intentos-tray-card {
-  background-color: #f0f9ff;
-  background-image: none;
-  border: 1px solid #7dd3fc;
-}
-
-button.intentos-tray-btn {
-  min-height: 22px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background-color: rgba(56, 189, 248, 0.16);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid rgba(56, 189, 248, 0.50);
-  color: #7dd3fc;
-  font-size: 8.2pt;
-  font-weight: 700;
-}
-
-button.intentos-tray-btn:hover {
-  background-color: rgba(56, 189, 248, 0.30);
-  background-image: none;
-  color: #f0f9ff;
-}
-
-.intentos-light-theme button.intentos-tray-btn {
-  background-color: #e0f2fe;
-  background-image: none;
-  border: 1px solid #0284c7;
-  color: #0369a1;
-}
-
 button.intentos-trace-dot-active {
-  box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.65);
+  box-shadow: 0 0 0 2px rgba(94, 158, 255, 0.65);
 }
 
 button.intentos-trace-more-pill {
-  min-height: 20px;
-  padding: 0px 7px;
+  min-height: 18px;
+  padding: 0 7px;
   border-radius: 999px;
-  background-color: rgba(148, 163, 184, 0.20);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid rgba(148, 163, 184, 0.45);
+  background-color: rgba(148, 163, 184, 0.18);
+  border: 1px solid rgba(148, 163, 184, 0.36);
   color: #e2e8f0;
   font-size: 7.8pt;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .intentos-light-theme button.intentos-trace-more-pill {
   background-color: #f1f5f9;
-  background-image: none;
-  box-shadow: none;
   border: 1px solid #cbd5e1;
   color: #334155;
 }
 
 .intentos-trace-summary {
-  font-size: 8.5pt;
-  color: #94a3b8;
+  font-size: 8.6pt;
+  color: #9aa6ba;
 }
 
 .intentos-light-theme .intentos-trace-summary {
-  color: #475569;
+  color: #525d70;
 }
 
 .intentos-trace-detail {
-  background-color: rgba(11, 15, 24, 0.88);
-  background-image: none;
-  border: 1px solid rgba(148, 163, 184, 0.24);
+  background-color: rgba(12, 16, 24, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.10);
   border-radius: 10px;
   padding: 8px 10px;
   font-family: monospace;
@@ -745,56 +1024,70 @@ button.intentos-trace-more-pill {
 }
 
 .intentos-light-theme .intentos-trace-detail {
-  background-color: #f8fafc;
-  background-image: none;
-  border: 1px solid #e2e8f0;
+  background-color: #f5f7fb;
+  border: 1px solid rgba(15, 23, 42, 0.09);
   color: #1e293b;
 }
 
-/* Markdown Code Block Card */
-.intentos-code-card {
-  background-color: #0d111a;
-  background-image: none;
-  border: 1px solid rgba(148, 163, 184, 0.22);
+.intentos-tray-card {
+  background-color: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(56, 189, 248, 0.32);
   border-radius: 10px;
-  padding: 6px 10px;
+  padding: 7px 9px;
 }
 
-.intentos-light-theme .intentos-code-card {
-  background-color: #f8fafc;
-  background-image: none;
-  border: 1px solid #e2e8f0;
+.intentos-light-theme .intentos-tray-card {
+  background-color: #f0f9ff;
+  border: 1px solid #7dd3fc;
 }
 
-.intentos-code-text {
-  font-family: monospace;
-  font-size: 9pt;
-  color: #e2e8f0;
+button.intentos-tray-btn {
+  min-height: 24px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background-color: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.44);
+  color: #7dd3fc;
+  font-size: 8.2pt;
+  font-weight: 600;
 }
 
-.intentos-light-theme .intentos-code-text {
-  color: #1e293b;
+.intentos-light-theme button.intentos-tray-btn {
+  background-color: #e0f2fe;
+  border: 1px solid #0284c7;
+  color: #0369a1;
 }
 
-/* Auto-Expanded Trustworthy Inline Approval Card */
+/* Error Recovery Card */
+.qc-error-card {
+  background-color: rgba(69, 24, 30, 0.54);
+  border: 1px solid rgba(255, 69, 58, 0.38);
+  border-radius: 13px;
+  padding: 10px 14px;
+}
+
+.intentos-light-theme .qc-error-card {
+  background-color: #fef2f2;
+  border: 1px solid rgba(220, 38, 38, 0.28);
+}
+
+/* Inline Security Approval Card (always clear, never hides risk/scope/deny) */
 .intentos-inline-approval {
-  background-color: rgba(69, 39, 14, 0.84);
-  background-image: none;
-  border: 1px solid rgba(245, 158, 11, 0.72);
-  border-radius: 12px;
-  padding: 10px 12px;
+  background-color: rgba(58, 36, 14, 0.72);
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  border-radius: 14px;
+  padding: 12px 14px;
 }
 
 .intentos-light-theme .intentos-inline-approval {
   background-color: #fffbeb;
-  background-image: none;
-  border: 1px solid #f59e0b;
+  border: 1px solid #f5c65d;
   color: #78350f;
 }
 
 .intentos-approval-header {
-  font-size: 9.5pt;
-  font-weight: 800;
+  font-size: 9.8pt;
+  font-weight: 700;
   color: #fde68a;
 }
 
@@ -803,12 +1096,12 @@ button.intentos-trace-more-pill {
 }
 
 .intentos-approval-badge {
-  font-size: 8pt;
-  font-weight: 700;
-  padding: 1px 7px;
+  font-size: 7.9pt;
+  font-weight: 600;
+  padding: 2px 8px;
   border-radius: 999px;
-  background-color: rgba(245, 158, 11, 0.24);
-  border: 1px solid rgba(245, 158, 11, 0.55);
+  background-color: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(245, 158, 11, 0.45);
   color: #fef3c7;
 }
 
@@ -819,231 +1112,249 @@ button.intentos-trace-more-pill {
 }
 
 .intentos-approval-diff {
-  background-color: rgba(15, 23, 42, 0.65);
-  background-image: none;
-  border: 1px solid rgba(245, 158, 11, 0.32);
-  border-radius: 8px;
-  padding: 6px 8px;
+  background-color: rgba(12, 16, 24, 0.62);
+  border: 1px solid rgba(245, 158, 11, 0.24);
+  border-radius: 9px;
+  padding: 7px 10px;
   font-family: monospace;
-  font-size: 8.5pt;
-  color: #f8fafc;
+  font-size: 8.6pt;
+  color: #f4f6fa;
 }
 
 .intentos-light-theme .intentos-approval-diff {
   background-color: #ffffff;
-  background-image: none;
   border: 1px solid #fde68a;
   color: #1e293b;
 }
 
 button.intentos-btn-approve {
-  padding: 4px 10px;
-  min-height: 28px;
-  border-radius: 8px;
-  background-color: #059669;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid #10b981;
-  color: #ffffff;
-  font-size: 8.5pt;
+  padding: 5px 12px;
+  min-height: 29px;
+  border-radius: 999px;
+  background-color: #10b981;
+  border: 1px solid #34d399;
+  color: #052e22;
+  font-size: 8.6pt;
   font-weight: 700;
 }
 
 button.intentos-btn-approve:hover {
-  background-color: #10b981;
-  background-image: none;
+  background-color: #34d399;
 }
 
 button.intentos-btn-scope {
-  padding: 4px 10px;
-  min-height: 28px;
-  border-radius: 8px;
-  background-color: #2563eb;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid #3b82f6;
-  color: #ffffff;
-  font-size: 8.5pt;
-  font-weight: 700;
+  padding: 5px 12px;
+  min-height: 29px;
+  border-radius: 999px;
+  background-color: rgba(94, 158, 255, 0.20);
+  border: 1px solid rgba(94, 158, 255, 0.46);
+  color: #dcebff;
+  font-size: 8.6pt;
+  font-weight: 600;
 }
 
 button.intentos-btn-scope:hover {
-  background-color: #3b82f6;
-  background-image: none;
+  background-color: rgba(94, 158, 255, 0.32);
+}
+
+.intentos-light-theme button.intentos-btn-scope {
+  background-color: rgba(0, 113, 227, 0.11);
+  border: 1px solid rgba(0, 113, 227, 0.32);
+  color: #0058b3;
 }
 
 button.intentos-btn-deny {
-  padding: 4px 10px;
-  min-height: 28px;
-  border-radius: 8px;
-  background-color: #dc2626;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid #ef4444;
-  color: #ffffff;
-  font-size: 8.5pt;
-  font-weight: 700;
+  padding: 5px 12px;
+  min-height: 29px;
+  border-radius: 999px;
+  background-color: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(239, 68, 68, 0.44);
+  color: #fca5a5;
+  font-size: 8.6pt;
+  font-weight: 600;
 }
 
 button.intentos-btn-deny:hover {
-  background-color: #ef4444;
-  background-image: none;
+  background-color: rgba(239, 68, 68, 0.30);
+  color: #ffffff;
+}
+
+.intentos-light-theme button.intentos-btn-deny {
+  background-color: #fef2f2;
+  border: 1px solid #fca5a5;
+  color: #b91c1c;
+}
+
+.intentos-light-theme button.intentos-btn-deny:hover {
+  background-color: #fee2e2;
 }
 
 button.intentos-btn-approve:disabled,
 button.intentos-btn-scope:disabled,
-button.intentos-btn-deny:disabled,
-.intentos-btn-approve:disabled,
-.intentos-btn-scope:disabled,
-.intentos-btn-deny:disabled {
-  opacity: 0.48;
-  background-image: none;
-  box-shadow: none;
+button.intentos-btn-deny:disabled {
+  opacity: 0.46;
 }
 
 .intentos-inline-approval-resolved {
-  background-color: rgba(6, 78, 59, 0.38);
-  background-image: none;
-  border: 1px solid rgba(16, 185, 129, 0.55);
-  border-radius: 10px;
-  padding: 7px 11px;
+  background-color: rgba(6, 78, 59, 0.32);
+  border: 1px solid rgba(16, 185, 129, 0.46);
+  border-radius: 12px;
+  padding: 8px 12px;
 }
 
 .intentos-light-theme .intentos-inline-approval-resolved {
   background-color: #ecfdf5;
-  background-image: none;
   border: 1px solid #6ee7b7;
   color: #065f46;
 }
 
 .intentos-inline-approval-denied {
-  background-color: rgba(30, 41, 59, 0.62);
-  background-image: none;
-  border: 1px solid rgba(148, 163, 184, 0.38);
-  border-radius: 10px;
-  padding: 7px 11px;
+  background-color: rgba(30, 38, 52, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.30);
+  border-radius: 12px;
+  padding: 8px 12px;
 }
 
 .intentos-light-theme .intentos-inline-approval-denied {
-  background-color: #f1f5f9;
-  background-image: none;
+  background-color: #f4f6fa;
   border: 1px solid #cbd5e1;
   color: #334155;
 }
 
-.intentos-inline-approval-resolved .intentos-approval-header {
-  color: #6ee7b7;
-}
-
-.intentos-light-theme .intentos-inline-approval-resolved .intentos-approval-header {
-  color: #047857;
-}
-
-.intentos-inline-approval-denied .intentos-approval-header {
-  color: #cbd5e1;
-}
-
-.intentos-light-theme .intentos-inline-approval-denied .intentos-approval-header {
-  color: #475569;
-}
+.intentos-inline-approval-resolved .intentos-approval-header { color: #6ee7b7; }
+.intentos-light-theme .intentos-inline-approval-resolved .intentos-approval-header { color: #047857; }
+.intentos-inline-approval-denied .intentos-approval-header { color: #cbd5e1; }
+.intentos-light-theme .intentos-inline-approval-denied .intentos-approval-header { color: #475569; }
 
 button.intentos-btn-undo-mini {
-  padding: 2px 8px;
+  padding: 2px 9px;
   min-height: 22px;
-  border-radius: 6px;
-  background-color: #ea580c;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid #f97316;
-  color: #ffffff;
+  border-radius: 999px;
+  background-color: rgba(94, 158, 255, 0.20);
+  border: 1px solid rgba(94, 158, 255, 0.42);
+  color: #dcebff;
   font-size: 8pt;
-  font-weight: 700;
+  font-weight: 600;
 }
 
-button.intentos-btn-undo-mini:hover {
-  background-color: #f97316;
-  background-image: none;
+.intentos-light-theme button.intentos-btn-undo-mini {
+  background-color: rgba(0, 113, 227, 0.10);
+  border: 1px solid rgba(0, 113, 227, 0.28);
+  color: #0058b3;
 }
 
-/* Clipboard Context & @ Mention Strip */
+/* Error Recovery Card */
+.qc-error-card {
+  background-color: rgba(69, 24, 30, 0.62);
+  border: 1px solid rgba(255, 69, 58, 0.38);
+  border-left: 3px solid #ff453a;
+  border-radius: 13px;
+  padding: 10px 12px;
+}
+
+.intentos-light-theme .qc-error-card {
+  background-color: #fef2f2;
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  border-left: 3px solid #dc2626;
+}
+
+/* --------------------------------------------------------------------------
+ * Pinned Composer Dock & Unified Circular Action Controls
+ * -------------------------------------------------------------------------- */
 .intentos-context-strip {
-  background-color: rgba(30, 41, 59, 0.88);
-  background-image: none;
-  border: 1px solid rgba(96, 165, 250, 0.38);
+  background-color: rgba(94, 158, 255, 0.12);
+  border: 1px solid rgba(94, 158, 255, 0.28);
   border-radius: 10px;
   padding: 5px 10px;
-  font-size: 8.5pt;
-  color: #bfdbfe;
+  font-size: 8.6pt;
+  color: #c5deff;
 }
 
 .intentos-light-theme .intentos-context-strip {
-  background-color: #eff6ff;
-  background-image: none;
-  border: 1px solid #bfdbfe;
-  color: #1d4ed8;
+  background-color: rgba(0, 113, 227, 0.08);
+  border: 1px solid rgba(0, 113, 227, 0.22);
+  color: #0058b3;
 }
 
 .intentos-mention-bar {
-  background-color: rgba(15, 20, 32, 0.96);
-  background-image: none;
-  border: 1px solid rgba(168, 85, 247, 0.45);
-  border-radius: 10px;
+  background-color: rgba(16, 20, 30, 0.96);
+  border: 1px solid rgba(94, 158, 255, 0.32);
+  border-radius: 11px;
   padding: 6px 8px;
 }
 
 .intentos-light-theme .intentos-mention-bar {
-  background-color: #faf5ff;
-  background-image: none;
-  border: 1px solid #d8b4fe;
+  background-color: #f4f8ff;
+  border: 1px solid rgba(0, 113, 227, 0.24);
 }
 
-/* Bottom Input Shell */
 .intentos-bottom-area {
-  padding: 8px 12px 12px 12px;
-  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  padding: 10px 12px 12px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
 }
 
 .intentos-light-theme .intentos-bottom-area {
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid rgba(15, 23, 42, 0.075);
 }
 
-.intentos-input-shell {
-  background-color: rgba(28, 34, 49, 0.96);
-  background-image: none;
-  border: 1px solid rgba(124, 166, 255, 0.32);
-  border-radius: 14px;
+.qc-surface .intentos-bottom-area {
+  padding: 10px 14px;
+  border-top: none;
+}
+
+.qc-surface.qc-reading .intentos-bottom-area {
+  padding: 9px 14px 10px 14px;
+  background-color: rgba(255, 255, 255, 0.025);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0 0 22px 22px;
+}
+
+.intentos-light-theme .qc-surface.qc-reading .intentos-bottom-area {
+  background-color: rgba(15, 23, 42, 0.022);
+  border-top: 1px solid rgba(15, 23, 42, 0.07);
+}
+
+.qc-surface.qc-capsule .intentos-bottom-area {
   padding: 7px 10px;
 }
 
+.intentos-input-shell {
+  background-color: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 16px;
+  padding: 6px 8px 6px 12px;
+}
+
 .intentos-input-shell:focus-within {
-  border-color: #fb923c;
-  box-shadow: 0 0 0 2px rgba(251, 146, 60, 0.22);
+  border-color: rgba(94, 158, 255, 0.65);
+  box-shadow: 0 0 0 2px rgba(94, 158, 255, 0.18);
 }
 
 .intentos-light-theme .intentos-input-shell {
   background-color: #ffffff;
-  background-image: none;
-  border: 1px solid #cbd5e1;
+  border: 1px solid rgba(15, 23, 42, 0.13);
 }
 
 .intentos-light-theme .intentos-input-shell:focus-within {
-  border-color: #ea580c;
-  box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.18);
+  border-color: rgba(0, 113, 227, 0.62);
+  box-shadow: 0 0 0 2px rgba(0, 113, 227, 0.14);
+}
+
+.qc-surface .intentos-input-shell,
+.qc-surface .intentos-input-shell:focus-within,
+.intentos-light-theme .qc-surface .intentos-input-shell,
+.intentos-light-theme .qc-surface .intentos-input-shell:focus-within {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
 }
 
 textview.intentos-chat-textview,
 textview.intentos-chat-textview text {
   background-color: transparent;
   background-image: none;
-  color: #f8fafc;
+  color: #f3f6fc;
   font-size: 10.5pt;
 }
 
@@ -1051,162 +1362,276 @@ textview.intentos-chat-textview text {
 .intentos-light-theme textview.intentos-chat-textview text {
   background-color: transparent;
   background-image: none;
-  color: #0f172a;
+  color: #141923;
+}
+
+.qc-surface .intentos-placeholder-lbl,
+.qc-surface textview.intentos-chat-textview,
+.qc-surface textview.intentos-chat-textview text {
+  font-size: 13.5pt;
+}
+
+.qc-surface.qc-capsule .intentos-placeholder-lbl,
+.qc-surface.qc-capsule textview.intentos-chat-textview,
+.qc-surface.qc-capsule textview.intentos-chat-textview text {
+  font-size: 11.8pt;
 }
 
 .intentos-placeholder-lbl {
-  color: #64748b;
-  font-size: 9.8pt;
-}
-
-.intentos-light-theme .intentos-placeholder-lbl {
-  color: #64748b;
-}
-
-button.intentos-mic-btn {
-  min-width: 32px;
-  min-height: 32px;
-  padding: 0px 8px;
-  border-radius: 10px;
-  background-color: rgba(255, 255, 255, 0.08);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  color: #e2e8f0;
-  font-weight: 700;
+  color: rgba(208, 217, 234, 0.56);
   font-size: 10pt;
 }
 
+.intentos-light-theme .intentos-placeholder-lbl {
+  color: rgba(20, 25, 35, 0.44);
+}
+
+/* Unified 38x38 Circular Controls inside Floating Bar (32x32 in Capsule) */
+.qc-surface .qc-icon,
+.qc-surface .qc-icon > button {
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: #c8d1e0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.intentos-light-theme .qc-surface .qc-icon,
+.intentos-light-theme .qc-surface .qc-icon > button {
+  color: #465164;
+}
+
+.qc-surface .qc-icon:hover,
+.qc-surface .qc-icon > button:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #ffffff;
+}
+
+.intentos-light-theme .qc-surface .qc-icon:hover,
+.intentos-light-theme .qc-surface .qc-icon > button:hover {
+  background-color: rgba(15, 23, 42, 0.065);
+  color: #111827;
+}
+
+.qc-surface.qc-capsule .qc-icon,
+.qc-surface.qc-capsule .qc-icon > button {
+  min-width: 32px;
+  min-height: 32px;
+}
+
+.qc-surface button:focus-visible {
+  outline: 2px solid #5e9eff;
+  outline-offset: -2px;
+}
+
+.intentos-light-theme .qc-surface button:focus-visible {
+  outline: 2px solid #0071e3;
+}
+
+/* Mic Button */
+button.intentos-mic-btn {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: #bcc6d8;
+}
+
 button.intentos-mic-btn:hover {
-  background-color: rgba(249, 115, 22, 0.22);
-  background-image: none;
-  border-color: rgba(249, 115, 22, 0.60);
+  background-color: rgba(255, 255, 255, 0.10);
   color: #ffffff;
 }
 
 .intentos-light-theme button.intentos-mic-btn {
-  background-color: #f1f5f9;
-  background-image: none;
-  box-shadow: none;
-  border: 1px solid #cbd5e1;
-  color: #334155;
+  color: #4b5565;
 }
 
 .intentos-light-theme button.intentos-mic-btn:hover {
-  background-color: #fff7ed;
-  background-image: none;
-  border-color: #ea580c;
-  color: #ea580c;
+  background-color: rgba(15, 23, 42, 0.07);
+  color: #111827;
 }
 
 @keyframes intentos-mic-pulse {
-  0% {
-    opacity: 1.0;
-  }
-  50% {
-    opacity: 0.72;
-  }
-  100% {
-    opacity: 1.0;
-  }
+  0% { opacity: 1.0; }
+  50% { opacity: 0.72; }
+  100% { opacity: 1.0; }
 }
 
 button.intentos-mic-recording,
 .intentos-light-theme button.intentos-mic-recording {
-  min-width: 64px;
-  min-height: 32px;
-  padding: 0px 9px;
-  border-radius: 10px;
-  background-color: #dc2626;
-  background-image: none;
-  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.35);
-  border: 1px solid #f87171;
+  min-width: 68px;
+  min-height: 34px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background-color: #e53935;
+  border: 1px solid #ff6b6b;
   color: #ffffff;
-  font-weight: 800;
+  font-weight: 700;
   font-size: 8.8pt;
   animation: intentos-mic-pulse 1.1s infinite ease-in-out;
 }
 
-button.intentos-mic-recording:hover,
-.intentos-light-theme button.intentos-mic-recording:hover {
-  background-color: #ef4444;
-  background-image: none;
-  color: #ffffff;
-}
-
 .intentos-voice-banner {
-  background-color: rgba(30, 41, 59, 0.94);
-  background-image: none;
-  border: 1px solid rgba(249, 115, 22, 0.48);
-  border-radius: 10px;
+  background-color: rgba(34, 41, 56, 0.94);
+  border: 1px solid rgba(94, 158, 255, 0.36);
+  border-radius: 11px;
   padding: 6px 10px;
-  font-size: 8.5pt;
-  color: #f8fafc;
+  font-size: 8.6pt;
+  color: #eef2fa;
 }
 
 .intentos-light-theme .intentos-voice-banner {
-  background-color: #fff7ed;
-  background-image: none;
-  border: 1px solid #fdba74;
-  color: #9a3412;
+  background-color: #f4f8ff;
+  border: 1px solid rgba(0, 113, 227, 0.25);
+  color: #1e3a5f;
 }
 
+/* Primary Send / Stop Button (unified circular geometry in compact modes) */
 button.intentos-send-btn {
-  min-width: 32px;
-  min-height: 32px;
-  padding: 0px 9px;
-  border-radius: 10px;
-  background-color: #ea580c;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid #f97316;
-  color: #ffffff;
-  font-weight: 800;
-  font-size: 10pt;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: #5e9eff;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #0b1220;
+  transition: background-color 120ms ease;
 }
 
 button.intentos-send-btn:hover {
-  background-color: #f97316;
-  background-image: none;
-  color: #ffffff;
+  background-color: #7eb2ff;
+  color: #07101f;
 }
 
 .intentos-light-theme button.intentos-send-btn {
-  background-color: #ea580c;
-  background-image: none;
-  box-shadow: none;
-  border: 1px solid #c2410c;
+  background-color: #0071e3;
+  border: 1px solid rgba(0, 113, 227, 0.2);
   color: #ffffff;
 }
 
 .intentos-light-theme button.intentos-send-btn:hover {
-  background-color: #f97316;
-  background-image: none;
+  background-color: #007cf5;
   color: #ffffff;
+}
+
+.qc-surface button.intentos-send-btn,
+.intentos-light-theme .qc-surface button.intentos-send-btn {
+  min-width: 38px;
+  min-height: 38px;
+  border: none;
+  box-shadow: none;
+}
+
+.qc-surface.qc-capsule button.intentos-send-btn,
+.intentos-light-theme .qc-surface.qc-capsule button.intentos-send-btn {
+  min-width: 32px;
+  min-height: 32px;
 }
 
 button.intentos-stop-btn {
-  min-width: 32px;
-  min-height: 32px;
-  padding: 0px 9px;
-  border-radius: 10px;
-  background-color: #dc2626;
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  -gtk-icon-shadow: none;
-  border: 1px solid #ef4444;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: #ff453a;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   color: #ffffff;
-  font-weight: 800;
-  font-size: 10pt;
 }
 
 button.intentos-stop-btn:hover {
-  background-color: #ef4444;
+  background-color: #ff5e54;
+}
+
+.qc-surface button.intentos-stop-btn {
+  min-width: 38px;
+  min-height: 38px;
+  border: none;
+}
+
+.qc-surface.qc-capsule button.intentos-stop-btn {
+  min-width: 32px;
+  min-height: 32px;
+}
+
+/* --------------------------------------------------------------------------
+ * Popover Menu Styling (+ More & Recent Sessions)
+ * -------------------------------------------------------------------------- */
+popover.qc-popover > contents {
+  background-color: rgba(28, 32, 44, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  padding: 6px;
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.48),
+    0 3px 10px rgba(0, 0, 0, 0.24);
+}
+
+.intentos-light-theme popover.qc-popover > contents {
+  background-color: rgba(252, 253, 255, 0.985);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow:
+    0 14px 34px rgba(15, 23, 42, 0.16),
+    0 3px 8px rgba(15, 23, 42, 0.08);
+}
+
+popover.qc-popover button.qc-menu-item {
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background-color: transparent;
   background-image: none;
+  border: none;
+  box-shadow: none;
+  color: #edf2fa;
+  font-size: 9.4pt;
+  font-weight: 500;
+}
+
+popover.qc-popover button.qc-menu-item:hover {
+  background-color: rgba(94, 158, 255, 0.18);
   color: #ffffff;
+}
+
+.intentos-light-theme popover.qc-popover button.qc-menu-item {
+  color: #161c28;
+}
+
+.intentos-light-theme popover.qc-popover button.qc-menu-item:hover {
+  background-color: rgba(0, 113, 227, 0.10);
+  color: #0058b3;
+}
+
+popover.qc-popover .qc-menu-heading {
+  font-size: 7.8pt;
+  font-weight: 700;
+  color: #8490a6;
+  padding: 6px 10px 2px 10px;
+}
+
+.intentos-light-theme popover.qc-popover .qc-menu-heading {
+  color: #6b7688;
+}
+
+popover.qc-popover .qc-menu-shortcut {
+  font-size: 8.2pt;
+  color: #7d89a0;
+}
+
+.intentos-light-theme popover.qc-popover .qc-menu-shortcut {
+  color: #808b9d;
+}
+
+popover.qc-popover .qc-menu-sep {
+  min-height: 1px;
+  margin: 4px 8px;
+  background-color: rgba(255, 255, 255, 0.09);
+}
+
+.intentos-light-theme popover.qc-popover .qc-menu-sep {
+  background-color: rgba(15, 23, 42, 0.08);
 }

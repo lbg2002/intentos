@@ -168,7 +168,12 @@ pub fn resolve_active_selection(
 ) -> ActiveBackendSelection {
     if let Some(saved) = load_persisted_backend(core) {
         let effort = normalize_reasoning_effort(Some(&saved.reasoning_effort));
-        if saved.pinned && matches!(saved.backend.as_str(), "zcode" | "codex" | "pi" | "openai") {
+        if saved.pinned
+            && matches!(
+                saved.backend.as_str(),
+                "zcode" | "codex" | "dsh" | "pi" | "openai"
+            )
+        {
             let disc_backend = backends.get(&saved.backend);
             let matched_prov = disc_backend.and_then(|b| {
                 b.providers
@@ -255,14 +260,39 @@ pub async fn set_active_backend_with_options(
 
     if !matches!(
         raw_backend.as_str(),
-        "auto" | "zcode" | "codex" | "pi" | "openai"
+        "auto" | "zcode" | "codex" | "dsh" | "pi" | "openai"
     ) {
         anyhow::bail!(
-            "不支持的后端类型 '{}'（仅支持 auto / zcode / codex / pi / openai）",
+            "不支持的后端类型 '{}'（仅支持 auto / zcode / codex / dsh / pi / openai）",
             raw_backend
         );
     }
 
+    if raw_backend == "dsh" {
+        anyhow::ensure!(
+            payload
+                .get("model")
+                .and_then(Value::as_str)
+                .is_none_or(|s| matches!(s, "" | "deepseek-flash" | "deepseek-v4-pro"))
+                && payload
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| matches!(s, "" | "deepseek-official")),
+            "DSH 未验证该模型/供应商，保留原选择"
+        );
+        let c = discover_backends_catalog_fast(core, opts).await;
+        anyhow::ensure!(
+            c.backends.dsh.available,
+            "DSH 未安装或没有合格的独立沙箱，未更换后端"
+        );
+        anyhow::ensure!(
+            payload
+                .get("base_url")
+                .and_then(Value::as_str)
+                .is_none_or(|v| v.trim().is_empty()),
+            "DSH 不接受 HTTP 地址覆盖"
+        );
+    }
     let effort = normalize_reasoning_effort(
         payload
             .get("reasoning_effort")
@@ -302,6 +332,8 @@ pub async fn set_active_backend_with_options(
     let effective_prov_for_key = req_provider.clone().unwrap_or_else(|| {
         if target_backend_for_key == "openai" {
             "default-openai".to_string()
+        } else if target_backend_for_key == "dsh" {
+            "deepseek-official".into()
         } else {
             format!("{}-default", target_backend_for_key)
         }
@@ -432,6 +464,36 @@ impl Drop for ActiveTurnDropGuard {
 
 /// Execute a unified AIOS Quick-Chat turn (`send_quick_chat_turn`).
 pub async fn send_quick_chat_turn_with_options(
+    core: &IntentOsCore,
+    payload: &Value,
+    opts: &DiscoveryOptions,
+) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        !payload
+            .get("session_id")
+            .and_then(Value::as_str)
+            .is_some_and(|sid| sid.trim().starts_with("qcimport-")),
+        "这是只读的导入归档，请新建会话提问"
+    );
+    let sid = payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let private = payload["incognito"].as_bool().unwrap_or(false)
+        || payload["privacy_policy"]
+            .as_str()
+            .is_some_and(|p| p != "standard")
+        || !PrivacySessionPolicy::from_session(false, Some(sid)).allows_memory_write();
+    crate::policy::with_chat_session(
+        if private { "" } else { sid },
+        Box::pin(send_quick_chat_turn_with_options_in_scope(
+            core, payload, opts,
+        )),
+    )
+    .await
+}
+
+async fn send_quick_chat_turn_with_options_in_scope(
     core: &IntentOsCore,
     payload: &Value,
     opts: &DiscoveryOptions,
@@ -597,6 +659,16 @@ pub async fn send_quick_chat_turn_with_options(
     let mut turn_guard = ActiveTurnDropGuard::new(turn_handle.clone());
     turn_handle.emit_event(AgentEventKind::Started);
 
+    if let Some(response) = super::local_turn::respond(
+        core, &text, &turn_id, &session, privacy, allow_broker_tools, turn_handle.is_cancelled(),
+    )? {
+        turn_guard.mark_completed();
+        // Durable writes have their own idempotent, tombstone-aware receipts;
+        // do not cache personal values or local history across permission changes.
+        complete_turn_atomic(&turn_handle, response.clone(), false);
+        return Ok(response);
+    }
+
     let catalog = discover_backends_catalog_fast(core, opts).await;
     let mut active = catalog.active.clone();
 
@@ -607,7 +679,7 @@ pub async fn send_quick_chat_turn_with_options(
         .get("backend")
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| matches!(*s, "zcode" | "codex" | "pi" | "openai"))
+        .filter(|s| matches!(*s, "zcode" | "codex" | "dsh" | "pi" | "openai"))
     {
         active.backend = b_override.to_string();
         if let Some(disc) = catalog.backends.get(b_override) {
@@ -630,28 +702,16 @@ pub async fn send_quick_chat_turn_with_options(
     active = active.with_computed_label();
 
     let mut extra_blocks: Vec<ContextBlock> = Vec::new();
+    if let Some(skill) = super::local_context_skill::select(&text, privacy, allow_broker_tools) {
+        extra_blocks.push(skill);
+    }
     let mut memory_hits: Vec<Value> = Vec::new();
     let mut memory_dot: Option<TraceDot> = None;
 
-    if privacy.allows_memory_read() {
-        if let Some(arr) = payload.get("memory_hits").and_then(|v| v.as_array()) {
-            memory_hits.extend(arr.iter().cloned());
-        }
-        if let Some(mc) = payload
-            .get("memory_context")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            extra_blocks.push(ContextBlock {
-                id: "personal_memory_injected".to_string(),
-                label: "personal_os_memory".to_string(),
-                content: mc.to_string(),
-                taint: Taint::Memory,
-                data_class: DataClass::Personal,
-            });
-        }
-
+    if privacy == PrivacySessionPolicy::Standard {
+        // Legacy client-provided memory_hits/memory_context are not a trusted
+        // recall source and cannot authorize external transmission. Only daemon
+        // checked local memory below can be added to the model context.
         let (ctx_md, rag_hits) = crate::memory_hub::build_personal_memory_prompt_with_policy(
             core,
             &text,
@@ -673,19 +733,42 @@ pub async fn send_quick_chat_turn_with_options(
             });
         }
 
-        if memory_hits.is_empty()
-            && let Ok(explicit_mems) = core.state_db.list_active_memories()
-            && !explicit_mems.is_empty()
-        {
-            for (id, subj, val) in explicit_mems.iter().take(5) {
-                memory_hits.push(json!({
-                    "id": id,
-                    "kind": "preference",
-                    "title": subj,
-                    "value": val,
-                }));
-            }
+        // Explicit saved personal data is separate from file/application RAG.
+        // A marker, even empty, tells the common prompt builder not to add
+        // the older indiscriminate top-ten block.
+        let chosen = (privacy == PrivacySessionPolicy::Standard)
+            .then(|| crate::config_center::store::read_memory_config(core).ok())
+            .flatten()
+            .filter(|c| c.share_explicit_memories)
+            .and_then(|config| {
+                core.state_db.list_active_memories().ok().map(|rows| {
+                    crate::memory_identity::selected_memories(
+                        rows,
+                        Some(&text),
+                        config.max_recalled_memories_per_turn,
+                    )
+                })
+            })
+            .unwrap_or_default();
+        for (id, subject, value) in &chosen {
+            memory_hits
+                .push(json!({"id":id,"kind":"explicit_memory","title":subject,"value":value}));
         }
+        extra_blocks.push(ContextBlock {
+            id: "user_memories_curated".into(),
+            label: "memories".into(),
+            content: if chosen.is_empty() {
+                String::new()
+            } else {
+                crate::memory_identity::format_context(&chosen)
+            },
+            taint: Taint::Memory,
+            data_class: if chosen.is_empty() {
+                DataClass::Public
+            } else {
+                DataClass::Personal
+            },
+        });
     }
 
     if !memory_hits.is_empty() {
@@ -762,8 +845,9 @@ pub async fn send_quick_chat_turn_with_options(
         ));
     }
 
-    let compressed_history =
-        crate::memory_hub::build_compressed_session_history_with_policy(core, &session, privacy);
+    // The dispatch branch, not the inbound payload or the local archive, selects
+    // the verified history for the actual recipient.
+    let mut compressed_history = crate::memory_hub::CompressedSessionHistory::default();
 
     let task_id = ExecutionContext::new_task_id(privacy);
     core.register_task_privacy_policy(&task_id, privacy);
@@ -807,7 +891,7 @@ pub async fn send_quick_chat_turn_with_options(
         &session,
         &text,
         &extra_blocks,
-        &compressed_history,
+        &mut compressed_history,
         &memory_hits,
         memory_dot.as_ref(),
         allow_broker_tools,
@@ -831,6 +915,24 @@ pub async fn send_quick_chat_turn_with_options(
     let mut outcome = match execution_outcome {
         Ok(o) => o,
         Err(err) => {
+            if err
+                .downcast_ref::<super::providers_cli::QuickCliUnavailable>()
+                .is_some()
+                && !effect_ledger.has_uncertain_or_committed_side_effects()
+            {
+                // A read-only local result may already exist when forwarding is
+                // refused; its sanitized trace remains available in trusted UI.
+                let mut result = json!({"turn_id":turn_id,"session_id":session.session_id,"task_status":"failed","status":"failed","backend_used":active.backend,"model_used":active.model,"reply_markdown":err.to_string(),"trace_dots":effect_ledger.trace_dots,"tool_steps":effect_ledger.tool_steps_json,"pending_approval":null});
+                scrub_json_secrets(&mut result);
+                SensitiveDataGuard::redact_json(&mut result);
+                turn_guard.mark_completed();
+                complete_turn_atomic(
+                    &turn_handle,
+                    result.clone(),
+                    has_explicit_turn_id && privacy.allows_replay_cache(),
+                );
+                return Ok(result);
+            }
             if effect_ledger.has_uncertain_or_committed_side_effects() {
                 let scrubbed_err =
                     SensitiveDataGuard::redact_text(&scrub_text_secrets(&err.to_string())).0;
@@ -951,6 +1053,8 @@ pub async fn send_quick_chat_turn_with_options(
         "handoff_command": outcome.handoff_command,
         "pending_approval": outcome.pending_approval,
         "context_compression": compressed_history.stats,
+        "history_scope": "same_target_ordinary_turns_only",
+        "history_note": "仅续接同一模型最近的普通对话；敏感回合、旧归档及其他后端上下文不发送。本地历史保留。",
     });
     apply_outcome_status_fields(&mut response, &outcome, &effect_ledger);
     scrub_json_secrets(&mut response);
@@ -966,6 +1070,17 @@ pub async fn send_quick_chat_turn_with_options(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn bind_outbound_history(core:&IntentOsCore,session:&SessionState,active:&ActiveBackendSelection,
+    kind:&str,endpoint:&str,privacy:PrivacySessionPolicy, ledger:&mut TurnEffectLedger,
+    history:&mut crate::memory_hub::CompressedSessionHistory) {
+    ledger.verified_history_source=true;
+    if privacy != PrivacySessionPolicy::Standard { return; }
+    let recipient=serde_json::to_string(&(kind,endpoint,&active.backend,&active.provider,&active.model)).unwrap();
+    *history=core.outbound_history.get(&session.session_id,&recipient);
+    ledger.outbound_target=Some(recipient);
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn execute_selected_backend_or_fallback(
     core: &IntentOsCore,
     opts: &DiscoveryOptions,
@@ -976,7 +1091,7 @@ async fn execute_selected_backend_or_fallback(
     session: &SessionState,
     user_text: &str,
     extra_blocks: &[ContextBlock],
-    compressed_history: &crate::memory_hub::CompressedSessionHistory,
+    compressed_history: &mut crate::memory_hub::CompressedSessionHistory,
     memory_hits: &[Value],
     memory_dot: Option<&TraceDot>,
     allow_broker_tools: bool,
@@ -1000,7 +1115,8 @@ async fn execute_selected_backend_or_fallback(
     }
 
     // 1. Direct Managed HTTP Tool-Calling Loop (OpenAI or Anthropic Messages API)
-    if !force_cli
+    if active.backend != "dsh"
+        && !force_cli
         && let Some(transport) = resolve_upstream_transport(
             core,
             opts,
@@ -1011,6 +1127,14 @@ async fn execute_selected_backend_or_fallback(
             strict_incognito,
         )
     {
+        let (kind, endpoint) = match &transport {
+            UpstreamTransport::DirectHttp {base_url,..} => ("http", Some(base_url.clone())),
+            UpstreamTransport::AnthropicHttp {base_url,..} => ("anthropic",Some(base_url.clone())),
+            UpstreamTransport::GatewayLease {..} => ("gateway",core.gateway.resolve_profile("main").ok().map(|(_,p)|p.base_url)),
+        };
+        if let Some(endpoint)=endpoint {
+            bind_outbound_history(core,session,active,kind,&endpoint,privacy,effect_ledger,compressed_history);
+        }
         let res = match transport {
             UpstreamTransport::AnthropicHttp {
                 base_url,
@@ -1105,21 +1229,22 @@ async fn execute_selected_backend_or_fallback(
                         effect_ledger,
                     ));
                 }
-                tracing::warn!(
-                    "Direct HTTP turn on {}:{} failed before side-effects ({}), attempting CLI or submit_intent fallback",
-                    active.backend,
-                    active.provider,
-                    err
-                );
+                return Err(super::providers_cli::QuickCliUnavailable(format!(
+                    "所选 HTTP 模型无法完成该回合；未更换后端或执行其他本机动作。{}",
+                    SensitiveDataGuard::redact_text(&scrub_text_secrets(&err.to_string())).0
+                ))
+                .into());
             }
         }
     }
 
     // 2. Controlled CLI Subprocess Bridge (`zcode`, `codex`, `pi`)
-    if matches!(active.backend.as_str(), "zcode" | "codex" | "pi")
+    if matches!(active.backend.as_str(), "zcode" | "codex" | "dsh" | "pi")
         && let Some(disc) = catalog.backends.get(&active.backend)
         && disc.binary_path.is_some()
     {
+        let endpoint = format!("{:?}/{:?}",disc.binary_path,active.base_url);
+        bind_outbound_history(core,session,active,"cli",&endpoint,privacy,effect_ledger,compressed_history);
         match run_cli_backend_turn(
             core,
             opts,
@@ -1165,32 +1290,25 @@ async fn execute_selected_backend_or_fallback(
                         &scrubbed_err,
                     ));
                 }
-                if effect_ledger.budget_tracker.budget_exhausted
-                    || effect_ledger.budget_tracker.try_record_retry().is_err()
-                {
-                    return Ok(build_budget_exhausted_turn_outcome(
-                        core,
-                        active,
-                        BackendExecutionMode::CliBrokerBridged,
-                        task_id,
-                        session,
-                        user_text,
-                        strict_incognito,
-                        exec_ctx.taints.clone(),
-                        exec_ctx.data_class,
-                        String::new(),
-                        effect_ledger,
-                    ));
-                }
-                tracing::warn!(
-                    "CLI backend '{}' failed before side-effects ({}), falling back to submit_intent",
+                return Err(super::providers_cli::QuickCliUnavailable(format!(
+                    "{} 无法完成该回合；没有改道或执行本机动作。{}",
                     active.backend,
-                    err
-                );
+                    SensitiveDataGuard::redact_text(&scrub_text_secrets(&err.to_string())).0
+                ))
+                .into());
             }
         }
     }
 
+    if active.backend == "dsh"
+        || (active.pinned && matches!(active.backend.as_str(), "zcode" | "codex" | "pi" | "openai"))
+    {
+        return Err(super::providers_cli::QuickCliUnavailable(format!(
+            "{} 的可用通道不存在；未更换后端。",
+            active.backend
+        ))
+        .into());
+    }
     // 3. Deterministic / offline IntentOS fallback (`submit_intent`) — ONLY when zero side-effects committed!
     run_submit_intent_fallback(
         core,
@@ -1275,201 +1393,6 @@ async fn run_submit_intent_fallback(
     ))
 }
 
-/// Resume or deny a paused sensitive capability turn (`backend_bridge` -> `"resume_approved_turn"`).
-pub async fn resume_approved_turn_with_options(
-    core: &IntentOsCore,
-    payload: &Value,
-    opts: &DiscoveryOptions,
-) -> anyhow::Result<Value> {
-    let approval_id = payload
-        .get("approval_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("resume_approved_turn 缺少 approval_id"))?
-        .to_string();
-
-    let raw_decision = payload
-        .get("decision")
-        .or_else(|| payload.get("mode"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("once")
-        .trim()
-        .to_ascii_lowercase();
-    let decision = match raw_decision.as_str() {
-        "approve" | "once" => "once",
-        "session" => "session",
-        "scope" => "scope",
-        "deny" | "reject" | "cancel" => "deny",
-        other => anyhow::bail!(
-            "不支持的审批决策 '{}'（仅支持 once / session / scope / deny）",
-            other
-        ),
-    };
-
-    let req_nonce = payload
-        .get("nonce")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let req_digest = payload
-        .get("digest")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let req_scope_kind = payload
-        .get("scope_kind")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let req_scope_value = payload
-        .get("scope_value")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let ttl_minutes = payload
-        .get("ttl_minutes")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(60)
-        .clamp(1, 24 * 60);
-
-    let mut checkpoint = take_suspended_checkpoint(&approval_id);
-    let policy_pa = core.policy.peek_pending_approval(&approval_id);
-    if checkpoint.is_none()
-        && policy_pa.is_none()
-        && core
-            .state_db
-            .get_suspended_checkpoint_row(&approval_id)?
-            .is_some()
-    {
-        return resume_persisted_checkpoint_across_restart(core, payload, opts).await;
-    }
-    let pa_ref: Option<PendingApproval> = checkpoint
-        .as_ref()
-        .map(|c| c.pending_approval.clone())
-        .or(policy_pa);
-
-    let resume_turn_id = format!(
-        "resume_{}",
-        &uuid::Uuid::new_v4().simple().to_string()[..12]
-    );
-
-    if decision == "deny" {
-        return build_denied_resume_response(
-            core,
-            payload,
-            &approval_id,
-            &resume_turn_id,
-            pa_ref,
-            checkpoint,
-        );
-    }
-
-    if let Some(ref pa) = pa_ref
-        && Utc::now() > pa.expires_at
-    {
-        let _ = core.state_db.delete_suspended_checkpoint_row(&approval_id);
-        let _ = core.deny_pending(&approval_id);
-        anyhow::bail!("审批请求已过期 (expires_at={})", pa.expires_at);
-    }
-
-    if let Some(ref mut cp) = checkpoint {
-        cp.effect_ledger.budget_tracker.start_active_execution();
-    }
-
-    let eff_nonce = req_nonce
-        .or_else(|| pa_ref.as_ref().map(|p| p.nonce.clone()))
-        .unwrap_or_default();
-    let eff_digest = req_digest
-        .or_else(|| pa_ref.as_ref().map(|p| p.digest.clone()))
-        .unwrap_or_default();
-
-    if matches!(decision, "session" | "scope")
-        && let Some((sk, sv)) =
-            extract_approval_grant_target(req_scope_kind, req_scope_value, pa_ref.as_ref())
-    {
-        let _ = core.policy.add_session_grant(&sk, &sv, ttl_minutes);
-    }
-
-    let mut approved_task = core
-        .approve_task(&approval_id, &eff_nonce, &eff_digest)
-        .await?;
-
-    if let Some(sid) = checkpoint
-        .as_ref()
-        .map(|c| c.session.session_id.as_str())
-        .or(approved_task.session_id.as_deref())
-    {
-        let _ = crate::memory_hub::remove_synthetic_approval_echo(core, sid);
-    }
-
-    let paused_args_val = checkpoint
-        .as_ref()
-        .map(|c| c.paused_parsed_args.clone())
-        .or_else(|| pa_ref.as_ref().map(|p| p.arguments.clone()))
-        .unwrap_or_else(|| json!({}));
-
-    let mut step = approved_task
-        .steps
-        .last()
-        .cloned()
-        .unwrap_or_else(|| TaskStep {
-            step_id: approval_id.clone(),
-            capability_id: pa_ref
-                .as_ref()
-                .map(|p| p.capability_id.clone())
-                .unwrap_or_else(|| "approved.capability".to_string()),
-            arguments_summary: paused_args_val.to_string(),
-            status: ExecutionStatus::Exited,
-            verification: intentos_protocol::VerificationReport {
-                state: intentos_protocol::VerificationState::Passed,
-                method: "approved".to_string(),
-                checks: vec!["approved".to_string()],
-                details: None,
-            },
-            changeset_id: approved_task.changeset_ids.last().cloned(),
-            message: approved_task
-                .assistant_message
-                .clone()
-                .unwrap_or_else(|| "已批准并完成执行。".to_string()),
-            data: json!({}),
-            duration_ms: 1,
-        });
-
-    if step.capability_id == "file.search" {
-        supplement_approved_dir_file_search(
-            core,
-            &paused_args_val,
-            &mut step.message,
-            &mut step.data,
-        );
-        if let Some(last_st) = approved_task.steps.last_mut() {
-            last_st.message = step.message.clone();
-            last_st.data = step.data.clone();
-        }
-    }
-
-    if let Some(cp) = checkpoint {
-        return resume_suspended_checkpoint_and_finalize(
-            core,
-            cp,
-            opts,
-            &resume_turn_id,
-            &step,
-            &paused_args_val,
-            &approved_task.changeset_ids,
-        )
-        .await;
-    }
-
-    finalize_non_checkpoint_approved_turn(
-        core,
-        payload,
-        approved_task,
-        &resume_turn_id,
-        &step,
-        &paused_args_val,
-    )
-}
+#[path = "turn_approval.rs"]
+mod turn_approval;
+pub use turn_approval::resume_approved_turn_with_options;

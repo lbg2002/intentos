@@ -2865,6 +2865,7 @@ export default class IntentOsQuickChatExtension extends Extension {
             });
 
             const cardCtx = {
+                originSession: this._sessionId, boundSession: turnData.session_id || this._sessionId,
                 appCard,
                 titleLbl,
                 badgeLbl,
@@ -2983,16 +2984,13 @@ export default class IntentOsQuickChatExtension extends Extension {
     }
 
     _abortActiveTurn() {
-        this._activeTurnToken += 1;
-        const cancelPayload = {session_id: this._sessionId};
-        if (this._activeTurnId)
-            cancelPayload.turn_id = this._activeTurnId;
-        this._activeTurnId = null;
-        this._stopTurnEventPolling();
-        this._setBusyState(false);
-        this._moduleRpc('backend_bridge', 'cancel_turn', cancelPayload).catch(() => {
-            this._rpcCall({method: 'stop_all'}).catch(() => {});
-        });
+        const tid = this._activeTurnId;
+        if (!tid || this._stoppingTurnId === tid) return;
+        this._stoppingTurnId = tid;
+        // The submit worker owns the final state. Never cancel the whole daemon.
+        this._moduleRpc('backend_bridge', 'cancel_turn', {turn_id: tid}).catch(() =>
+            this._moduleRpc('backend_bridge', 'poll_turn_events', {turn_id: tid, wait_ms: 0})
+                .catch(() => null));
     }
 
     _submitFromEntry() {
@@ -3166,6 +3164,8 @@ export default class IntentOsQuickChatExtension extends Extension {
     }
 
     async _resolvePendingApproval(pa, mode, cardCtx) {
+        if (!cardCtx || cardCtx.submitted || cardCtx.originSession !== this._sessionId) return;
+        cardCtx.submitted = true;
         this._hasPendingApproval = false;
         this._activePendingApproval = null;
         this._activePendingCardCtx = null;
@@ -3192,19 +3192,18 @@ export default class IntentOsQuickChatExtension extends Extension {
 
         try {
             // 1. Primary Wave 5 Seamless In-Session Continuation: `backend_bridge.resume_approved_turn`
-            if (pa.approval_id) {
+            if (pa.approval_id && pa.nonce && pa.digest) {
                 try {
                     const r = await this._moduleRpc('backend_bridge', 'resume_approved_turn', {
                         approval_id: pa.approval_id || '',
                         nonce: pa.nonce || '',
                         digest: pa.digest || '',
                         decision: mode === 'deny' ? 'deny' : (mode === 'session' ? 'session' : 'once'),
-                        scope_kind: scope.scope_kind,
-                        scope_value: scope.scope_value,
+                        session_id: cardCtx.boundSession,
                         ttl_minutes: 60,
                     });
 
-                    if (r && typeof r === 'object' && r.status !== 'stub') {
+                    if (r && r.approval_resolved === (mode === 'deny' ? 'denied' : 'approved')) {
                         if (!this._incognito && r.session_id)
                             this._sessionId = String(r.session_id);
                         if (mode === 'session')
@@ -3268,115 +3267,10 @@ export default class IntentOsQuickChatExtension extends Extension {
                         return;
                     }
                 } catch (resumeErr) {
-                    const errTxt = String(resumeErr?.message || resumeErr || '').toLowerCase();
-                    if (!errTxt.includes('unknown action')) {
-                        if (cardCtx?.statusLbl)
-                            cardCtx.statusLbl.set_text(`✗ 授权续跑错误: ${resumeErr?.message || resumeErr}`);
-                        this._setBusyState(false);
-                        return;
-                    }
-                    // Fall through ONLY when daemon does not implement `resume_approved_turn`
+                    throw resumeErr;
                 }
             }
-
-            // 2. Fallback Path (`!pa.approval_id` custom adapter action or legacy `approve`/`deny`)
-            if (mode === 'deny') {
-                if (pa.approval_id)
-                    await this._rpcCall({method: 'deny', params: {approval_id: pa.approval_id}});
-                if (cardCtx) {
-                    cardCtx.appCard?.set_style_class_name('intentos-inline-approval intentos-inline-approval-resolved');
-                    cardCtx.previewBox?.hide();
-                    cardCtx.titleLbl?.set_text('🛡️ 已拒绝执行该敏感操作');
-                    cardCtx.statusLbl?.set_text('已拒绝执行');
-                }
-                this._setBusyState(false);
-                return;
-            }
-
-            if (mode === 'session') {
-                try {
-                    await this._moduleRpc('execution_hub', 'grant_session_scope', {
-                        scope_kind: scope.scope_kind,
-                        scope_value: scope.scope_value,
-                        ttl_minutes: 60,
-                    });
-                } catch (_grantErr) {
-                    if (pa.capability_id) {
-                        try {
-                            await this._moduleRpc('execution_hub', 'create_grant_envelope', {
-                                task_id: pa.task_id || this._sessionId,
-                                capabilities: [pa.capability_id],
-                                resource_scope: [GLib.get_home_dir()],
-                                max_effect: 'write.reversible',
-                                max_operations: 30,
-                            });
-                        } catch (_envErr) {}
-                    }
-                }
-                this._refreshSecurityPostureAsync(false);
-            }
-
-            let resolvedCs = null;
-            let resultMsg = '';
-
-            if (pa.approval_id) {
-                const res = await this._rpcCall({
-                    method: 'approve',
-                    params: {
-                        approval_id: pa.approval_id,
-                        nonce: pa.nonce || '',
-                        digest: pa.digest || '',
-                    },
-                });
-                const csets = Array.isArray(res?.changeset_ids) ? res.changeset_ids : [];
-                if (res?.changeset_id)
-                    resolvedCs = String(res.changeset_id);
-                else if (csets.length > 0)
-                    resolvedCs = String(csets[csets.length - 1]);
-                resultMsg = String(res?.reply_markdown || res?.assistant_message || res?.summary || '已批准并验证执行完成');
-            } else if (pa.app_hint || pa.intent_action) {
-                const res = await this._moduleRpc('app_adapter', 'translate_and_execute', {
-                    app_hint: pa.app_hint || '',
-                    intent_action: pa.intent_action || '',
-                    params: pa.params || {},
-                    approved: true,
-                });
-                if (res?.changeset_id)
-                    resolvedCs = String(res.changeset_id);
-                resultMsg = String(res?.summary || '已放行并执行完成');
-            } else {
-                resultMsg = '已批准本次执行';
-            }
-
-            if (resolvedCs)
-                this._lastChangesetId = resolvedCs;
-
-            if (cardCtx) {
-                cardCtx.appCard?.set_style_class_name('intentos-inline-approval intentos-inline-approval-resolved');
-                cardCtx.previewBox?.hide();
-                cardCtx.titleLbl?.set_text(
-                    mode === 'session'
-                        ? '🛡️ 已放行本会话范围 · 已继续会话'
-                        : '🛡️ 敏感权限已批准 · 已继续会话'
-                );
-                const scopeNote = mode === 'session' ? ' (已加入本会话放行范围)' : '';
-                cardCtx.statusLbl?.set_text(`✓ ${resultMsg}${scopeNote}`);
-                if (cardCtx.mdContainer && resultMsg) {
-                    cardCtx.mdContainer.destroy_all_children();
-                    this._renderMarkdownIntoBubble(cardCtx.mdContainer, resultMsg);
-                }
-                cardCtx.setCurrentReplyMd?.(resultMsg);
-                if (resolvedCs && cardCtx.statusRow) {
-                    const undoBtn = new St.Button({
-                        style_class: 'intentos-btn-undo',
-                        label: '↶ 撤销',
-                        reactive: true,
-                    });
-                    undoBtn.connect('clicked', () => this._triggerUndo(resolvedCs));
-                    cardCtx.statusRow.add_child(undoBtn);
-                }
-            }
-            this._scrollToBottom();
+            throw new Error('缺少绑定凭证或服务端确认；请核验原任务，未重发');
         } catch (err) {
             if (cardCtx?.statusLbl)
                 cardCtx.statusLbl.set_text(`✗ 审批错误: ${err.message}`);

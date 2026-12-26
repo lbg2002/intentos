@@ -488,8 +488,38 @@ impl Default for BrainDomainConfig {
 // Domain 3: Memory (`memory_config`, §11, §14.2)
 // ============================================================================
 
+/// User-owned draft templates. They are never executed merely by selection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuickPrompt {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub slash: String,
+    pub prompt: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryDomainConfig {
+    /// Additional user-level guidance, not a grant or a system override.
+    #[serde(default)]
+    pub assistant_prompt: String,
+    /// Local storage is separate from sharing selected records with a model.
+    #[serde(default)]
+    pub memory_egress_reviewed_v1: bool,
+    #[serde(default)]
+    pub share_assistant_prompt: bool,
+    #[serde(default)]
+    pub share_explicit_memories: bool,
+    /// None uses built-in drafts; Some(empty) intentionally disables the list.
+    #[serde(default)]
+    pub quick_prompts: Option<Vec<QuickPrompt>>,
+    /// Explicit opt-in to Ubuntu's local recently-used metadata. Not file-content authorization.
+    #[serde(default)]
+    pub recent_file_history_enabled: bool,
+    #[serde(default)]
+    pub recent_file_history_all_local: bool,
+    #[serde(default)]
+    pub recent_file_history_roots: Vec<String>,
     #[serde(default = "default_compaction_tokens")]
     pub session_compaction_threshold_tokens: usize,
     #[serde(default = "default_true")]
@@ -519,6 +549,14 @@ fn default_max_recalled() -> usize {
 impl Default for MemoryDomainConfig {
     fn default() -> Self {
         Self {
+            assistant_prompt: String::new(),
+            share_explicit_memories: false,
+            memory_egress_reviewed_v1: false,
+            share_assistant_prompt: false,
+            quick_prompts: None,
+            recent_file_history_enabled: false,
+            recent_file_history_all_local: false,
+            recent_file_history_roots: Vec::new(),
             session_compaction_threshold_tokens: 48000,
             propose_candidates_on_session_end: true,
             auto_save_explicit_preferences: true,
@@ -840,6 +878,25 @@ pub struct InteractionDomainConfig {
     pub hotkey: String,
     #[serde(default = "default_surface_mode")]
     pub default_surface_mode: String,
+    /// None preserves the pre-integration floating/workspace behavior.
+    #[serde(default)]
+    pub quick_chat_layout: Option<String>,
+    #[serde(default = "default_quick_chat_blur")]
+    pub quick_chat_blur: String,
+    #[serde(default = "default_theme")]
+    pub quick_chat_motion: String,
+    #[serde(default)]
+    pub quick_chat_notifications: bool,
+    #[serde(default = "default_quick_chat_glass_style")]
+    pub quick_chat_glass_style: String,
+    #[serde(default = "default_quick_chat_opacity")]
+    pub quick_chat_opacity: u8,
+    #[serde(default = "default_quick_chat_reading_opacity")]
+    pub quick_chat_reading_opacity: u8,
+    #[serde(default = "default_quick_chat_corner_radius")]
+    pub quick_chat_corner_radius: u8,
+    #[serde(default = "default_quick_chat_width")]
+    pub quick_chat_width: u16,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default = "default_ui_scale")]
@@ -854,6 +911,24 @@ pub struct InteractionDomainConfig {
 
 fn default_hotkey() -> String {
     "<Super><Shift>space".to_string()
+}
+fn default_quick_chat_blur() -> String {
+    "auto".to_string()
+}
+fn default_quick_chat_glass_style() -> String {
+    "crystal".to_string()
+}
+fn default_quick_chat_opacity() -> u8 {
+    91
+}
+fn default_quick_chat_reading_opacity() -> u8 {
+    97
+}
+fn default_quick_chat_corner_radius() -> u8 {
+    24
+}
+fn default_quick_chat_width() -> u16 {
+    692
 }
 fn default_surface_mode() -> String {
     "floating".to_string()
@@ -876,6 +951,15 @@ impl Default for InteractionDomainConfig {
         Self {
             hotkey: default_hotkey(),
             default_surface_mode: default_surface_mode(),
+            quick_chat_layout: None,
+            quick_chat_blur: default_quick_chat_blur(),
+            quick_chat_motion: default_theme(),
+            quick_chat_notifications: false,
+            quick_chat_glass_style: default_quick_chat_glass_style(),
+            quick_chat_opacity: default_quick_chat_opacity(),
+            quick_chat_reading_opacity: default_quick_chat_reading_opacity(),
+            quick_chat_corner_radius: default_quick_chat_corner_radius(),
+            quick_chat_width: default_quick_chat_width(),
             theme: default_theme(),
             ui_scale_percent: 100,
             auto_hide_on_focus_loss: true,

@@ -421,16 +421,20 @@ impl IntentRouter {
         }
     }
 
-    fn try_route_explicit_memory(&self, text: &str) -> Option<RoutedIntent> {
-        let rest = text
-            .strip_prefix("记住")
-            .or_else(|| text.strip_prefix("以后默认"))?;
-        let fact = rest
+    pub(crate) fn try_route_explicit_memory(&self, text: &str) -> Option<RoutedIntent> {
+        let raw = crate::memory_identity::remember_fact(text)?;
+        let classified = crate::memory_identity::classify_fact(raw);
+        let fact = raw
             .trim()
-            .trim_start_matches(['：', ':', '，', ','])
+            .trim_end_matches(['。', '！', '!', '；', ';'])
             .trim();
-        if fact.is_empty() {
-            return None;
+        // A malformed explicit memory command must not fall through to a model
+        // which could pretend to remember it.
+        if classified.is_err() {
+            return Some(RoutedIntent::SaveExplicitMemory {
+                subject: String::new(),
+                value: String::new(),
+            });
         }
 
         // Structured file-association preference (`A22`: "docx 用 WPS 打开" / "用 Okular 打开 pdf")
@@ -468,10 +472,8 @@ impl IntentRouter {
             });
         }
 
-        Some(RoutedIntent::SaveExplicitMemory {
-            subject: "user.preference".into(),
-            value: fact.to_string(),
-        })
+        let (subject, value) = classified.ok()?;
+        Some(RoutedIntent::SaveExplicitMemory { subject, value })
     }
 
     fn try_route_app_and_window(&self, text: &str) -> Option<RoutedIntent> {
@@ -561,17 +563,20 @@ impl IntentRouter {
         // 1. Recent files
         if matches!(
             t,
-            "最近改过的文件"
-                | "最近修改的文件"
-                | "最近的文件"
-                | "最近文档"
-                | "查看最近文件"
-                | "recent files"
+            "最近改过的文件" | "最近修改的文件" | "查看最近修改的文件" | "recently modified files"
         ) {
             return Some(RoutedIntent::ExecuteL0 {
                 capability_id: "file.recent".into(),
                 arguments: json!({ "limit": 10 }),
                 summary: "列出最近修改的授权文件".into(),
+            });
+        }
+
+        if let Some(arguments) = crate::memory_hub::recent_chat::query(t) {
+            return Some(RoutedIntent::ExecuteL0 {
+                capability_id: "file.recent_opened".into(),
+                arguments,
+                summary: "列出已授权的系统最近使用文件元数据".into(),
             });
         }
 

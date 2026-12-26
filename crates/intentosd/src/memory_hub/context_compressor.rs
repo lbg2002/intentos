@@ -908,7 +908,7 @@ pub fn hydrate_session_qa_turns_with_policy(
     session_id: &str,
     policy: PrivacySessionPolicy,
 ) -> Vec<HydratedQaTurn> {
-    if !policy.allows_memory_read() {
+    if !policy.allows_memory_read() || session_id.starts_with("qcimport-") {
         return Vec::new();
     }
 
@@ -1139,7 +1139,7 @@ pub fn preview_session_compression(
         // Fallback to most recently updated session in `memory_hub.db` if omitted
         let conn = db.conn.lock().unwrap();
         conn.query_row(
-            "SELECT session_id FROM chat_sessions ORDER BY updated_epoch DESC LIMIT 1",
+            "SELECT session_id FROM chat_sessions WHERE session_id NOT GLOB 'qcimport-*' ORDER BY updated_epoch DESC LIMIT 1",
             [],
             |r| r.get::<_, String>(0),
         )

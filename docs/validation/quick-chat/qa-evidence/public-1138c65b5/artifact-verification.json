@@ -1,0 +1,33 @@
+{
+  "source_commit": "1138c65b517d7aae88aee80e82b7cf4a5128bebd",
+  "build": "cargo build --release --locked --offline --workspace; two build jobs; clean public checkout",
+  "source_date_epoch": "public source commit timestamp",
+  "rust_path_remap": "--remap-path-prefix=$BUILD_HOME=/build/user --remap-path-prefix=/tmp=/build/temp; TMPDIR moved to build disk",
+  "package_files": {
+    "intentos_0.1.0+qc.20261225_amd64.deb": {
+      "bytes": 17723008,
+      "sha256": "64a158d31223b83be0433a69ad34b46f1603684bc06aeb9a51c4e6691450c384"
+    },
+    "IntentOS-QuickChat-1138c65b5-amd64.tar.gz": {
+      "bytes": 23607555,
+      "sha256": "94787f10a67056eed39521c2e575a836accf1ebfa0f14fa0cada1b50f8869351"
+    }
+  },
+  "executable_sha256_in_both": {
+    "intentos-import-redact": "ac6a98bfb7bbae20c9e8caab2c34151124e11317b61974162740dca8dd7caf9c",
+    "intentosctl": "09e93109b41b170a8cdf3cfc77db9292709d2a94373bcef697e3b7a48778a9b5",
+    "intentosd": "3f109c46c751f9aca670399dccf157d4a9342c83c4680c2814625180b71a5975"
+  },
+  "raw_payload_file_count": {
+    "deb": 180,
+    "tar": 240
+  },
+  "private_build_path_scan": "zero observed occurrences of machine home or test-run paths across regular payloads, no claim of exhaustive secret detection",
+  "checks": [
+    "dpkg configure/install/second install/remove in private offline namespace",
+    "prebuilt user install/smoke-private-IPC/real GTK/reinstall/rollback/remove, synthetic preference retained",
+    "reextract final tar, separate clean test HOME, launch installed binary and GTK, remove after test",
+    "same full SOURCE_COMMIT inside both artifacts",
+    "identical three executable hashes in both artifacts"
+  ]
+}

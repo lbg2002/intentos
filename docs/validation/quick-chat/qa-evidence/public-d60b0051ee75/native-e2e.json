@@ -1,0 +1,96 @@
+{
+  "case": "native GTK widgets + real isolated displayless daemon + loopback model",
+  "steps": [
+    {
+      "step": 0,
+      "reply_visible": true,
+      "error_visible": false,
+      "same_session": true,
+      "elapsed_ms": 533.4141409839503
+    },
+    {
+      "step": 1,
+      "reply_visible": true,
+      "error_visible": false,
+      "same_session": true,
+      "elapsed_ms": 396.49347198428586
+    },
+    {
+      "step": 2,
+      "reply_visible": true,
+      "error_visible": false,
+      "same_session": true,
+      "elapsed_ms": 397.2384739900008
+    },
+    {
+      "step": 3,
+      "reply_visible": false,
+      "error_visible": true,
+      "same_session": true,
+      "elapsed_ms": 96.77366400137544
+    },
+    {
+      "step": 4,
+      "reply_visible": true,
+      "error_visible": false,
+      "same_session": true,
+      "elapsed_ms": 399.1272040293552
+    }
+  ],
+  "model_requests": [
+    {
+      "kind": 0,
+      "prior_user_in_context": true,
+      "messages": 2,
+      "stream": true
+    },
+    {
+      "kind": 1,
+      "prior_user_in_context": true,
+      "messages": 4,
+      "stream": true
+    },
+    {
+      "kind": 2,
+      "prior_user_in_context": true,
+      "messages": 6,
+      "stream": true
+    },
+    {
+      "kind": 3,
+      "prior_user_in_context": true,
+      "messages": 8,
+      "stream": true
+    },
+    {
+      "kind": 4,
+      "prior_user_in_context": true,
+      "messages": 8,
+      "stream": true
+    }
+  ],
+  "complete": true,
+  "continuation_context_seen": true,
+  "launch_probe": {
+    "layout": "launcher",
+    "compact": true,
+    "listed_fixture": true,
+    "catalog_fixture": true,
+    "clicked": true,
+    "security": "balanced",
+    "notice": "正在核验…",
+    "flight": false,
+    "verification": false
+  },
+  "launch": {
+    "notice": "启动请求已结束 · 未能确认应用窗口",
+    "marker_count": 1,
+    "elapsed_ms": 1201.343524036929,
+    "flight": false,
+    "verification": false,
+    "inline_notice_visible": false
+  },
+  "error": null,
+  "generic_notification_received": true,
+  "synthetic_private_text_in_notification": false
+}

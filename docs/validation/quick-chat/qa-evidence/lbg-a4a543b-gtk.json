@@ -1,0 +1,626 @@
+{
+  "metric": "entry process to GTK after-paint observed in primary; not physical shortcut; no backend execution",
+  "requested_cold": 20,
+  "requested_hot": 100,
+  "complete": true,
+  "cold": {
+    "n": 20,
+    "failures": 0,
+    "editable": 20,
+    "p50_ms": 323.802187,
+    "p95_ms": 366.433697,
+    "max_ms": 379.703232,
+    "samples": [
+      {
+        "ms": 379.703232,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 319.531576,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 303.081127,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 341.878421,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 332.507623,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 339.861295,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 366.433697,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 307.73764,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 337.368054,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 329.159651,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 330.59281,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 322.151766,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 360.861935,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 327.216675,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 294.740932,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 301.198965,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 302.536281,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 296.185543,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 299.220251,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 323.802187,
+        "editable_logical_focus": true,
+        "active": false
+      }
+    ]
+  },
+  "hot": {
+    "n": 100,
+    "failures": 0,
+    "editable": 100,
+    "p50_ms": 177.615759,
+    "p95_ms": 196.326042,
+    "max_ms": 321.088928,
+    "samples": [
+      {
+        "ms": 321.088928,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 191.858898,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 207.667799,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 187.923171,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 196.326042,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 198.00123,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 202.191038,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 181.797178,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 182.145719,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 182.627363,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 174.723658,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 189.499931,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 180.153019,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 189.914006,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 174.464697,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 178.134368,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 182.609398,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 181.375367,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 186.545085,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 174.879183,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 186.537801,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 188.889983,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 193.00524,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 179.925997,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 179.192695,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 178.27805,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 170.689323,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 172.807491,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 168.520288,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 197.215717,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 181.251841,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 171.203478,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 172.224514,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 169.119233,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 181.755356,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 187.593031,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 174.872799,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 191.316485,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 173.997207,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 190.909312,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 174.229268,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 173.326966,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 193.877362,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 193.938688,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 179.71277,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 183.119072,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 183.204484,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 182.733731,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 186.662144,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 172.352356,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 168.676361,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 168.804375,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 182.568406,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 176.223359,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 170.426902,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 169.050591,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 167.289139,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 188.292205,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 184.418866,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 169.949846,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 168.89738,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 170.73165,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 176.410824,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 171.814714,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 176.681107,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 169.772069,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 170.870363,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 184.690411,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 169.186197,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 171.542518,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 173.407665,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 183.387488,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 177.615759,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 182.367103,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 185.15925,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 183.478871,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 173.063793,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 170.155234,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 177.594157,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 173.255787,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 178.090549,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 176.700621,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 170.118064,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 171.219943,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 170.033803,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 170.320858,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 183.49953,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 195.709062,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 178.784534,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 175.069647,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 170.539362,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 174.936985,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 177.83913,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 172.59944,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 166.234104,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 171.307589,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 167.221007,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 181.009464,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 174.524312,
+        "editable_logical_focus": true,
+        "active": false
+      },
+      {
+        "ms": 173.055815,
+        "editable_logical_focus": true,
+        "active": false
+      }
+    ]
+  }
+}

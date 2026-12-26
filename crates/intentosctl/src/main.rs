@@ -15,7 +15,7 @@ use intentos_protocol::{
 };
 use intentosd::config::XdgPaths;
 use intentosd::core::IntentOsCore;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -85,6 +85,11 @@ enum Commands {
     },
     /// 拒绝待审批单
     Deny { approval_id: String },
+    /// 用户明确确认的本地通知型提醒（不会执行命令或调用模型）
+    Reminder {
+        #[command(subcommand)]
+        action: ReminderCommands,
+    },
     /// 查看最近的任务列表与状态
     Tasks {
         #[arg(short, long, default_value_t = 15)]
@@ -146,6 +151,52 @@ enum MemoryCommands {
     Set { subject: String, value: String },
     /// 删除一条记忆并写入拒绝指纹（M-03）
     Delete { id_or_subject: String },
+}
+
+#[derive(Subcommand)]
+enum ReminderCommands {
+    /// 查看提醒及送达状态
+    List,
+    /// 登记通知型提醒，时间必须带时区
+    Create {
+        title: String,
+        #[arg(long)]
+        at: String,
+        #[arg(long)]
+        repeat_minutes: Option<i64>,
+        #[arg(long, default_value = "desktop", value_parser=["desktop","island"])]
+        channel: String,
+        #[arg(long)]
+        confirm: bool,
+        /// 可选稳定请求 ID，重试时复用以防重复创建
+        #[arg(long)]
+        id: Option<String>,
+    },
+    Pause {
+        id: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+    Resume {
+        id: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+    Cancel {
+        id: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+    Ack {
+        id: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+    Delete {
+        id: String,
+        #[arg(long)]
+        confirm: bool,
+    },
 }
 
 pub enum ClientHandle {
@@ -272,10 +323,68 @@ async fn main() -> anyhow::Result<()> {
         _ => {}
     }
 
+    if let Commands::Reminder { action } = &cli.command {
+        let paths = XdgPaths::resolve(cli.base_dir.as_deref(), repo_root.clone());
+        let sock = paths.ui_socket_path();
+        anyhow::ensure!(
+            UnixStream::connect(&sock).await.is_ok(),
+            "IntentOS 服务未启动；不会在脱机模式下登记无法送达的提醒"
+        );
+        let mut client = ClientHandle::Socket { sock_path: sock };
+        let (action, payload) = match action {
+            ReminderCommands::List => ("reminder_list", json!({})),
+            ReminderCommands::Create {
+                title,
+                at,
+                repeat_minutes,
+                channel,
+                confirm,
+                id,
+            } => {
+                anyhow::ensure!(
+                    *confirm,
+                    "请先核对名称、时间和通知途径，明确同意后加 --confirm"
+                );
+                let id = id
+                    .clone()
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                // Emit the stable correlation ID before the RPC, for safe recovery if
+                // the connection fails after the server committed the request.
+                eprintln!("提醒请求 ID: {id}");
+                (
+                    "reminder_create",
+                    json!({"title":title,"due_at":at,"repeat_minutes":repeat_minutes,"channel":channel,"confirmed":confirm,"id":id}),
+                )
+            }
+            other => {
+                let (name, id, confirm) = match other {
+                    ReminderCommands::Pause { id, confirm } => ("reminder_pause", id, confirm),
+                    ReminderCommands::Resume { id, confirm } => ("reminder_resume", id, confirm),
+                    ReminderCommands::Cancel { id, confirm } => ("reminder_cancel", id, confirm),
+                    ReminderCommands::Ack { id, confirm } => ("reminder_ack", id, confirm),
+                    ReminderCommands::Delete { id, confirm } => ("reminder_delete", id, confirm),
+                    _ => unreachable!(),
+                };
+                anyhow::ensure!(*confirm, "请明确确认操作 --confirm");
+                (name, json!({"id":id,"confirmed":confirm}))
+            }
+        };
+        let result = client
+            .call(UiRpcRequest::ModuleRpc {
+                domain: "execution_hub".into(),
+                action: action.into(),
+                payload,
+            })
+            .await?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+
     let mut client =
         ClientHandle::connect_or_embed(cli.base_dir.as_deref(), repo_root.clone()).await?;
 
     match cli.command {
+        Commands::Reminder { .. } => unreachable!(),
         Commands::Ui => {
             tui::run_interactive_tui(&mut client).await?;
         }
