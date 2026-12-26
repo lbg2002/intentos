@@ -147,14 +147,9 @@ pub fn lookup_provider_credential(paths: &XdgPaths, provider_id: &str) -> Option
         }
     }
 
-    std::env::var("INTENTOS_API_KEY")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::env::var("OPENAI_API_KEY")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        })
+    // Provider-specific storage only; unbound global environment tokens
+    // must not be exposed to a different provider's endpoint.
+    None
 }
 
 pub fn has_provider_credential(paths: &XdgPaths, provider_id: &str, base_url: &str) -> bool {
