@@ -25,6 +25,7 @@ chmod 0755 "${PKG_DIR}" "${PKG_DIR}/DEBIAN"
 cp "${REPO_ROOT}/target/release/intentosd" "${PKG_DIR}/usr/bin/intentosd"
 cp "${REPO_ROOT}/target/release/intentosctl" "${PKG_DIR}/usr/bin/intentosctl"
 cp "${REPO_ROOT}/desktop/gtk-fallback/intentos-launcher.py" "${PKG_DIR}/usr/bin/intentos-launcher"
+install -m 0644 "${REPO_ROOT}/desktop/settings/software_update.py" "${PKG_DIR}/usr/lib/intentos/software_update.py"
 cp "${REPO_ROOT}/desktop/settings/intentos-settings.py" "${PKG_DIR}/usr/bin/intentos-settings"
 chmod 0755 \
   "${PKG_DIR}/usr/bin/intentosd" \
@@ -49,6 +50,7 @@ Section: utils
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: IntentOS Contributors <maintainers@intentos.org>
+Depends: python3, pkexec | policykit-1, libnotify-bin, ca-certificates
 Recommends: bubblewrap, pipewire-bin | wireplumber, xdg-utils, python3-gi, gir1.2-gtk-4.0, nodejs
 Description: Intent-driven intelligent desktop shell and capability runtime for Ubuntu
  IntentOS provides a <30ms L0/L1/L2 hybrid intent router, 87 structured desktop

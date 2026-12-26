@@ -1018,6 +1018,74 @@ def run_settings_ui(
                 flow.remove(child)
                 child = nxt
 
+        def _check_software_update(self, button, win):
+            if not button.get_sensitive():
+                return
+            button.set_sensitive(False)
+            button.set_label("正在检查…")
+            helper = "/usr/lib/intentos/software_update.py"
+
+            def show(data):
+                button.set_label("检查更新")
+                button.set_sensitive(True)
+                if not win.get_visible():
+                    return False
+                item = data.get("offer")
+                dialog = Gtk.Window(title="软件更新", transient_for=win, modal=True, resizable=True)
+                dialog.set_default_size(410, -1)
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+                for side in ("top", "bottom", "start", "end"):
+                    getattr(box, "set_margin_" + side)(22)
+                dialog.set_child(box)
+                title = Gtk.Label(xalign=0, wrap=True, css_classes=["title-2"])
+                title.set_text(("更新至 " + item["tag"]) if item else
+                               ("检查未完成" if data.get("error") else "暂无正式更新"))
+                box.append(title)
+                summary = data.get("error") or ("当前版本 " + data.get("current", ""))
+                if item:
+                    summary += f"   ·   {item['size'] / 1000000:.1f} MB"
+                box.append(Gtk.Label(label=summary, xalign=0, wrap=True, css_classes=["dim-label"]))
+                if item:
+                    notes = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                                      max_width_chars=40, selectable=True)
+                    notes.set_text(item["notes"])
+                    scroll = Gtk.ScrolledWindow(max_content_height=260, propagate_natural_height=True,
+                                                 hscrollbar_policy=Gtk.PolicyType.NEVER)
+                    scroll.set_child(notes)
+                    box.append(scroll)
+                actions = Gtk.Box(spacing=10, halign=Gtk.Align.END)
+                later = Gtk.Button(label="稍后" if item else "关闭", css_classes=["pill"])
+                later.connect("clicked", lambda *_: dialog.close())
+                actions.append(later)
+                if item:
+                    def install(go):
+                        go.set_sensitive(False)
+                        try:
+                            subprocess.Popen(["/usr/bin/python3", "-I", "-B", helper, "--install", item["token"]],
+                                             start_new_session=True, stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        except OSError:
+                            title.set_text("无法启动安装，请重试。")
+                            go.set_sensitive(True)
+                            return
+                        dialog.close()
+                    go = Gtk.Button(label="立即更新", css_classes=["pill", "suggested-action"])
+                    go.connect("clicked", install)
+                    actions.append(go)
+                box.append(actions)
+                dialog.present()
+                return False
+
+            def lookup():
+                try:
+                    result = subprocess.run(["/usr/bin/python3", "-I", "-B", helper],
+                                            capture_output=True, timeout=40, check=False)
+                    data = json.loads(result.stdout)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    data = {"error": "请检查网络连接和 IntentOS 安装状态。"}
+                GLib.idle_add(show, data)
+            threading.Thread(target=lookup, daemon=True).start()
+
         def build_all_pages_onto_window(self, win: Gtk.Window) -> Gtk.Stack:
             self.win = win
             win.set_title("IntentOS 设置中心 (11 页全要素配置 · v0.3)")
@@ -1043,6 +1111,9 @@ def run_settings_ui(
             theme_toggle_btn.connect("clicked", lambda _b: self._apply_theme(not self.light_theme))
 
             left_panel.append(sidebar)
+            updates = Gtk.Button(label="检查更新", margin_start=10, margin_end=10, margin_bottom=8)
+            updates.connect("clicked", self._check_software_update, win)
+            left_panel.append(updates)
             left_panel.append(theme_toggle_btn)
 
             stack = Gtk.Stack()
