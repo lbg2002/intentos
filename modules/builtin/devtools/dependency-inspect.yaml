@@ -1,6 +1,6 @@
 id: dependency.inspect
 version: 1
-summary: 诊断应用程序、二进制或 .desktop 启动器的动态链接库依赖（对比纯净桌面环境与当前环境 ldd、缺失 .so、Conda/LD_LIBRARY_PATH 冲突及解释器权限）
+summary: 静态检查可执行文件、.desktop 启动器、执行权限及脚本解释器；不运行目标，不验证动态库、符号解析或实际启动
 category: devtools
 aliases: ["依赖检查", "动态库冲突诊断", "软件启动异常诊断", "dependency inspect"]
 l0_patterns:
@@ -23,7 +23,7 @@ input_schema:
     env_ld_library_path:
       type: string
       maxLength: 2048
-      description: 可选用于复现实验的自定义 LD_LIBRARY_PATH（留空则读取当前进程真实环境变量）
+      description: 兼容旧调用的可选参数；现已忽略，不读取、不加载其中的库
 effects: [observe]
 idempotent: true
 execution:
@@ -32,4 +32,4 @@ execution:
 undo: none
 verification:
   kind: structured_output
-feedback: "已完成可执行文件、解释器与双环境 ldd 依赖诊断"
+feedback: "已完成静态检查；运行时依赖和实际启动未经验证"

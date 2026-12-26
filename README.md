@@ -75,7 +75,7 @@ intentos/
 │   │       ├── capability_snapshot.rs# 版本化预序列化能力快照与亚毫秒级检索索引
 │   │       ├── world_state.rs        # 隐私门控 WorldState 环境状态与统一 ResourceResolver
 │   │       ├── terminal_agent.rs     # C0-C4 受控终端 CommandProposal 分类器与沙箱执行器
-│   │       ├── diagnostics.rs        # Linux 系统日志/动态库(ldd)/网络代理/性能瓶颈诊断与验证修复
+│   │       ├── diagnostics.rs        # Linux 系统日志/启动器和可执行文件静态检查/网络代理/性能瓶颈诊断与验证修复
 │   │       ├── app_adapter/          # 5 层 SoftwareCapabilityProvider + 9 大类深扫转译层
 │   │       ├── memory_hub/           # 个人记忆、文档章节大纲索引 & 非线性时间衰减上下文压缩
 │   │       ├── speech_hub/           # 离线 ONNX 语音模型下载管理 + PipeWire/ALSA 录音转写

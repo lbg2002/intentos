@@ -7,6 +7,8 @@ import json, os, pathlib, subprocess, sys, tempfile, time
 
 CASES = {
     'intentosd': (
+        'diagnostics::tests::dependency_exact_program_does_not_select_same_named_desktop_launcher',
+        'diagnostics::tests::m2d_scenario2_static_elf_and_broken_desktop_repair_loop',
         'backend_bridge::tests::test_m1_cli_broker_bridge_executes_tool_call_and_suspends_on_pending_approval',
         'terminal_agent::tests::c2_reversible_write_requires_approval_snapshots_changeset_and_undoes_plus_redacts',
     ),
