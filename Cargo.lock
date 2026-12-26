@@ -860,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "intentos-capability-sdk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "intentos-protocol",
  "regex",
@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "intentos-fsops"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "hex",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "intentos-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "hex",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "intentos-sandbox"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "intentosctl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -939,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "intentosd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",

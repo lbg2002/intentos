@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build native Ubuntu/Debian package `intentos_0.1.0_amd64.deb` (`WP15`, §16.2).
+# Build native Ubuntu/Debian package (`WP15`, §16.2).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VERSION="${1:-0.1.0}"
+VERSION="${1:-$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' "$REPO_ROOT/Cargo.toml" | head -1)}"
 ARCH="$(dpkg --print-architecture)"
 [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9.+:~-]*$ ]] || { echo "Invalid package version" >&2; exit 2; }
 BINS="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}/release"

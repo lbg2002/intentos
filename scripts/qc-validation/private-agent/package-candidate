@@ -1,5 +1,5 @@
 #!/bin/bash
-# Package a clean, explicitly pinned candidate with binaries from its offline build.
+# Package a clean, explicitly pinned candidate or explicit release with binaries from its offline build.
 # No install, activation, network, tag or release. Verify package payload fingerprints.
 set -euo pipefail
 repo=$(realpath "${1:?frozen checkout}"); binaries=$(realpath "${2:?release binaries}")
@@ -9,7 +9,13 @@ test "$(git -C "$repo" rev-parse HEAD)" = "$sha"
 test -z "$(git -C "$repo" status --porcelain)"
 for n in intentosd intentosctl intentos-import-redact; do test -x "$binaries/$n"; done
 arch=$(dpkg --print-architecture); case "$arch" in amd64|arm64) ;; *) exit 1 ;; esac
-version="0.1.0+qc.${sha:0:12}"; name="intentos_${version}_${arch}_user"
+base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' "$repo/Cargo.toml" | head -1)
+[[ $base =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+channel=candidate; version="$base+qc.${sha:0:12}"
+if [[ -n ${5:-} ]]; then
+    test "$5" = "$base"; version=$base; channel=release
+fi
+name="intentos_${version}_${arch}_user"
 export SOURCE_DATE_EPOCH=$(git -C "$repo" log -1 --format=%ct)
 mkdir -m700 "$out"; mkdir -m700 "$out/stage" "$out/stage/$name" "$out/deb" "$out/verify"
 bundle=$out/stage/$name
@@ -17,7 +23,7 @@ git -C "$repo" archive "$sha" -- LICENSE README.md scripts desktop packaging mod
 mkdir "$bundle/bin"
 for n in intentosd intentosctl intentos-import-redact; do install -m755 "$binaries/$n" "$bundle/bin/$n"; done
 printf '%s\n' "$sha" > "$bundle/SOURCE_COMMIT"
-printf '{"version_base":"0.1.0","version":"%s","channel":"candidate","arch":"%s","source_commit":"%s"}\n' "$version" "$arch" "$sha" > "$bundle/intentos-release.json"
+printf '{"version_base":"%s","version":"%s","channel":"%s","arch":"%s","source_commit":"%s"}\n' "$base" "$version" "$channel" "$arch" "$sha" > "$bundle/intentos-release.json"
 target=$out/stage/build; mkdir -p "$target/release"
 for n in intentosd intentosctl intentos-import-redact; do ln -s "$binaries/$n" "$target/release/$n"; done
 CARGO_TARGET_DIR="$target" bash "$repo/packaging/deb/build-deb.sh" "$version" "$out/deb"
@@ -31,4 +37,9 @@ for n in intentosd intentosctl intentos-import-redact; do
     cmp "$binaries/$n" "$out/verify/user/$name/bin/$n"
     cmp "$binaries/$n" "$out/verify/deb/usr/bin/$n"
 done
-(cd "$out";sha256sum "deb/$(basename "$deb")" "$name.tar.gz" > SHA256SUMS;sha256sum -c SHA256SUMS)
+if [[ $channel == release ]]; then
+    cp "$deb" "$out/"
+    (cd "$out";sha256sum "$(basename "$deb")" "$name.tar.gz" > SHA256SUMS;sha256sum -c SHA256SUMS)
+else
+    (cd "$out";sha256sum "deb/$(basename "$deb")" "$name.tar.gz" > SHA256SUMS;sha256sum -c SHA256SUMS)
+fi
