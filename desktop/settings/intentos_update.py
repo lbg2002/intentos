@@ -41,6 +41,23 @@ def _semver(raw):
     return tuple(map(int, m.groups())) if m else None
 
 
+def _deb_version(raw, marker=Path("/usr/share/doc/intentos/SOURCE_COMMIT")):
+    """Accept an official version or our own source-bound candidate, never arbitrary suffixes."""
+    if _semver(raw):
+        return raw, "release"
+    m = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+)\+qc\.([a-f0-9]{12})", raw or "")
+    if not m or not _semver(m.group(1)):
+        return None, None
+    try:
+        if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 128:
+            return None, None
+        sha = marker.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return None, None
+    if not re.fullmatch(r"[a-f0-9]{40}", sha) or sha[:12] != m.group(2):
+        return None, None
+    return m.group(1), "candidate"
+
 def installed_state():
     """Identify this install, not merely an unrelated package/core version."""
     data = Path(os.environ.get("XDG_DATA_HOME", Path.home()/".local/share"))
@@ -72,7 +89,8 @@ def installed_state():
             return dict(mode="user", version=None, display="用户安装 · 未知构建版本", arch=arch)
 
     if deb and source.is_relative_to(Path("/usr/share/intentos")) and fields[2]==arch:
-        return dict(mode="deb", version=fields[1], display=f"DEB · {fields[1]}", arch=arch)
+        version, channel = _deb_version(fields[1])
+        return dict(mode="deb", version=version, display=f"DEB · {fields[1]}", arch=arch, channel=channel)
     return dict(mode="unknown", version=None, display="开发/未知安装 · 未知正式版本", arch=arch)
 
 

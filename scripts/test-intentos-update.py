@@ -55,6 +55,37 @@ class Security(unittest.TestCase):
             x=json.loads(json.dumps(GOOD));mutate(x)
             with self.assertRaises(u.UpdateError):check(x)
 
+    def test_source_bound_candidate_deb_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker=Path(tmp)/"SOURCE_COMMIT"
+            sha="40402cb497434a2819533ead528c7b85584a2453"
+            marker.write_text(sha+"\n",encoding="ascii")
+            self.assertEqual(u._deb_version("0.1.0+qc."+sha[:12],marker),("0.1.0","candidate"))
+            self.assertEqual(u._deb_version("0.2.0",marker),("0.2.0","release"))
+            for raw in ("0.1.0+qc."+("b"*12),"0.1.0~qc."+sha[:12],"0.1.0+qc."+sha,"00.1.0+qc."+sha[:12],"0.1.0+deb1"):
+                self.assertEqual(u._deb_version(raw,marker),(None,None))
+            marker.write_bytes(b"\xff")
+            self.assertEqual(u._deb_version("0.1.0+qc."+sha[:12],marker),(None,None))
+            marker.unlink()
+            self.assertEqual(u._deb_version("0.1.0+qc."+sha[:12],marker),(None,None))
+            target=marker.with_name("link-target");target.write_text(sha)
+            marker.symlink_to(target)
+            self.assertEqual(u._deb_version("0.1.0+qc."+sha[:12],marker),(None,None))
+            marker.unlink();marker.write_text(sha+"\n",encoding="ascii")
+            original=u._deb_version
+            for version, expected in (("0.1.0","available"),("0.2.0","current"),("0.3.0","current")):
+                raw=version+"+qc."+sha[:12]
+                with patch.object(u,"__file__","/usr/share/intentos/desktop/settings/intentos_update.py"), \
+                     patch.object(u,"_command",return_value="installed "+raw+" amd64"), \
+                     patch.object(u,"_deb_version",side_effect=lambda raw: original(raw,marker)), \
+                     patch.object(u.os,"uname",return_value=type("U",(),{"machine":"x86_64"})()), \
+                     patch.dict(u.os.environ,{"XDG_DATA_HOME":tmp}):
+                    installed=u.installed_state()
+                    self.assertEqual(installed["version"],version)
+                    self.assertEqual(installed["channel"],"candidate")
+                    self.assertIn(raw,installed["display"])
+                    self.assertEqual(check(installed=installed)["status"],expected)
+
     def test_download_never_installs_and_never_trusts_stale_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             cache=Path(tmp)/"cache"
