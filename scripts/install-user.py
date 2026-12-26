@@ -32,6 +32,7 @@ def main():
     action.add_argument("--rollback", action="store_true")
     action.add_argument("--uninstall", action="store_true")
     p.add_argument("--adopt-legacy", action="store_true", help="back up existing conflicting ordinary entry files before replacing them")
+    p.add_argument("--update-from", type=Path, help="verified prebuilt payload for an in-place user update")
     a = p.parse_args()
     repo = Path(__file__).resolve().parents[1]
     home = Path.home()
@@ -44,6 +45,12 @@ def main():
     with (root / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         cur, prev = root / "current", root / "previous"
+        if a.update_from is not None:
+            if not (a.prebuilt and a.no_activate) or any((a.uninstall, a.rollback, a.legacy_extension, a.adopt_legacy)):
+                p.error("invalid update options")
+            if not cur.is_symlink() or cur.resolve() != repo or not repo.is_relative_to((root / "revisions").resolve()):
+                p.error("installed revision changed during update")
+            repo = a.update_from.resolve(strict=True)
         manifest = root / "entries.json"
         owned = json.loads(manifest.read_text()) if manifest.exists() else {}
         if a.uninstall:
@@ -127,6 +134,7 @@ def main():
             atomic_text(pay/"intentos-release.json",json.dumps(meta),0o644)
         (pay/"scripts").mkdir()
         shutil.copy2(repo/"scripts/intentos_asr_runner.py",pay/"scripts")
+        shutil.copy2(repo/"scripts/install-user.py",pay/"scripts")
         icons = ((repo/"docs/tasks/quick-chat/examples/ring.svg").read_text())
         bindir = home/".local/bin"
         quoted = shlex.quote(str(cur))

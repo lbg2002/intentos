@@ -1,4 +1,4 @@
-"""Opt-in official releases, verified download only. No program execution/installation."""
+"""Opt-in official releases, verified download and explicit background installation."""
 from __future__ import annotations
 
 import gzip
@@ -218,7 +218,12 @@ def _check(data, installed, *, cancel=None, fetch=_fetch):
             matches.append(match[1].lower())
     if len(matches)!=1 or (package["digest"] and matches[0]!=package["digest"]):
         raise UpdateError("官方资产 SHA256 不唯一或来源不一致")
-    out.update(status="available",message="发现正式更新。可校验下载本安装渠道的包。安装需先结束所有任务和待审批、关闭程序，手动完成；不会自动安装。",asset=name,_package=package,_sha256=matches[0])
+    body = m.get("body")
+    notes = body.strip() if isinstance(body, str) else ""
+    out.update(status="available", message="确认后将自动下载、校验并安装。",
+               asset=name, _package=package, _sha256=matches[0], _installed=dict(installed),
+               notes=notes[:12000] or "此版本未提供更新说明。",
+               _notes_digest=hashlib.sha256(notes.encode("utf-8", "replace")).hexdigest())
     return out
 
 
@@ -230,7 +235,8 @@ def check_update(installed=None,cancel=None):
 def _download_checked(checked,cancel=None,progress=None,*,installed,fetch,cache,inspect):
     # Never trust an earlier mutable UI dictionary to specify asset/URL/hash.
     fresh=_check(fetch(API,MAX_META,cancel),installed,cancel=cancel,fetch=fetch)
-    if fresh["status"]!="available" or checked.get("version")!=fresh["version"] or checked.get("asset")!=fresh["asset"] or checked.get("_sha256")!=fresh["_sha256"]:
+    if fresh["status"]!="available" or checked.get("version")!=fresh["version"] or checked.get("asset")!=fresh["asset"] or any(
+            checked.get(key) != fresh[key] for key in ("_sha256", "_notes_digest", "_installed")):
         raise UpdateError("正式发行或安装状态已变化；请重新检查并确认")
     pkg=fresh["_package"]
     cache.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -310,3 +316,95 @@ def _inspect_deb(path):
 def download_update(checked,cancel=None,progress=None):
     cache=Path(os.environ.get("XDG_CACHE_HOME",Path.home()/".cache"))/"intentos-update"
     return _download_checked(checked,cancel,progress,installed=installed_state(),fetch=_fetch,cache=cache,inspect=_inspect_deb)
+
+
+def _require_idle(installed):
+    """Never stop the daemon, resume a task, or touch an approval for an upgrade."""
+    base = os.environ.get("INTENTOS_BASE_DIR")
+    run = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/intentos-run-{os.getuid()}"
+    sock = Path(base)/"run/ui.sock" if base else Path(run)/"intentos/ui.sock"
+    try:
+        sock.stat()
+    except FileNotFoundError:
+        return
+    ctl = (Path(__file__).resolve().parents[2]/"bin/intentosctl"
+           if installed["mode"] == "user" else Path("/usr/bin/intentosctl"))
+    try:
+        status = json.loads(_command([str(ctl), "--json", "status"]))
+        tasks = json.loads(_command([str(ctl), "--json", "tasks", "--limit", "100"]))
+        if not isinstance(status, dict) or not isinstance(tasks, list):
+            raise ValueError
+        terminal = {"completed", "partially_completed", "failed", "cancelled"}
+        if status.get("pending_approvals") != 0 or any(
+                not isinstance(t, dict) or t.get("status") not in terminal for t in tasks):
+            raise UpdateError("请先完成运行中的任务和待审批操作，再检查更新。")
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        raise UpdateError("无法确认当前任务状态，已暂停安装。") from exc
+
+
+def _unpack_user(path, destination, version, arch):
+    # Only regular files/directories under a fresh private directory. Never restore
+    # archive ownership, special bits or links. Bound decompression on this pass too.
+    stem = f"intentos_{version}_{arch}_user"
+    _inspect_user_archive(path, version, arch)
+    with gzip.open(path, "rb") as raw, tarfile.open(fileobj=_BoundedArchive(raw, None), mode="r|") as tar:
+        for entry in tar:
+            parts = entry.name.rstrip("/").split("/")
+            if parts[0] != stem or any(x in ("", ".", "..") or "\\" in x for x in parts):
+                raise UpdateError("用户包路径异常。")
+            dest = destination.joinpath(*parts)
+            if entry.isdir():
+                dest.mkdir(parents=True, exist_ok=True)
+            elif entry.isfile() and entry.size <= 128*1024*1024:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(entry) as src, dest.open("xb") as out:
+                    shutil.copyfileobj(src, out)
+                dest.chmod(0o755 if entry.mode & 0o111 else 0o644)
+            else:
+                raise UpdateError("用户包包含不支持的文件。")
+    return destination / stem
+
+
+def install_update(checked, path):
+    installed = installed_state()
+    if installed != checked.get("_installed") or installed["mode"] not in ("deb", "user"):
+        raise UpdateError("安装方式或版本已变化，请重新检查。")
+    if path.is_symlink() or path.name != checked["asset"] or path.stat().st_size > MAX_PACKAGE:
+        raise UpdateError("安装文件已变化。")
+    with path.open("rb") as src:
+        # Ubuntu 22.04 ships Python 3.10, before hashlib.file_digest.
+        hasher = hashlib.sha256()
+        while chunk := src.read(256 * 1024):
+            hasher.update(chunk)
+        digest = hasher.hexdigest()
+    if digest != checked["_sha256"]:
+        raise UpdateError("安装前完整性校验失败。")
+    version, arch = checked["version"], installed["arch"]
+    if _semver(version) <= _semver(installed["version"]):
+        raise UpdateError("当前安装已是相同或更新版本。")
+    if installed["mode"] == "deb":
+        if tuple(_inspect_deb(path)) != ("intentos", version, arch):
+            raise UpdateError("安装包身份已变化。")
+        _require_idle(installed)
+        try:
+            result = subprocess.run(["/usr/bin/pkexec", "/usr/bin/apt-get", "install",
+                                     "--no-remove", "-y", str(path.absolute())], stdin=subprocess.DEVNULL)
+        except OSError as exc:
+            raise UpdateError("无法启动系统授权安装器。") from exc
+        if result.returncode or installed_state().get("version") != version:
+            raise UpdateError("系统安装未完成，请检查授权或软件包状态。")
+    else:
+        local = Path(__file__).resolve().parents[2]
+        installer = local / "scripts/install-user.py"
+        if not installer.is_file() or installer.is_symlink():
+            raise UpdateError("当前用户版缺少本机更新组件，请先安装新版。")
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            payload = _unpack_user(path, Path(tmp), version, arch)
+            _require_idle(installed)
+            # Execute the currently installed helper, never the downloaded script.
+            result = subprocess.run(["/usr/bin/python3", "-I", str(installer), "--no-activate",
+                                     "--prebuilt", "--update-from", str(payload)], stdin=subprocess.DEVNULL)
+            marker = local.parent.parent / "current/intentos-release.json"
+            if result.returncode or json.loads(marker.read_text()).get("version") != version:
+                raise UpdateError("用户版安装未完成，请检查本地文件和可用空间。")
+    return version
