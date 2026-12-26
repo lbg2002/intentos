@@ -1,7 +1,7 @@
 name: Assistant software update tests
 on:
   push:
-    branches: [main, feature/one-click-software-update-assistant]
+    branches: [main, feature/one-click-software-update-assistant, release/0.2.0]
 permissions:
   contents: read
 jobs:
