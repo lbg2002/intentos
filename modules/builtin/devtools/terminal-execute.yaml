@@ -1,6 +1,6 @@
 id: terminal.execute
 version: 2
-summary: 在受控 OS 沙箱（bwrap/Landlock）内按 C0–C4 多因子风险分级执行结构化 CommandProposal（支持字面量 Bash 单命令输入并编译为 argv，危险修改审批）
+summary: 此版本暂停受控终端执行（真实隔离验收待完成），所有 terminal.execute 请求均拒绝，不执行命令。
 category: devtools
 aliases: ["受控终端执行", "沙箱命令执行", "controlled terminal", "command proposal"]
 l0_patterns: []

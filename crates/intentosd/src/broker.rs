@@ -95,6 +95,10 @@ impl CapabilityBroker {
     pub fn descriptors(&self) -> Vec<&CapabilityDescriptor> {
         self.ordered_ids
             .iter()
+            .filter(|id| {
+                id.as_str() != crate::terminal_agent::TERMINAL_EXECUTE_CAPABILITY_ID
+                    || crate::restricted_release::terminal_enabled()
+            })
             .filter_map(|id| self.descriptors.get(id))
             .collect()
     }
@@ -166,6 +170,13 @@ impl CapabilityBroker {
 
     /// Validate schema, evaluate policy, and either execute, request nonce-bound approval, or deny.
     pub async fn dispatch(&self, call: &CapabilityCall) -> anyhow::Result<BrokerDispatchOutcome> {
+        if call.capability_id == crate::terminal_agent::TERMINAL_EXECUTE_CAPABILITY_ID
+            && !crate::restricted_release::terminal_enabled()
+        {
+            return Ok(BrokerDispatchOutcome::Denied {
+                reason: crate::restricted_release::TERMINAL_DISABLED.into(),
+            });
+        }
         // M2-A Dynamic Discovery Meta-Tools (`capability.search/describe/invoke`, `app.discover`, `resource.resolve`, `task.verify`)
         if crate::meta_tools::is_meta_tool(&call.capability_id) {
             return Box::pin(self.dispatch_meta_tool(call)).await;
@@ -406,6 +417,12 @@ impl CapabilityBroker {
         desc: &CapabilityDescriptor,
         args: &Value,
     ) -> anyhow::Result<CapabilityResult> {
+        anyhow::ensure!(
+            desc.id != crate::terminal_agent::TERMINAL_EXECUTE_CAPABILITY_ID
+                || crate::restricted_release::terminal_enabled(),
+            "{}",
+            crate::restricted_release::TERMINAL_DISABLED
+        );
         if desc.id == "media.control" && self.has_live_user_gui() {
             return self.execute_live_media_control(request_id, args).await;
         }

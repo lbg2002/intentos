@@ -4017,6 +4017,11 @@ pub async fn execute_command_proposal(
     call: &CapabilityCall,
     proposal: &CommandProposal,
 ) -> anyhow::Result<BrokerDispatchOutcome> {
+    if !crate::restricted_release::terminal_enabled() {
+        return Ok(BrokerDispatchOutcome::Denied {
+            reason: crate::restricted_release::TERMINAL_DISABLED.into(),
+        });
+    }
     let classification = classify_command_proposal(core, proposal);
     let origin_str = format!("{:?}", call.origin);
 
@@ -4131,6 +4136,11 @@ pub async fn execute_approved_command_proposal(
     task_id: &str,
     proposal: &CommandProposal,
 ) -> anyhow::Result<CapabilityResult> {
+    anyhow::ensure!(
+        crate::restricted_release::terminal_enabled(),
+        "{}",
+        crate::restricted_release::TERMINAL_DISABLED
+    );
     let classification = classify_command_proposal(core, proposal);
     if classification.tier == TerminalSafetyTier::C4Forbidden || classification.denied {
         let reason = classification

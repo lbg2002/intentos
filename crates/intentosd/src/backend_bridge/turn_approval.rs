@@ -102,6 +102,9 @@ async fn resume_approved_turn_with_options_in_scope(
     {
         anyhow::bail!("审批不存在或已被消费；拒绝重放");
     }
+    if decision != "deny" {
+        crate::backend_bridge::turn_checkpoint::check_restricted_resume(core, &approval_id)?;
+    }
     let mut checkpoint = take_suspended_checkpoint(&approval_id)?;
     let policy_pa = core.policy.peek_pending_approval(&approval_id);
     if checkpoint.is_none()

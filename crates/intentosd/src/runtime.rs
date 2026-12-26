@@ -472,6 +472,9 @@ impl AgentCoordinator {
     pub fn active_runtime_label(&self) -> String {
         let script = self.paths.pi_adapter_script();
         if self.preferred_runtime == "pi" && script.exists() {
+            if !crate::restricted_release::cli_enabled() {
+                return "pi-adapter (安全限制：未验收，禁用)".into();
+            }
             "pi-adapter (sandboxed)".into()
         } else {
             "native-rust".into()
@@ -703,6 +706,13 @@ impl AgentCoordinator {
 
         let tools = self.build_initial_l2_tools(user_text, privacy);
 
+        anyhow::ensure!(
+            self.preferred_runtime != "pi"
+                || !self.paths.pi_adapter_script().exists()
+                || crate::restricted_release::cli_enabled(),
+            "{}",
+            crate::restricted_release::CLI_DISABLED
+        );
         let (profile, _) = self.gateway.resolve_profile("main")?;
         let run_token = self.gateway.issue_run_lease(task_id, "main", data_class);
         let run_id = format!("run_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
@@ -805,6 +815,11 @@ impl AgentCoordinator {
     }
 
     fn spawn_pi_worker_process(&self, key: &WarmWorkerKey) -> anyhow::Result<PooledPiWorker> {
+        anyhow::ensure!(
+            crate::restricted_release::cli_enabled(),
+            "{}",
+            crate::restricted_release::CLI_DISABLED
+        );
         let worker_dir = key
             .script_path
             .parent()

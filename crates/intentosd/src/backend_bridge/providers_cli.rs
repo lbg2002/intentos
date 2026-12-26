@@ -501,6 +501,13 @@ pub async fn probe_cli_binary_capabilities(
     disc: &DiscoveredBackend,
     opts: &DiscoveryOptions,
 ) -> CliIsolationCapabilities {
+    if !crate::restricted_release::cli_enabled() {
+        return CliIsolationCapabilities::missing(
+            backend,
+            PathBuf::new(),
+            crate::restricted_release::CLI_DISABLED,
+        );
+    }
     let Some(raw_bin_str) = disc
         .binary_path
         .as_deref()
@@ -1783,6 +1790,11 @@ pub async fn run_cli_backend_turn_with_policy(
     effect_ledger: &mut TurnEffectLedger,
 ) -> anyhow::Result<TurnExecutionOutcome> {
     anyhow::ensure!(
+        crate::restricted_release::cli_enabled(),
+        "{}",
+        crate::restricted_release::CLI_DISABLED
+    );
+    anyhow::ensure!(
         quick_chat_sandbox_ready(sandbox_probe),
         "安全拒绝 (UnverifiedRejected)：本机未提供已验证的独立挂载/用户命名空间，未启动 CLI"
     );
@@ -2115,6 +2127,11 @@ pub async fn continue_resumed_cli_turn(
     approved_tool_content: String,
     approved_is_err: bool,
 ) -> anyhow::Result<TurnExecutionOutcome> {
+    anyhow::ensure!(
+        crate::restricted_release::cli_enabled(),
+        "{}",
+        crate::restricted_release::CLI_DISABLED
+    );
     let sandbox_probe = probe_sandbox_support();
     let caps = probe_cli_binary_capabilities(&cp.active.backend, &disc, eff_opts).await;
     let policy = CliExecutionPolicy::standard(allow_broker_tools);
@@ -3029,6 +3046,24 @@ printf '来自未验证 CLI 的纯文本回复 <intentos_tool_call>{"name":"disp
                     );
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn restricted_release_cli_chat_and_broker_do_not_start() {
+        let (_tmp, core) = setup_cli_test_core();
+        let opts = DiscoveryOptions::isolated_for_test(core.paths.config_dir.clone());
+        let disc=make_disc_backend("zcode", Some("/fixture/not-installed".into()), Some("fixture-model"));
+        let active=make_active_selection("zcode","fixture","fixture-model");
+        let session=test_session("fixture_release");
+        let compressed=crate::memory_hub::build_compressed_session_history(&core,&session,false);
+        let caps=probe_cli_binary_capabilities("zcode",&disc,&opts).await;
+        assert!(!caps.verified_from_help && caps.detail.contains("尚未验收"));
+        for allow in [false,true] {
+            let mut ledger=TurnEffectLedger::new("fixture_turn");
+            let handle=Arc::new(ActiveTurnHandle::new("fixture_turn".into(),Some(session.session_id.clone())));
+            let result=run_cli_backend_turn(&core,&opts,&disc,&active,&handle,"fixture_task",&session,"普通聊天",&[],&compressed,&[],None,false,allow,&mut ledger).await;
+            assert!(matches!(result, Err(e) if e.to_string().contains("尚未验收")));
         }
     }
 

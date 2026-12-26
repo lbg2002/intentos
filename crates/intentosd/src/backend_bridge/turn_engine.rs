@@ -1243,6 +1243,9 @@ async fn execute_selected_backend_or_fallback(
         && let Some(disc) = catalog.backends.get(&active.backend)
         && disc.binary_path.is_some()
     {
+        if !crate::restricted_release::cli_enabled() {
+            return Err(super::providers_cli::QuickCliUnavailable(crate::restricted_release::CLI_DISABLED.into()).into());
+        }
         let endpoint = format!("{:?}/{:?}",disc.binary_path,active.base_url);
         bind_outbound_history(core,session,active,"cli",&endpoint,privacy,effect_ledger,compressed_history);
         match run_cli_backend_turn(

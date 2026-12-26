@@ -21,6 +21,7 @@ pub mod meta_tools;
 pub mod policy;
 mod quick_chat;
 pub mod resource;
+mod restricted_release;
 pub mod router;
 pub mod runtime;
 pub mod security_guard;

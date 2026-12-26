@@ -2806,6 +2806,44 @@ impl Drop for ApprovalClaim {
     }
 }
 
+pub(crate) fn check_restricted_resume(
+    core: &IntentOsCore,
+    approval_id: &str,
+) -> anyhow::Result<()> {
+    fn check(cp: &SuspendedTurnCheckpoint) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !matches!(cp.dialect, SuspendedDialectState::Cli { .. })
+                || crate::restricted_release::cli_enabled(),
+            "{}",
+            crate::restricted_release::CLI_DISABLED
+        );
+        anyhow::ensure!(
+            cp.pending_approval.capability_id
+                != crate::terminal_agent::TERMINAL_EXECUTE_CAPABILITY_ID
+                || crate::restricted_release::terminal_enabled(),
+            "{}",
+            crate::restricted_release::TERMINAL_DISABLED
+        );
+        Ok(())
+    }
+    if let Some(cp) = suspended_approval_turns().lock().unwrap().get(approval_id) {
+        check(cp)?;
+    }
+    if let Some(row) = core.state_db.get_suspended_checkpoint_row(approval_id)? {
+        let dto: PersistedCheckpointDto = serde_json::from_str(&row.checkpoint_json)?;
+        check(&dto.into_checkpoint())?;
+    }
+    if let Some(pa) = core.policy.peek_pending_approval(approval_id) {
+        anyhow::ensure!(
+            pa.capability_id != crate::terminal_agent::TERMINAL_EXECUTE_CAPABILITY_ID
+                || crate::restricted_release::terminal_enabled(),
+            "{}",
+            crate::restricted_release::TERMINAL_DISABLED
+        );
+    }
+    Ok(())
+}
+
 pub fn take_suspended_checkpoint(
     approval_id: &str,
 ) -> anyhow::Result<Option<SuspendedTurnCheckpoint>> {
@@ -3215,6 +3253,7 @@ pub(super) async fn resume_persisted_checkpoint_across_restart(
         );
     }
 
+    check_restricted_resume(core, &approval_id)?;
     let requested_scope = match (req_scope_kind, req_scope_value) {
         (Some(k), Some(v)) => Some((k, v)),
         (None, Some(v)) => Some(("", v)),

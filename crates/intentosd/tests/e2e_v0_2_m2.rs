@@ -1979,3 +1979,35 @@ async fn m2_test5_open_ended_research_workspace_synthesis_goal() {
         }
     }
 }
+
+
+// Release-boundary test: synthetic benign command, no execution/attack fixture.
+#[tokio::test]
+async fn restricted_release_broker_and_existing_approval_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("authorized");
+    std::fs::create_dir(&root).unwrap();
+    let target = root.join("fixture.txt");
+    std::fs::write(&target, "synthetic fixture").unwrap();
+    let base = tmp.path().join("home");
+    let repo = repo_root_dir();
+    let xdg = XdgPaths::resolve(Some(&base), repo.clone());
+    xdg.ensure_dirs().unwrap();
+    let cfg = AppConfig { authorized_directories: vec![root.display().to_string()], allow_simulated_hardware_fallback: true, ..AppConfig::default() };
+    std::fs::write(xdg.config_dir.join("config.toml"), toml::to_string_pretty(&cfg).unwrap()).unwrap();
+    let core = IntentOsCore::initialize_with_simulated_settings(&base, repo).unwrap();
+    let args = json!({"program":"echo","argv":["fixture"]});
+    let call = CapabilityCall { request_id:"fixture_req".into(), task_id:"fixture_task".into(), capability_id:"terminal.execute".into(), arguments:args.clone(), origin:InvocationOrigin::UserExplicit, taints:vec![] };
+    assert!(matches!(core.broker.dispatch(&call).await.unwrap(), BrokerDispatchOutcome::Denied{reason} if reason.contains("尚未验收")));
+    assert!(core.broker.descriptors().iter().all(|d| d.id != "terminal.execute"));
+    let desc = core.broker.get_descriptor("terminal.execute").unwrap();
+    assert!(core.broker.execute_approved("fixture_req","fixture_task",desc,&args).await.is_err());
+    let pending = core.policy.issue_pending_approval("fixture_task", desc, &args, "synthetic pre-upgrade approval", false);
+    let res = core.handle_trusted_ui_rpc("fixture_ui".into(), UiRpcRequest::Approve{ approval_id: pending.approval_id.clone(), nonce:pending.nonce.clone(), digest:pending.digest.clone() }).await;
+    assert!(!res.ok && res.error.unwrap_or_default().contains("尚未验收"));
+    assert!(core.policy.peek_pending_approval(&pending.approval_id).is_some());
+    let search = CapabilityCall { request_id:"fixture_search".into(), task_id:"fixture_search_task".into(), capability_id:"file.search".into(), arguments:json!({"query":"fixture.txt", "directory":root}), origin:InvocationOrigin::UserExplicit, taints:vec![] };
+    let BrokerDispatchOutcome::Executed(r) = core.broker.dispatch(&search).await.unwrap() else {panic!("authorized read-only search must still work")};
+    assert!(r.data.to_string().contains("fixture.txt"), "{:?}",r.data);
+    assert_eq!(std::fs::read_to_string(target).unwrap(),"synthetic fixture");
+}

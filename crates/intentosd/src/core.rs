@@ -2143,6 +2143,7 @@ impl IntentOsCore {
         digest: &str,
         record_standalone_turn: bool,
     ) -> anyhow::Result<Task> {
+        crate::backend_bridge::turn_checkpoint::check_restricted_resume(self, approval_id)?;
         let pa = self
             .policy
             .verify_and_consume(approval_id, nonce, digest)
