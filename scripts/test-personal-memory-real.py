@@ -170,4 +170,4 @@ print("fixture:"+json.dumps([m in data for m in {(USER,ASSISTANT,PROJECT,PREF,ST
 
 if __name__=="__main__":
     binary,repo=map(lambda x:Path(x).resolve(),sys.argv[1:3])
-    for backend in ("openai","zcode"):scenario(binary,repo,backend)
+    for backend in (("openai",) if "--http-only" in sys.argv[3:] else ("openai","zcode")):scenario(binary,repo,backend)

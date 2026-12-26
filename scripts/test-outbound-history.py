@@ -81,11 +81,11 @@ print("fixture:"+json.dumps(marks)+(" "+{PREF!r} if marks[0] else ""))
             def ask(text,sid=None,turn=None,**kw):
                 return module("backend_bridge","send_quick_chat_turn",dict(session_id=sid or "ses_"+uuid.uuid4().hex,turn_id=turn or uuid.uuid4().hex,text=text,allow_broker_tools=False,force_cli=backend=="zcode",**kw))
             sid="ses_provenance_probe"
-            def select(kind):
+            def select(kind,route="v1"):
                 nonlocal backend
                 backend=kind
                 conf={"backend":backend,"provider":"fixture-local","model":"fixture-model"}
-                if backend=="openai":conf.update(base_url=f"http://127.0.0.1:{server.server_port}/v1",api_key="fixture-only")
+                if backend=="openai":conf.update(base_url=f"http://127.0.0.1:{server.server_port}/{route}",api_key="fixture-only")
                 module("backend_bridge","set_active_backend",conf)
             def check(q,want):
                 reply=ask(q,sid=sid)["reply_markdown"]
@@ -115,7 +115,10 @@ print("fixture:"+json.dumps(marks)+(" "+{PREF!r} if marks[0] else ""))
             # A different exact route gets neither a personal answer nor a direct
             # user-supplied ordinary turn that was sent to another recipient.
             check("普通对话："+ASSISTANT,[False,True,False,False])
-            select("zcode" if backend=="openai" else "openai")
+            if "--http-only" in sys.argv[3:]:
+                select("openai", route="v2")
+            else:
+                select("zcode" if backend=="openai" else "openai")
             check("普通问候",[False]*4)
             p.terminate();p.wait(timeout=8);p,path=start()
             check("普通问候",[False]*4)
@@ -139,4 +142,4 @@ print("fixture:"+json.dumps(marks)+(" "+{PREF!r} if marks[0] else ""))
 
 if __name__=="__main__":
     binary,repo=map(lambda x:Path(x).resolve(),sys.argv[1:3])
-    for backend in ("openai","zcode"):scenario(binary,repo,backend)
+    for backend in (("openai",) if "--http-only" in sys.argv[3:] else ("openai","zcode")):scenario(binary,repo,backend)

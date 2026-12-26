@@ -14,6 +14,11 @@ bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-net --new-session --d
   --setenv INTENTOS_SKILL_FIXTURE isolated --chdir /fixture -- \
   /usr/bin/python3 /source/scripts/qc-validation/test-active-local-skill.py openai /source /bin-fixture/intentosd
 
+if [ "${2:-}" = --http-only ]; then
+  echo "NOT APPLICABLE: external CLI intentionally disabled"
+  exit 0
+fi
+
 # Test the real CLI host boundary in its native environment. Daemon and wrapper
 # run with an empty environment, temp HOME/XDG/base/cwd, fixture-only discovery
 # (include_system_paths=false), closed HTTP proxies, and no session bus.

@@ -48,6 +48,7 @@ def rpc(op,params=None):
 def mod(d,act,data):return rpc('module_rpc',{'domain':d,'action':act,'payload':dict(data,home_dir=str(home),probe_remote_models=False)})
 def ask(t):return mod('backend_bridge','send_quick_chat_turn',{'session_id':'qa_'+uuid.uuid4().hex,'turn_id':uuid.uuid4().hex,'text':t,'allow_broker_tools':False})
 def set_backend(v):
+ if "http-only" in sys.argv[2:]: v="openai"
  conf={'backend':v,'provider':'fixture-local','model':'fixture-only'}
  if v=='openai':conf.update(base_url='http://127.0.0.1:'+str(srv.server_port)+'/v1',api_key='fixture-only')
  mod('backend_bridge','set_active_backend',conf)
@@ -83,7 +84,7 @@ try:
  if len(sys.argv)>1 and sys.argv[1] in ('scoped','baseline-scoped'):
   import runpy
   runpy.run_path('/lab/scoped-memory.py',init_globals=dict(globals()))
- print('PASS: one DB, three restarts, cross ZCode→HTTP→ZCode→HTTP, fresh session each turn, default-local recall, replace, forget and no HTTP request.')
+ print('PASS: one DB, three restarts, HTTP-selected local deterministic recall, replace, forget and no HTTP request.' if 'http-only' in sys.argv[2:] else 'PASS: one DB, three restarts, cross ZCode→HTTP→ZCode→HTTP, fresh session each turn, default-local recall, replace, forget and no HTTP request.')
 finally:
  if proc.poll() is None:proc.terminate();proc.wait(8)
  srv.shutdown()
