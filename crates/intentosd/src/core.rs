@@ -80,6 +80,27 @@ impl IntentOsCore {
         custom_base: Option<&std::path::Path>,
         repo_root: PathBuf,
     ) -> anyhow::Result<Arc<Self>> {
+        Self::initialize_inner(custom_base, repo_root, SystemSettingsEngine::new)
+    }
+
+    /// Construct an explicitly scoped synthetic fixture. Audio, display and desktop settings
+    /// never probe or use the host's corresponding devices in this mode. Not a CLI/RPC option.
+    #[cfg(feature = "synthetic-settings-fixture")]
+    #[doc(hidden)]
+    pub fn initialize_with_simulated_settings(
+        fixture_base: &std::path::Path,
+        repo_root: PathBuf,
+    ) -> anyhow::Result<Arc<Self>> {
+        Self::initialize_inner(Some(fixture_base), repo_root, |db, _| {
+            SystemSettingsEngine::simulated(db)
+        })
+    }
+
+    fn initialize_inner(
+        custom_base: Option<&std::path::Path>,
+        repo_root: PathBuf,
+        settings_provider: fn(Arc<StateDb>, bool) -> SystemSettingsEngine,
+    ) -> anyhow::Result<Arc<Self>> {
         let paths = XdgPaths::resolve(custom_base, repo_root);
         let (app_config, brain_config) = load_or_create_configs(&paths)?;
 
@@ -138,13 +159,11 @@ impl IntentOsCore {
             let _ = resources.refresh_all();
         }
 
-        let settings = Arc::new(
-            SystemSettingsEngine::new(
-                state_db.clone(),
-                app_config.allow_simulated_hardware_fallback,
-            )
-            .with_resources(resources.clone(), fs_engine.clone()),
+        let settings = settings_provider(
+            state_db.clone(),
+            app_config.allow_simulated_hardware_fallback,
         );
+        let settings = Arc::new(settings.with_resources(resources.clone(), fs_engine.clone()));
         let policy = Arc::new(PolicyEngine::new(fs_engine.clone()));
         let broker = Arc::new(CapabilityBroker::load(
             &paths.builtin_modules_dir(),

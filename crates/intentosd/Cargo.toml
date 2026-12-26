@@ -13,6 +13,9 @@ path = "src/main.rs"
 name = "intentosd"
 path = "src/lib.rs"
 
+[features]
+synthetic-settings-fixture = []
+
 [dependencies]
 intentos-protocol.workspace = true
 intentos-fsops.workspace = true
@@ -47,4 +50,6 @@ urlencoding.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+# Only test builds unify this feature; normal binaries have no fixture entry point.
+intentosd = { path = ".", features = ["synthetic-settings-fixture"] }
 tempfile.workspace = true

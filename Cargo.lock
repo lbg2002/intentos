@@ -951,6 +951,7 @@ dependencies = [
  "intentos-fsops",
  "intentos-protocol",
  "intentos-sandbox",
+ "intentosd",
  "libc",
  "pinyin",
  "regex",

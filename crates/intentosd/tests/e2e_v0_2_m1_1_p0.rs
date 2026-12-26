@@ -84,7 +84,32 @@ fn init_p0_core(base: &Path, ws: &Path, runtime: &str) -> Arc<IntentOsCore> {
         toml::to_string_pretty(&brain).unwrap(),
     )
     .unwrap();
-    IntentOsCore::initialize(Some(base), repo_root).expect("init p0 test core")
+    IntentOsCore::initialize_with_simulated_settings(base, repo_root).expect("init p0 test core")
+}
+
+// Preflight for standalone integration runners. A binary without this check must not run
+// any setting-changing case on a desktop merely because its source checkout is up to date.
+#[test]
+fn fixture_uses_simulated_settings_without_host_devices() {
+    let base = tempfile::tempdir().unwrap();
+    let ws = base.path().join("workspace");
+    std::fs::create_dir(&ws).unwrap();
+    let core = init_p0_core(base.path(), &ws, "native");
+    let probe = core.settings.probe_status();
+    assert!(!probe.wpctl_available && probe.backlight_sysfs.is_none());
+    assert!(!probe.gsettings_session_available && !probe.control_center_available);
+    assert!(
+        !probe.nmcli_available
+            && !probe.bluetoothctl_available
+            && !probe.powerprofilesctl_available
+    );
+    assert!(probe.fallback_simulation_enabled);
+    for key in ["sound.volume", "display.brightness"] {
+        assert_eq!(
+            core.settings.read_setting_value(key).unwrap().1,
+            "simulated_headless"
+        );
+    }
 }
 
 fn write_executable(path: &Path, content: &str) {

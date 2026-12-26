@@ -138,7 +138,15 @@ pub struct SystemSettingsEngine {
 
 impl SystemSettingsEngine {
     pub fn new(state_db: Arc<StateDb>, allow_sim_fallback: bool) -> Self {
-        let probe = Self::probe_host(allow_sim_fallback);
+        Self::with_probe(state_db, Self::probe_host(allow_sim_fallback))
+    }
+
+    #[cfg(feature = "synthetic-settings-fixture")]
+    pub(crate) fn simulated(state_db: Arc<StateDb>) -> Self {
+        Self::with_probe(state_db, Self::simulated_probe())
+    }
+
+    fn with_probe(state_db: Arc<StateDb>, probe: SettingProbeStatus) -> Self {
         Self {
             state_db,
             resources: None,
@@ -163,18 +171,22 @@ impl SystemSettingsEngine {
         &self.probe
     }
 
+    fn simulated_probe() -> SettingProbeStatus {
+        SettingProbeStatus {
+            wpctl_available: false,
+            backlight_sysfs: None,
+            gsettings_session_available: false,
+            control_center_available: false,
+            nmcli_available: false,
+            bluetoothctl_available: false,
+            powerprofilesctl_available: false,
+            fallback_simulation_enabled: true,
+        }
+    }
+
     fn probe_host(allow_sim_fallback: bool) -> SettingProbeStatus {
         if cfg!(test) && allow_sim_fallback {
-            return SettingProbeStatus {
-                wpctl_available: false,
-                backlight_sysfs: None,
-                gsettings_session_available: false,
-                control_center_available: false,
-                nmcli_available: false,
-                bluetoothctl_available: false,
-                powerprofilesctl_available: false,
-                fallback_simulation_enabled: true,
-            };
+            return Self::simulated_probe();
         }
 
         let wpctl_available = resolve_trusted_executable("wpctl")
