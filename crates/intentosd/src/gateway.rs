@@ -126,7 +126,7 @@ impl ModelGateway {
             Err(_) => return false,
         };
         // Local proxy (127.0.0.1 / localhost) may not require a key, or key exists in vault / env / secret-tool
-        if provider.base_url.contains("127.0.0.1") || provider.base_url.contains("localhost") {
+        if crate::backend_bridge::detector::is_local_url(&provider.base_url) {
             return true;
         }
         self.lookup_credential_with_vault(&provider.id, &provider.credential_ref)
@@ -314,8 +314,7 @@ impl ModelGateway {
         };
 
         if api_key.is_none()
-            && !provider.base_url.contains("127.0.0.1")
-            && !provider.base_url.contains("localhost")
+            && !crate::backend_bridge::detector::is_local_url(&provider.base_url)
         {
             return Err(GatewayError::NotConfigured(
                 "未检测到模型 API 凭据（可在顶部「接入大模型」或 11 页设置中心 -> 大脑与网关 中填入 API Key）"
@@ -436,7 +435,7 @@ impl ModelGateway {
         Self::lookup_credential(provider_id, cred_ref)
     }
 
-    fn lookup_credential(provider_id: &str, _cred_ref: &str) -> Option<String> {
+    fn lookup_credential(provider_id: &str, cred_ref: &str) -> Option<String> {
         // 1. Try Secret Service via `secret-tool lookup service intentos provider <id>`
         if let Ok(out) = Command::new("secret-tool")
             .args(["lookup", "service", "intentos", "provider", provider_id])
@@ -448,20 +447,15 @@ impl ModelGateway {
                 return Some(secret);
             }
         }
-        // 2. Core-only environment fallback for developer CLI sessions (never forwarded to sandboxed Worker!)
-        for env_key in [
-            "INTENTOS_API_KEY",
-            "OPENAI_API_KEY",
-            "DEEPSEEK_API_KEY",
-            "DASHSCOPE_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "GEMINI_API_KEY",
-        ] {
-            if let Ok(val) = std::env::var(env_key)
-                && !val.trim().is_empty()
-            {
-                return Some(val.trim().to_string());
-            }
+        // An environment token is accepted only via the provider's explicit
+        // credential reference, never a global cross-provider fallback.
+        if let Some(name) = cred_ref.strip_prefix("env://")
+            && !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && let Ok(value) = std::env::var(name)
+            && !value.trim().is_empty()
+        {
+            return Some(value.trim().to_string());
         }
         None
     }

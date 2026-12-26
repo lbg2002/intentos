@@ -74,7 +74,7 @@ pub(crate) fn lookup_ephemeral_backend_key(
     paths: &XdgPaths,
     backend: &str,
     provider_id: &str,
-    allow_env_fallback: bool,
+    _allow_env_fallback: bool,
 ) -> Option<String> {
     let composite = format!("{}:{}", backend.trim(), provider_id.trim());
     if let Some(k) = ephemeral_keys().lock().unwrap().get(&composite).cloned()
@@ -96,22 +96,8 @@ pub(crate) fn lookup_ephemeral_backend_key(
         return Some(k);
     }
 
-    if allow_env_fallback {
-        for env_name in [
-            "INTENTOS_API_KEY",
-            "OPENAI_API_KEY",
-            "DEEPSEEK_API_KEY",
-            "DASHSCOPE_API_KEY",
-            "ZHIPU_API_KEY",
-        ] {
-            if let Ok(val) = std::env::var(env_name)
-                && !val.trim().is_empty()
-            {
-                return Some(val.trim().to_string());
-            }
-        }
-    }
-
+    // A generic environment token has no provider/endpoint binding. Do not
+    // borrow it for discovery, another provider, or another backend.
     None
 }
 
@@ -1358,7 +1344,6 @@ pub fn discover_codex_backend(
                 .filter(|s| !s.is_empty())
             {
                 auth_json_api_key = Some(k.to_string());
-                top_has_key = true;
                 break;
             }
         }
@@ -1510,8 +1495,23 @@ pub fn discover_codex_backend(
         }
     }
 
-    if let Some(ref auth_key) = auth_json_api_key {
+    if let Some(ref auth_key) = auth_json_api_key
+        && cfg_provider == "openai"
+        && providers.iter().find(|p| p.id == cfg_provider)
+            .map(|p| p.base_url.as_deref())
+            .unwrap_or_else(|| top_base_url.as_deref().or(Some("https://api.openai.com/v1")))
+            .is_some_and(|url| reqwest::Url::parse(url).ok().is_some_and(|u| {
+                u.scheme() == "https" && u.host_str() == Some("api.openai.com")
+                    && u.port_or_known_default() == Some(443)
+            }))
+        && !ephemeral_keys().lock().unwrap().contains_key(&format!("codex:{}", cfg_provider))
+    {
         store_ephemeral_backend_key("codex", &cfg_provider, auth_key);
+        top_has_key = true;
+        if let Some(p) = providers.iter_mut().find(|p| p.id == cfg_provider) {
+            p.has_api_key = true;
+            p.direct_openai_compatible = is_openai_compatible_endpoint(&p.kind,p.base_url.as_deref());
+        }
     }
 
     // Ensure the primary `cfg_provider` entry exists if no `[model_providers.<cfg_provider>]` was defined
@@ -2580,13 +2580,14 @@ fn resolve_active_selection_from_paths(
         >(&raw)
     {
         let effort = normalize_reasoning_effort(Some(&saved.reasoning_effort));
-        if saved.pinned && matches!(saved.backend.as_str(), "zcode" | "codex" | "pi" | "openai") {
+        if saved.pinned && matches!(saved.backend.as_str(), "zcode" | "codex" | "dsh" | "pi" | "openai") {
             let disc_backend = backends.get(&saved.backend);
             let matched_prov = disc_backend.and_then(|b| {
-                b.providers
-                    .iter()
-                    .find(|p| p.id == saved.provider)
-                    .or_else(|| b.providers.first())
+                if saved.provider.trim().is_empty() {
+                    b.providers.first()
+                } else {
+                    b.providers.iter().find(|p| p.id == saved.provider)
+                }
             });
             let resolved_provider = if !saved.provider.trim().is_empty() {
                 saved.provider.clone()

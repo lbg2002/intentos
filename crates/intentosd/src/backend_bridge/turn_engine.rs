@@ -176,10 +176,11 @@ pub fn resolve_active_selection(
         {
             let disc_backend = backends.get(&saved.backend);
             let matched_prov = disc_backend.and_then(|b| {
-                b.providers
-                    .iter()
-                    .find(|p| p.id == saved.provider)
-                    .or_else(|| b.providers.first())
+                if saved.provider.trim().is_empty() {
+                    b.providers.first()
+                } else {
+                    b.providers.iter().find(|p| p.id == saved.provider)
+                }
             });
             let resolved_provider = if !saved.provider.trim().is_empty() {
                 saved.provider.clone()

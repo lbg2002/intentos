@@ -62,13 +62,17 @@ pub fn resolve_upstream_transport(
     extra_blocks: &[ContextBlock],
     incognito: bool,
 ) -> Option<UpstreamTransport> {
+    if active.model.trim().is_empty() { return None; }
     let (_, _, data_class) = prepare_turn_context_blocks(core, extra_blocks, incognito);
 
     // Prefer `ModelGateway` when `openai` backend uses the configured `main` provider & gateway is ready
     if active.backend == "openai"
         && opts.allow_env_keys
-        && let Ok((prof, _)) = core.gateway.resolve_profile("main")
+        && let Ok((prof, prov)) = core.gateway.resolve_profile("main")
         && prof.provider == active.provider
+        && active.base_url.as_deref().is_none_or(|url| {
+            url.trim_end_matches('/') == prov.base_url.trim_end_matches('/')
+        })
         && core.gateway.has_usable_credentials()
     {
         let token = core.gateway.issue_run_lease(task_id, "main", data_class);
@@ -85,23 +89,36 @@ pub fn resolve_upstream_transport(
         .clone()
         .or_else(|| disc_prov.and_then(|p| p.base_url.clone()))?;
 
+    let is_local = super::detector::is_local_url(&base_url);
+    if let Some(provider) = disc_prov {
+        if !provider.enabled || provider.base_url.as_deref().is_some_and(|url| {
+            url.trim_end_matches('/') != base_url.trim_end_matches('/')
+        }) {
+            return None;
+        }
+    } else if !is_local {
+        // A removed or unknown provider is not permission to send its key elsewhere.
+        return None;
+    }
+
     let kind = disc_prov
         .map(|p| p.kind.as_str())
         .unwrap_or("openai-compatible");
 
-    let api_key = lookup_ephemeral_backend_key(
+    // A local endpoint without a matching provider is allowed without a token.
+    let api_key = disc_prov.and_then(|_| lookup_ephemeral_backend_key(
         &core.paths,
         &active.backend,
         &active.provider,
-        opts.allow_env_keys,
-    );
-    let is_local = super::detector::is_local_url(&base_url);
+        false,
+    ));
     if api_key.is_none() && !is_local {
         return None;
     }
     if let Some(dp) = disc_prov
         && !dp.has_api_key
         && api_key.is_none()
+        && !is_local
     {
         return None;
     }
@@ -3262,6 +3279,60 @@ mod tests {
 
         let core = IntentOsCore::initialize(Some(&base), repo_root).unwrap();
         (tmp, core)
+    }
+
+    #[tokio::test]
+    async fn restricted_release_http_provider_and_endpoint_must_match() {
+        use crate::backend_bridge::detector::store_ephemeral_backend_key;
+        let (_tmp, core) = setup_http_test_core();
+        let mut opts = DiscoveryOptions::isolated_for_test(core.paths.config_dir.clone());
+        opts.allow_env_keys = true;
+        opts.probe_remote_models = false;
+        let mut catalog = discover_backends_catalog_fast(&core, &opts).await;
+        assert!(!catalog.external_cli_enabled);
+        let provider_id = "fixture-exact-provider";
+        let endpoint = "http://127.0.0.1:43219/v1";
+        catalog.backends.zcode.providers = vec![serde_json::from_value(json!({
+            "id":provider_id,"name":"fixture","kind":"openai-compatible","base_url":endpoint,
+            "models":["fixture-model"],"default_model":"fixture-model","enabled":true,
+            "has_api_key":true,"direct_openai_compatible":true,"source":"synthetic"
+        })).unwrap()];
+        // A synthetic configuration chooses this exact provider and endpoint.
+        store_ephemeral_backend_key("zcode",provider_id,"fixture-only-key");
+        let mut active = ActiveBackendSelection {
+            backend:"zcode".into(),provider:provider_id.into(),model:"fixture-model".into(),
+            reasoning_effort:"default".into(),base_url:Some(endpoint.into()),pinned:true,
+            auto_selected:false,direct_http_capable:true,pill_label:"fixture".into()
+        };
+        match resolve_upstream_transport(&core,&opts,&catalog,&active,"fixture-task",&[],true) {
+            Some(UpstreamTransport::DirectHttp {base_url,api_key,..}) => {
+                assert_eq!(base_url,endpoint);
+                assert_eq!(api_key.as_deref(),Some("fixture-only-key"));
+            }
+            _ => panic!("exact configured HTTP provider must still be usable")
+        }
+        active.base_url = Some("http://127.0.0.1:43220/v1".into());
+        assert!(resolve_upstream_transport(&core,&opts,&catalog,&active,"fixture-task",&[],true).is_none());
+        // A missing explicitly selected provider cannot take the first provider's endpoint.
+        std::fs::write(core.paths.config_dir.join("quick_chat_backend.json"),
+            serde_json::to_string(&json!({
+                "pinned":true,"backend":"zcode","provider":"fixture-deleted","model":"old-model",
+                "reasoning_effort":"default","updated_at":Utc::now().to_rfc3339()
+            })).unwrap()).unwrap();
+        active=crate::backend_bridge::turn_engine::resolve_active_selection(&core,&catalog.backends);
+        assert_eq!(active.provider,"fixture-deleted");
+        assert!(active.base_url.is_none());
+        assert!(resolve_upstream_transport(&core,&opts,&catalog,&active,"fixture-task",&[],true).is_none());
+        // A generic token in the environment must not be borrowed for a remote provider.
+        assert!(lookup_ephemeral_backend_key(&core.paths,"zcode","fixture-deleted",true).is_none());
+        assert!(lookup_ephemeral_backend_key(&core.paths,"openai","fixture-deleted",true).is_none());
+        active.base_url = Some("https://fixture.invalid/v1".into());
+        assert!(resolve_upstream_transport(&core,&opts,&catalog,&active,"fixture-task",&[],true).is_none());
+        active.base_url = Some("http://127.0.0.1:43220/v1".into());
+        match resolve_upstream_transport(&core,&opts,&catalog,&active,"fixture-task",&[],true) {
+            Some(UpstreamTransport::DirectHttp {api_key,..}) => assert!(api_key.is_none()),
+            _ => panic!("an explicitly selected loopback HTTP endpoint may be used without credentials")
+        }
     }
 
     #[derive(Clone, Default)]
