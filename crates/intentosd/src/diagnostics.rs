@@ -4,9 +4,7 @@
 //!
 //! Provides real host evidence collectors and structured, approval-gated repair planning/verification:
 //! - `logs.query`: `journalctl --user` / `journalctl --no-pager` or `SafeFsEngine`-confined log file tail.
-//! - `dependency.inspect`: `.desktop` + binary resolution, permissions, shebang interpreter, and dual-environment
-//!   (`sanitized desktop env` vs `current env`) `ldd` inspection to catch missing `.so` libraries and Conda
-//!   `LD_LIBRARY_PATH` symbol clashes.
+//! - `dependency.inspect`: static launcher, permission and header checks; runtime linkage is not tested.
 //! - `service.status`: `systemctl [--user] show` (`LoadState`, `ActiveState`, `SubState`, `Result`, `ExecMainStatus`)
 //!   plus recent unit journal tail.
 //! - `package.inspect`: `dpkg-query -W`, `apt-cache policy`, `dpkg --audit`, `snap list`, and `flatpak info`.
@@ -21,7 +19,7 @@
 //! All text and JSON outputs are scrubbed via `SensitiveDataGuard` before returning.
 
 use crate::app_adapter::dynamic_profiler::discover_installed_desktop_apps;
-use crate::app_adapter::sni_dbusmenu::{apply_clean_desktop_env_std, sanitize_ld_library_path};
+use crate::app_adapter::sni_dbusmenu::apply_clean_desktop_env_std;
 use crate::app_adapter::uri_desktop::{parse_desktop_file_content, tokenize_desktop_exec};
 use crate::core::IntentOsCore;
 use crate::security_guard::SensitiveDataGuard;
@@ -481,6 +479,9 @@ pub struct DependencyInspectionReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shebang_interpreter: Option<String>,
     pub interpreter_exists: bool,
+    /// False for static inspection. Empty legacy runtime arrays are not evidence of health.
+    #[serde(default)]
+    pub runtime_dependencies_verified: bool,
     pub missing_libraries_sanitized: Vec<String>,
     pub missing_libraries_current_env: Vec<String>,
     pub conda_or_env_clashes: Vec<LddLibraryClash>,
@@ -491,8 +492,7 @@ pub struct DependencyInspectionReport {
     pub summary: String,
 }
 
-/// Inspect an application, `.desktop` launcher, script, or ELF binary for missing `.so` libraries,
-/// Conda/`LD_LIBRARY_PATH` symbol conflicts, broken `.desktop` entries, shebangs, and file permissions.
+/// Inspect file metadata and launcher declarations without invoking the target or its loader.
 pub fn inspect_dependency(
     config_dir: Option<&Path>,
     args: &Value,
@@ -519,12 +519,6 @@ pub fn inspect_dependency(
                 .collect()
         })
         .unwrap_or_default();
-
-    let ambient_ld_override = args
-        .get("env_ld_library_path")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string)
-        .or_else(|| std::env::var("LD_LIBRARY_PATH").ok());
 
     let mut desktop_file: Option<String> = None;
     let mut exec_raw: Option<String> = None;
@@ -645,6 +639,7 @@ pub fn inspect_dependency(
             binary_kind: "missing".to_string(),
             shebang_interpreter: None,
             interpreter_exists: false,
+            runtime_dependencies_verified: false,
             missing_libraries_sanitized: Vec::new(),
             missing_libraries_current_env: Vec::new(),
             conda_or_env_clashes: Vec::new(),
@@ -679,6 +674,7 @@ pub fn inspect_dependency(
             binary_kind: "missing".to_string(),
             shebang_interpreter: None,
             interpreter_exists: false,
+            runtime_dependencies_verified: false,
             missing_libraries_sanitized: Vec::new(),
             missing_libraries_current_env: Vec::new(),
             conda_or_env_clashes: Vec::new(),
@@ -708,13 +704,12 @@ pub fn inspect_dependency(
     let mut binary_kind = "unknown".to_string();
     let mut shebang_interpreter: Option<String> = None;
     let mut interpreter_exists = true;
-    let mut elf_to_probe: Option<PathBuf> = None;
 
     if head_slice.starts_with(b"\x7fELF") {
         binary_kind = "elf".to_string();
-        elf_to_probe = Some(exec_path.clone());
     } else if head_slice.starts_with(b"#!") {
         binary_kind = "script".to_string();
+        interpreter_exists = false;
         let first_line = String::from_utf8_lossy(head_slice)
             .lines()
             .next()
@@ -734,78 +729,7 @@ pub fn inspect_dependency(
                 let ip = PathBuf::from(interp);
                 if ip.is_file() { Some(ip) } else { None }
             };
-            match resolved_interp {
-                Some(ip) => {
-                    interpreter_exists = true;
-                    // If the interpreter itself is an ELF binary, only probe ldd if requested or relevant
-                    let _ = ip;
-                }
-                None => {
-                    interpreter_exists = false;
-                }
-            }
-        }
-    }
-
-    let mut missing_sanitized = Vec::new();
-    let mut missing_current = Vec::new();
-    let mut conda_clashes = Vec::new();
-    let mut symbol_errors = Vec::new();
-
-    if let Some(ref elf_path) = elf_to_probe
-        && let Some(ldd_bin) = resolve_trusted_executable("ldd")
-    {
-        // Pass 1: Sanitized clean desktop environment (strips Conda / custom LD_LIBRARY_PATH)
-        let mut clean_cmd = Command::new(&ldd_bin);
-        apply_clean_desktop_env_std(&mut clean_cmd);
-        if let Some(ref raw_ld) = ambient_ld_override {
-            if let Some(sanitized) = sanitize_ld_library_path(raw_ld) {
-                clean_cmd.env("LD_LIBRARY_PATH", sanitized);
-            } else {
-                clean_cmd.env_remove("LD_LIBRARY_PATH");
-            }
-        }
-        clean_cmd.arg("-r").arg(elf_path);
-        let clean_out = run_bounded_command(clean_cmd, DEFAULT_CMD_TIMEOUT)?;
-        let (clean_map, clean_missing, clean_sym_errs) =
-            parse_ldd_output(&clean_out.stdout, &clean_out.stderr);
-        missing_sanitized = clean_missing;
-
-        // Pass 2: Current / Ambient environment (with `ambient_ld_override` if set)
-        let mut cur_cmd = Command::new(&ldd_bin);
-        if let Some(ref raw_ld) = ambient_ld_override {
-            cur_cmd.env("LD_LIBRARY_PATH", raw_ld);
-        }
-        cur_cmd.arg("-r").arg(elf_path);
-        let cur_out = run_bounded_command(cur_cmd, DEFAULT_CMD_TIMEOUT)?;
-        let (cur_map, cur_missing, cur_sym_errs) =
-            parse_ldd_output(&cur_out.stdout, &cur_out.stderr);
-        missing_current = cur_missing;
-
-        for err in cur_sym_errs.into_iter().chain(clean_sym_errs) {
-            let clean_err = scrub_diag_text(&err);
-            if !symbol_errors.contains(&clean_err) {
-                symbol_errors.push(clean_err);
-            }
-        }
-
-        for (soname, cur_resolved) in &cur_map {
-            let san_resolved = clean_map.get(soname).cloned().unwrap_or_default();
-            if !san_resolved.is_empty() && cur_resolved != &san_resolved {
-                let lc = cur_resolved.to_ascii_lowercase();
-                let is_conda = lc.contains("conda")
-                    || lc.contains("mamba")
-                    || ambient_ld_override.as_deref().is_some_and(|ld| {
-                        !ld.is_empty()
-                            && cur_resolved.starts_with(ld.split(':').next().unwrap_or(""))
-                    });
-                conda_clashes.push(LddLibraryClash {
-                    soname: soname.clone(),
-                    current_env_path: scrub_diag_text(cur_resolved),
-                    sanitized_env_path: scrub_diag_text(&san_resolved),
-                    is_conda_or_custom_override: is_conda,
-                });
-            }
+            interpreter_exists = resolved_interp.is_some();
         }
     }
 
@@ -815,26 +739,13 @@ pub fn inspect_dependency(
         "not_executable_permission".to_string()
     } else if !interpreter_exists {
         "broken_shebang_interpreter".to_string()
-    } else if !missing_sanitized.is_empty() && missing_current.is_empty() {
-        // Missing unless LD_LIBRARY_PATH is supplied
-        "missing_shared_library".to_string()
-    } else if !missing_sanitized.is_empty() {
-        "missing_shared_library".to_string()
-    } else if !conda_clashes.is_empty()
-        && (conda_clashes.iter().any(|c| c.is_conda_or_custom_override)
-            || !symbol_errors.is_empty())
-    {
-        "conda_ld_library_conflict".to_string()
-    } else if !symbol_errors.is_empty() {
-        "symbol_lookup_error".to_string()
     } else {
-        "healthy".to_string()
+        "runtime_dependencies_unverified".to_string()
     };
 
-    let healthy = root_cause == "healthy";
     let summary = match root_cause.as_str() {
-        "healthy" => format!(
-            "可执行文件 `{}` 权限与动态库依赖正常（{}）",
+        "runtime_dependencies_unverified" => format!(
+            "已静态检查 `{}` 的文件头和执行权限（{}）；未运行目标或动态加载器，运行时依赖和启动状态未经验证",
             exec_path.display(),
             binary_kind
         ),
@@ -847,21 +758,6 @@ pub fn inspect_dependency(
             "脚本 `{}` 指定的解释器不存在: {:?}",
             exec_path.display(),
             shebang_interpreter
-        ),
-        "missing_shared_library" => format!(
-            "`{}` 缺失共享库: {}",
-            exec_path.display(),
-            missing_sanitized.join(", ")
-        ),
-        "conda_ld_library_conflict" => format!(
-            "`{}` 检测到 Conda/LD_LIBRARY_PATH 动态库覆盖冲突（{} 项库被非系统路径劫持{}）",
-            exec_path.display(),
-            conda_clashes.len(),
-            if symbol_errors.is_empty() {
-                String::new()
-            } else {
-                format!("，伴随符号错误 {} 条", symbol_errors.len())
-            }
         ),
         "broken_desktop_entry" => format!("桌面启动器配置异常：{}", desktop_issues.join("；")),
         other => format!("`{}` 依赖诊断发现异常 ({})", exec_path.display(), other),
@@ -879,13 +775,14 @@ pub fn inspect_dependency(
         binary_kind,
         shebang_interpreter: shebang_interpreter.as_deref().map(scrub_diag_text),
         interpreter_exists,
-        missing_libraries_sanitized: missing_sanitized,
-        missing_libraries_current_env: missing_current,
-        conda_or_env_clashes: conda_clashes,
-        symbol_or_version_errors: symbol_errors,
+        runtime_dependencies_verified: false,
+        missing_libraries_sanitized: Vec::new(),
+        missing_libraries_current_env: Vec::new(),
+        conda_or_env_clashes: Vec::new(),
+        symbol_or_version_errors: Vec::new(),
         desktop_issues,
         root_cause,
-        healthy,
+        healthy: false,
         summary: scrub_diag_text(&summary),
     })
 }
@@ -951,45 +848,6 @@ fn resolve_executable_in_system(name: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Parse `ldd -r` stdout & stderr into `(resolved_soname_map, missing_sonames, symbol_errors)`.
-pub fn parse_ldd_output(
-    stdout: &str,
-    stderr: &str,
-) -> (BTreeMap<String, String>, Vec<String>, Vec<String>) {
-    let mut resolved = BTreeMap::new();
-    let mut missing = Vec::new();
-    let mut sym_errors = Vec::new();
-
-    for line in stdout.lines().chain(stderr.lines()) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.contains("undefined symbol:")
-            || trimmed.contains("symbol lookup error")
-            || (trimmed.contains("version `") && trimmed.contains("not found"))
-        {
-            sym_errors.push(trimmed.to_string());
-            continue;
-        }
-        if let Some((left, right)) = trimmed.split_once("=>") {
-            let soname = left.trim().to_string();
-            let rhs = right.trim();
-            if rhs.starts_with("not found") {
-                if !missing.contains(&soname) {
-                    missing.push(soname);
-                }
-            } else if let Some(path_part) = rhs.split_whitespace().next()
-                && path_part.starts_with('/')
-            {
-                resolved.insert(soname, path_part.to_string());
-            }
-        }
-    }
-
-    (resolved, missing, sym_errors)
 }
 
 // =============================================================================
@@ -2286,6 +2144,11 @@ pub fn build_repair_plan(args: &Value) -> anyhow::Result<RepairPlan> {
 
     let mut proposed_steps: Vec<RepairStepProposal> = Vec::new();
     let probe: VerificationProbeSpec = match root_cause.as_str() {
+        "runtime_dependencies_unverified" => VerificationProbeSpec {
+            probe_capability_id: "dependency.inspect".into(),
+            probe_arguments: json!({ "target": evidence.get("target") }),
+            success_criteria: vec!["runtime_dependencies_verified == true".into()],
+        },
         "conda_ld_library_conflict" => {
             let target = evidence
                 .get("target")
@@ -2595,7 +2458,9 @@ pub fn build_repair_plan(args: &Value) -> anyhow::Result<RepairPlan> {
         .unwrap_or(Effect::Observe);
     let requires_approval = proposed_steps.iter().any(|s| s.requires_approval);
     let reversible = !proposed_steps.is_empty() && proposed_steps.iter().all(|s| s.reversible);
-    let diagnosis_summary = if proposed_steps.is_empty() {
+    let diagnosis_summary = if root_cause == "runtime_dependencies_unverified" {
+        "仅有静态检查证据，不能判断运行时依赖或启动状态；不建议自动修复".into()
+    } else if proposed_steps.is_empty() {
         format!("诊断结论 `{}`：当前状态健康或无需破坏性修改", root_cause)
     } else {
         format!(
@@ -2669,28 +2534,34 @@ pub fn verify_repair(
             } else {
                 checks_failed.push("not_executable_permission".into());
             }
-            if rep.interpreter_exists {
-                checks_passed.push("interpreter_ok".into());
-            } else {
-                checks_failed.push("shebang_interpreter_missing".into());
-            }
-            if rep.missing_libraries_sanitized.is_empty() {
-                checks_passed.push("all_shared_libraries_resolved_in_clean_env".into());
-            } else {
-                checks_failed.push(format!(
-                    "missing_libraries: {}",
-                    rep.missing_libraries_sanitized.join(",")
-                ));
+            if rep.binary_kind == "script" {
+                if rep.interpreter_exists {
+                    checks_passed.push("shebang_interpreter_exists".into());
+                } else {
+                    checks_failed.push("shebang_interpreter_missing".into());
+                }
             }
             if rep.desktop_issues.is_empty() {
                 checks_passed.push("desktop_entry_valid".into());
             } else {
                 checks_failed.push(format!("desktop_issues: {}", rep.desktop_issues.join("; ")));
             }
-            if rep.conda_or_env_clashes.is_empty() && rep.symbol_or_version_errors.is_empty() {
-                checks_passed.push("zero_env_symbol_clashes".into());
-            } else if !rep.symbol_or_version_errors.is_empty() {
-                checks_failed.push("symbol_or_version_errors_remaining".into());
+            // A metadata fix may be verified, not an application launch or runtime repair.
+            let before = &args["before_evidence"];
+            let same_target = before["target"].as_str() == Some(rep.target.as_str())
+                || (rep.desktop_file.is_some()
+                    && before["desktop_file"].as_str() == rep.desktop_file.as_deref());
+            let static_only = same_target
+                && matches!(
+                    before["root_cause"].as_str(),
+                    Some(
+                        "not_executable_permission"
+                            | "broken_desktop_entry"
+                            | "broken_shebang_interpreter"
+                    )
+                );
+            if !static_only {
+                checks_failed.push("runtime_dependencies_unverified".into());
             }
             scrub_diag_json(serde_json::to_value(&rep)?)
         }
@@ -2785,7 +2656,9 @@ pub fn verify_repair(
     };
 
     let repair_succeeded = checks_failed.is_empty();
-    let summary = if repair_succeeded {
+    let summary = if repair_succeeded && probe == "dependency.inspect" {
+        "指定的静态问题已修复；未验证运行时依赖或实际启动。".into()
+    } else if repair_succeeded {
         format!(
             "✓ 修复复检通过 (`{}`)：{} 项真实探针指标全部正常",
             probe,
@@ -2847,7 +2720,7 @@ pub fn execute_diagnostic_capability(
                 rep.summary.clone(),
                 serde_json::to_value(&rep)?,
                 vec![
-                    "dual_env_ldd_probed".into(),
+                    "static_inspection_only".into(),
                     format!("root_cause:{}", rep.root_cause),
                 ],
                 "dependency_inspect",
@@ -3102,148 +2975,32 @@ mod tests {
     }
 
     #[test]
-    fn m2d_scenario2_real_elf_conda_ld_clash_and_broken_desktop_repair_loop() {
+    fn m2d_scenario2_static_elf_and_broken_desktop_repair_loop() {
         let tmp = TempDir::new().unwrap();
         let (fs, work) = make_test_fs(&tmp);
 
-        // Part A: Real host ELF binary (`/bin/ls`) with simulated Conda `LD_LIBRARY_PATH` library hijack!
-        // Locate `libc.so.6` or `libselinux.so.1` from real `ldd /bin/ls` and create a dummy shadow `.so`
-        // inside `<tmp>/miniconda3/lib` to reproduce a real `ldd` Conda library override!
         let ls_bin = resolve_trusted_executable("ls").expect("/bin/ls exists");
-        let clean_probe = inspect_dependency(None, &json!({ "target": ls_bin.to_string_lossy() }))
-            .expect("inspect /bin/ls");
-        assert!(clean_probe.exists && clean_probe.is_executable);
-        assert_eq!(clean_probe.binary_kind, "elf");
-
-        // Build a real miniature shared library + ELF binary with `gcc` if available to test BOTH
-        // missing `.so` (`=> not found`) AND Conda `LD_LIBRARY_PATH` hijack end-to-end!
-        if let Some(gcc_bin) = resolve_trusted_executable("gcc") {
-            let conda_lib_dir = tmp.path().join("miniconda3/lib");
-            let sys_app_dir = work.join("custom_app");
-            std::fs::create_dir_all(&conda_lib_dir).unwrap();
-            std::fs::create_dir_all(&sys_app_dir).unwrap();
-
-            let lib_c = sys_app_dir.join("m2dfoo.c");
-            std::fs::write(&lib_c, "int m2d_ping(void) { return 42; }\n").unwrap();
-            let lib_so = conda_lib_dir.join("libm2dfoo.so");
-            let st_so = Command::new(&gcc_bin)
-                .args(["-shared", "-fPIC"])
-                .arg(&lib_c)
-                .arg("-o")
-                .arg(&lib_so)
-                .status()
-                .unwrap();
-            assert!(st_so.success());
-
-            let main_c = sys_app_dir.join("main.c");
-            std::fs::write(
-                &main_c,
-                "int m2d_ping(void);\nint main(void) { return m2d_ping() == 42 ? 0 : 1; }\n",
-            )
-            .unwrap();
-            let app_elf = sys_app_dir.join("m2d-demo-bin");
-            let st_elf = Command::new(&gcc_bin)
-                .arg(&main_c)
-                .arg("-L")
-                .arg(&conda_lib_dir)
-                .arg("-lm2dfoo")
-                .arg("-o")
-                .arg(&app_elf)
-                .status()
-                .unwrap();
-            assert!(st_elf.success());
-
-            // 1) In clean desktop env, `libm2dfoo.so` is `=> not found`!
-            let dep_missing = inspect_dependency(
-                None,
-                &json!({
-                    "target": app_elf.to_string_lossy(),
-                    "env_ld_library_path": ""
-                }),
-            )
-            .unwrap();
-            assert!(!dep_missing.healthy);
-            assert_eq!(dep_missing.root_cause, "missing_shared_library");
-            assert!(
-                dep_missing
-                    .missing_libraries_sanitized
-                    .iter()
-                    .any(|s| s.contains("libm2dfoo.so"))
-            );
-
-            // Plan for missing shared library -> requires_approval == true, reversible == false!
-            let plan_missing = build_repair_plan(&json!({
-                "evidence": serde_json::to_value(&dep_missing).unwrap()
-            }))
-            .unwrap();
-            assert!(plan_missing.requires_approval);
-            assert!(!plan_missing.reversible);
-            assert_eq!(
-                plan_missing.verification_probe.probe_capability_id,
-                "dependency.inspect"
-            );
-
-            // 2) Now test Conda `LD_LIBRARY_PATH` override against an ELF with a valid RPATH!
-            let sys_lib_dir = sys_app_dir.join("syslib");
-            std::fs::create_dir_all(&sys_lib_dir).unwrap();
-            std::fs::copy(&lib_so, sys_lib_dir.join("libm2dfoo.so")).unwrap();
-            let app_rpath_elf = sys_app_dir.join("m2d-rpath-bin");
-            let rpath_flag = format!("-Wl,-rpath,{}", sys_lib_dir.display());
-            let st_rpath = Command::new(&gcc_bin)
-                .arg(&main_c)
-                .arg("-L")
-                .arg(&sys_lib_dir)
-                .arg("-lm2dfoo")
-                .arg(&rpath_flag)
-                .arg("-o")
-                .arg(&app_rpath_elf)
-                .status()
-                .unwrap();
-            assert!(st_rpath.success());
-
-            let dep_conda = inspect_dependency(
-                None,
-                &json!({
-                    "target": app_rpath_elf.to_string_lossy(),
-                    "env_ld_library_path": conda_lib_dir.to_string_lossy()
-                }),
-            )
-            .unwrap();
-            assert!(!dep_conda.healthy);
-            assert_eq!(dep_conda.root_cause, "conda_ld_library_conflict");
-            assert_eq!(dep_conda.conda_or_env_clashes.len(), 1);
-            assert!(dep_conda.conda_or_env_clashes[0].is_conda_or_custom_override);
-
-            let plan_conda = build_repair_plan(&json!({
-                "evidence": serde_json::to_value(&dep_conda).unwrap()
-            }))
-            .unwrap();
-            assert!(!plan_conda.proposed_steps.is_empty());
-            assert_eq!(
-                plan_conda.proposed_steps[0].capability_id,
-                "app_adapter_invoke"
-            );
-
-            // Verify with sanitized env (`env_ld_library_path: ""`) -> `repair_succeeded == true`!
-            let verified_conda = verify_repair(
-                None,
-                &fs,
-                &json!({
-                    "probe": "dependency.inspect",
-                    "probe_args": {
-                        "target": app_rpath_elf.to_string_lossy(),
-                        "env_ld_library_path": ""
-                    },
-                    "before_evidence": serde_json::to_value(&dep_conda).unwrap()
-                }),
-            )
-            .unwrap();
-            assert!(
-                verified_conda.repair_succeeded,
-                "verify: {:?}",
-                verified_conda
-            );
-        }
+        let args = json!({"target":ls_bin, "env_ld_library_path":"/unused-fixture"});
+        let dep = inspect_dependency(None, &args).unwrap();
+        assert_eq!(dep.binary_kind, "elf");
+        assert!(dep.exists && dep.is_executable);
+        assert!(!dep.healthy && !dep.runtime_dependencies_verified);
+        assert_eq!(dep.root_cause, "runtime_dependencies_unverified");
+        let plan = build_repair_plan(&json!({"evidence": dep})).unwrap();
+        assert!(plan.proposed_steps.is_empty());
+        let verification = verify_repair(
+            None,
+            &fs,
+            &json!({"probe":"dependency.inspect", "probe_args":args}),
+        )
+        .unwrap();
+        assert!(!verification.repair_succeeded);
+        let script = work.join("missing-interpreter");
+        std::fs::write(&script, "#!/fixture/does-not-exist\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let invalid = inspect_dependency(None, &json!({"target":script})).unwrap();
+        assert_eq!(invalid.root_cause, "broken_shebang_interpreter");
+        assert!(!invalid.healthy && !invalid.runtime_dependencies_verified);
 
         // Part B: Broken `.desktop` file -> `dependency.inspect` -> `repair.plan` -> fix `.desktop` -> `repair.verify`!
         let dt_path = work.join("research-viewer.desktop");

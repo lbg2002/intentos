@@ -1001,9 +1001,9 @@ async fn m2_test4_six_real_diagnostic_and_software_provider_scenarios() {
     );
 
     // -------------------------------------------------------------------------
-    // Scenario 2: Real ELF `ldd` `dependency.inspect` + `repair.plan` + `repair.verify`
+    // Scenario 2: Static ELF `dependency.inspect` + `repair.plan` + `repair.verify`
     // -------------------------------------------------------------------------
-    // 2a. Probe real host ELF binary (`ls` -> `/usr/bin/ls`) with dual-environment `ldd`
+    // 2a. Probe real host ELF binary (`ls` -> `/usr/bin/ls`) without executing the target
     let elf_call = CapabilityCall {
         request_id: "req_diag_s2_elf".into(),
         task_id: "task_m2_t4".into(),
@@ -1019,14 +1019,11 @@ async fn m2_test4_six_real_diagnostic_and_software_provider_scenarios() {
     assert_eq!(elf_res.data["exists"], true);
     assert_eq!(elf_res.data["is_executable"], true);
     assert_eq!(elf_res.data["binary_kind"], "elf");
-    assert_eq!(elf_res.data["healthy"], true);
-    assert!(
-        elf_res.data["missing_libraries_sanitized"]
-            .as_array()
-            .unwrap()
-            .is_empty(),
-        "real ldd on /bin/ls must have 0 missing libraries in sanitized desktop env: {}",
-        elf_res.data
+    assert_eq!(elf_res.data["runtime_dependencies_verified"], false);
+    assert_eq!(elf_res.data["healthy"], false);
+    assert_eq!(
+        elf_res.data["root_cause"],
+        "runtime_dependencies_unverified"
     );
 
     // 2b. Broken launcher permission (`0o644`) -> `dependency.inspect` -> `repair.plan` -> fix -> `repair.verify`
