@@ -310,7 +310,7 @@ def normalize_backends_catalog(raw: dict[str, Any] | None) -> dict[str, Any]:
             backends_out["auto"]["default_provider"] = all_discovered_models[0][0]
             backends_out["auto"]["default_model"] = all_discovered_models[0][1]
 
-    return {"active": active, "backends": backends_out}
+    return {"active": active, "backends": backends_out, "external_cli_enabled": data.get("external_cli_enabled")}
 
 
 def extract_approval_scope(pa: dict[str, Any]) -> tuple[str, str, str]:
@@ -1622,6 +1622,11 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
             self.refresh_models_btn.connect("clicked", lambda _b: self._refresh_models_live())
             eng_row.append(self.refresh_models_btn)
             self.switcher_box.append(eng_row)
+            self.cli_restriction_notice = Gtk.Label(label="外部 CLI 暂停，已配置 HTTP 仍可用", xalign=0.0)
+            self.cli_restriction_notice.add_css_class("intentos-strip-label")
+            self.cli_restriction_notice.set_wrap(True)
+            self.cli_restriction_notice.set_visible(False)
+            self.switcher_box.append(self.cli_restriction_notice)
 
             # Live `/v1/models` Search Entry + Scrollable Chips Area
             search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1736,10 +1741,12 @@ def run_gtk_app(clipboard_ask: bool = False, initial_prompt: str = "", smoke_ui:
 
         def _sync_switcher_widgets(self) -> None:
             backends_info = self.catalog.get("backends", {})
+            cli_restricted = self.catalog.get("external_cli_enabled") is False
+            self.cli_restriction_notice.set_visible(cli_restricted)
             for bid, btn in self.engine_btns.items():
                 bdata = backends_info.get(bid, {})
                 base_lbl = dict(BACKEND_ORDER).get(bid, bid)
-                mark = " ·" if bdata.get("available") and bid not in ("auto", "openai") else ""
+                mark = " ·" if not cli_restricted and bdata.get("available") and bid not in ("auto", "openai") else ""
                 btn.set_label(f"{base_lbl}{mark}")
                 if bid == "dsh":
                     btn.set_sensitive(bool(bdata.get("available")))

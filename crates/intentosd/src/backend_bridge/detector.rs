@@ -333,6 +333,9 @@ impl CatalogBackends {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackendsCatalog {
+    /// Whether the installed external CLI agents may be launched in this release.
+    #[serde(default)]
+    pub external_cli_enabled: bool,
     pub active: ActiveBackendSelection,
     pub backend_order: Vec<String>,
     pub reasoning_efforts: Vec<Value>,
@@ -2547,6 +2550,7 @@ fn assemble_backends_catalog(
     backends: CatalogBackends,
 ) -> BackendsCatalog {
     BackendsCatalog {
+        external_cli_enabled: crate::restricted_release::cli_enabled(),
         active,
         backend_order: vec![
             "zcode".to_string(),

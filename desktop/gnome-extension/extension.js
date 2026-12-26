@@ -1043,7 +1043,7 @@ export default class IntentOsQuickChatExtension extends Extension {
             }
         }
 
-        return {active, backends};
+        return {active, backends, externalCliEnabled: data.external_cli_enabled};
     }
 
     _updateModelPillLabel() {
@@ -1096,7 +1096,7 @@ export default class IntentOsQuickChatExtension extends Extension {
         }));
         for (const opt of BACKEND_OPTIONS) {
             const bInfo = this._catalog.backends[opt.id] || {};
-            const mark = bInfo.available && opt.id !== 'auto' && opt.id !== 'openai' ? ' ·' : '';
+            const mark = this._catalog.externalCliEnabled !== false && bInfo.available && opt.id !== 'auto' && opt.id !== 'openai' ? ' ·' : '';
             const btn = new St.Button({
                 style_class: opt.id === this._selectedBackend
                     ? 'intentos-seg-btn intentos-seg-btn-active'
@@ -1127,6 +1127,12 @@ export default class IntentOsQuickChatExtension extends Extension {
         });
         engRow.add_child(refreshBtn);
         this._switcherStrip.add_child(engRow);
+        if (this._catalog.externalCliEnabled === false) {
+            this._switcherStrip.add_child(new St.Label({
+                style_class: 'intentos-strip-label',
+                text: '外部 CLI 暂停，已配置 HTTP 仍可用',
+            }));
+        }
 
         // 2. Search Entry + Scrollable Live `/v1/models` Chips Container
         const curB = this._catalog.backends[this._selectedBackend] || {};

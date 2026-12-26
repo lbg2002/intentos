@@ -1331,7 +1331,7 @@ def parse_catalog_for_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     if not backends_out["auto"]["models"] and all_models:
         backends_out["auto"]["models"] = list(all_models)
 
-    return {"active": active, "backends": backends_out}
+    return {"active": active, "backends": backends_out, "external_cli_enabled": data.get("external_cli_enabled")}
 
 
 def run_settings_ui(
@@ -2356,6 +2356,11 @@ def run_settings_ui(
                 "updating": False,
             }
 
+            cli_restriction_notice = Gtk.Label(label="外部 CLI 暂停，已配置 HTTP 仍可用", xalign=0.0)
+            cli_restriction_notice.set_wrap(True)
+            cli_restriction_notice.set_visible(parsed_cat_holder["cat"].get("external_cli_enabled") is False)
+            card_live.append(cli_restriction_notice)
+
             sel_grid = Gtk.Grid(column_spacing=10, row_spacing=8)
 
             # 1) Backend DropDown
@@ -2529,6 +2534,7 @@ def run_settings_ui(
                 bb_buf.set_text(json.dumps(raw_cat, ensure_ascii=False, indent=2))
                 cat = parse_catalog_for_settings(raw_cat)
                 parsed_cat_holder["cat"] = cat
+                cli_restriction_notice.set_visible(cat.get("external_cli_enabled") is False)
                 act = cat.get("active", {})
 
                 parsed_cat_holder["updating"] = True
