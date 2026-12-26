@@ -115,6 +115,77 @@ class Security(unittest.TestCase):
             with self.assertRaises(u.UpdateError):u._inspect_user_archive(p,ver,arch)
             with self.assertRaises(u.UpdateError):u._inspect_user_archive(dest,ver,"arm64")
 
+    def test_consent_changes_and_deb_result(self):
+        offer = check(dict(GOOD, body="修复显示问题"))
+        self.assertEqual(offer["notes"], "修复显示问题")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with self.assertRaises(u.UpdateError):
+                u._download_checked(offer, installed=INST, fetch=fetch, cache=root/"cache", inspect=None)
+            path = root/NAME
+            path.write_bytes(PKG)
+            with patch.object(u, "installed_state", side_effect=[INST, dict(INST, version="0.2.0")]), \
+                 patch.object(u, "_inspect_deb", return_value=("intentos","0.2.0","amd64")), \
+                 patch.object(u, "_require_idle"), patch.object(u.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(u.install_update(offer, path), "0.2.0")
+                self.assertEqual(run.call_args.args[0][:2], ["/usr/bin/pkexec","/usr/bin/apt-get"])
+            path.write_bytes(b"modified")
+            with patch.object(u, "installed_state", return_value=INST), patch.object(u.subprocess, "run") as run:
+                with self.assertRaises(u.UpdateError):
+                    u.install_update(offer, path)
+                run.assert_not_called()
+
+    def test_do_not_interrupt_tasks(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(u.os.environ, INTENTOS_BASE_DIR=td):
+            sock = Path(td)/"run/ui.sock"
+            sock.parent.mkdir()
+            sock.touch()
+            for pending, status in [(1,"completed"), (0,"running"), (0,"awaiting_approval"), (0,"paused")]:
+                with patch.object(u, "_command", side_effect=[json.dumps({"pending_approvals":pending}), json.dumps([{"status":status}])]):
+                    with self.assertRaises(u.UpdateError):
+                        u._require_idle(INST)
+
+    def test_real_user_switch_in_private_home(self):
+        import os, subprocess
+        arch = u.ARCHES[os.uname().machine]
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            env = dict(HOME=td, XDG_DATA_HOME=str(home/"data"), XDG_CONFIG_HOME=str(home/"cfg"))
+            repo = home/"old"
+            def put(rel, data):
+                target = repo/rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(data)
+            for rel in ("bin/intentosd", "bin/intentosctl", "modules/builtin/test", "skills/builtin/test",
+                        "agent/pi-adapter/test", "desktop/gtk-fallback/org.intentos.Launcher.desktop",
+                        "desktop/settings/org.intentos.Settings.desktop","desktop/settings/intentos-settings.py",
+                        "scripts/intentos_asr_runner.py","docs/tasks/quick-chat/examples/ring.svg",
+                        "packaging/systemd/intentosd.service"):
+                put(rel, "fixture")
+            def meta(v):
+                return json.dumps(dict(version=v,version_base=v,source_commit="f"*40,arch=arch,channel="release"))
+            put("scripts/install-user.py", (p.parents[2]/"scripts/install-user.py").read_text())
+            put("intentos-release.json",meta("0.1.0"))
+            subprocess.run(["/usr/bin/python3", str(repo/"scripts/install-user.py"), "--no-activate", "--prebuilt"],
+                           env=env, check=True)
+            cur = home/"data/intentos-install/current"
+            old = cur.resolve()
+            put("intentos-release.json",meta("0.2.0"))
+            put("scripts/install-user.py","raise SystemExit(71)  # downloaded code must never be invoked")
+            stem = f"intentos_0.2.0_{arch}_user"
+            path = home/(stem+".tar.gz")
+            with tarfile.open(path,"w:gz") as tar:
+                tar.add(repo,arcname=stem)
+            inst = dict(mode="user",version="0.1.0",arch=arch)
+            offer = dict(_installed=inst,version="0.2.0",asset=path.name,_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+            with patch.dict(os.environ,env,clear=True), patch.object(u,"installed_state",return_value=inst), \
+                    patch.object(u,"__file__", str(old/"desktop/settings/intentos_update.py")):
+                self.assertEqual(u.install_update(offer,path),"0.2.0")
+            self.assertNotEqual(old,cur.resolve())
+            self.assertEqual(json.loads((old/"intentos-release.json").read_text())["version"],"0.1.0")
+            self.assertEqual(json.loads((cur/"intentos-release.json").read_text())["version"],"0.2.0")
+
     def test_exact_download_origin(self):
         for bad in ("https://api.github.com.evil.invalid/repos/lbg2002/intentos/releases/latest","https://github.com/lbg2002/intentos/releases/download/v0.2.0/unknown.deb","https://github.com/lbg2002/intentos/releases/download/v0.2.0/"+NAME+"?next=https://evil.invalid/"):
             with self.assertRaises(u.UpdateError):u._fetch(bad,100)

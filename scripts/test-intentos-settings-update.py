@@ -19,7 +19,7 @@ def check_update(installed=None,cancel=None):
     if mode[0]=="failure": raise RuntimeError("模拟：网络不可用")
     if mode[0] in ("available","user"):
         asset="fixture.tar.gz" if mode[0]=="user" else "fixture.deb"
-        return {"status":"available","version":"0.4.0","message":"模拟：有新版本，尚未下载","asset":asset}
+        return {"status":"available","version":"0.4.0","message":"模拟：有新版本，尚未下载","asset":asset,"notes":"修复问题 <b>纯文本</b>"}
     return {"status":"current","version":"0.3.1","message":"模拟：没有更高正式版","asset":None}
 def download_update(checked,cancel=None,progress=None):
     calls.append("download")
@@ -31,6 +31,11 @@ def download_update(checked,cancel=None,progress=None):
 fixture.installed_state=installed_state
 fixture.check_update=check_update
 fixture.download_update=download_update
+def install_update(checked,path):
+    assert path.name == checked["asset"]
+    calls.append("install")
+    return checked["version"]
+fixture.install_update=install_update
 sys.modules["intentos_update"]=fixture
 def spin(test=lambda:True, timeout=3):
     ctx=GLib.MainContext.default(); end=time.monotonic()+timeout
@@ -53,7 +58,7 @@ def proof(app,win,stack):
         ctl["check"].emit("clicked");spin(settled)
     check()
     assert "没有更高的正式版" in ctl["status"].get_text()
-    assert "0.3.1" in ctl["version"].get_text() and not ctl["download"].get_sensitive()
+    assert "0.3.1" in ctl["version"].get_text() and not ctl["confirm_box"].get_visible()
     def shot(name):
         output=os.getenv("QC_SETTINGS_SHOTS")
         if not output:return
@@ -67,20 +72,21 @@ def proof(app,win,stack):
     app._apply_theme(True);shot("settings-update-light.png")
     mode[0]="failure";check()
     assert "未完成" in ctl["status"].get_text() and "网络不可用" in ctl["detail"].get_text()
-    assert not ctl["download"].get_sensitive();shot("settings-update-failure.png")
+    assert not ctl["confirm_box"].get_visible();shot("settings-update-failure.png")
     mode[0]="available";check()
-    assert ctl["download"].get_sensitive() and "0.4.0" in ctl["status"].get_text()
-    ctl["download"].emit("clicked");assert ctl["confirm_box"].get_visible() and "download" not in calls
+    assert ctl["confirm_box"].get_visible() and "0.4.0" in ctl["status"].get_text()
+    assert ctl["body"].get_text()=="修复问题 <b>纯文本</b>"
+    ctl["dismiss"].emit("clicked")
+    assert not ctl["confirm_box"].get_visible() and "download" not in calls
+    check()
     mode[0]="cancel";ctl["confirm"].emit("clicked")
     ctl["cancel"].emit("clicked");spin(settled)
-    assert "已取消" in ctl["status"].get_text() and not ctl["locate"].get_visible()
-    mode[0]="available";check()
-    ctl["download"].emit("clicked");ctl["confirm"].emit("clicked");spin(settled)
-    assert "已下载并校验" in ctl["status"].get_text() and ctl["locate"].get_visible()
-    assert "DEB" in ctl["detail"].get_text()
-    mode[0]="user";check()
-    ctl["download"].emit("clicked");ctl["confirm"].emit("clicked");spin(settled)
-    assert "用户级安装" in ctl["detail"].get_text() and ctl["state"]["file"].suffix==".gz"
+    assert "已取消" in ctl["status"].get_text() and "install" not in calls
+    for index,channel in enumerate(("available","user"),1):
+        mode[0]=channel;check()
+        ctl["confirm"].emit("clicked");ctl["confirm"].emit("clicked");spin(settled)
+        assert "已更新至 0.4.0" in ctl["status"].get_text()
+        assert calls.count("install")==index
     # Native navigation: select an old page then a new page, verify both directions.
     row=app._navigation_rows["permissions"];row.get_parent().select_row(row)
     assert stack.get_visible_child_name()=="permissions"

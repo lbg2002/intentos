@@ -1,0 +1,29 @@
+name: Assistant software update tests
+on:
+  push:
+    branches: [feature/one-click-software-update-assistant]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: /usr/bin/python3 scripts/test-intentos-update.py -v
+      - name: Prepare isolated desktop
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-gi gir1.2-gtk-4.0 xvfb xauth dbus-x11 fonts-noto-cjk
+      - name: GTK consent and navigation
+        env:
+          GTK_A11Y: none
+          QC_ISOLATED_DESKTOP: "1"
+          GSK_RENDERER: cairo
+        run: |
+          export HOME="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$HOME/runtime" INTENTOS_BASE_DIR="$HOME/test"
+          mkdir -m700 "$XDG_RUNTIME_DIR" "$INTENTOS_BASE_DIR"
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/test-intentos-settings-update.py

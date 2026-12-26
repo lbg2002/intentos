@@ -1,13 +1,16 @@
-# 应用内更新（安全检查、校验下载与安装交接）
+# 应用内软件更新
 
-独立设置模块 `desktop/settings/intentos_update.py`，只响应用户主动操作，不轮询、不启动服务。只查询固定仓库 HTTPS latest Release，404 为暂无可读取正式发行；草稿、预览、未知标签/安装身份/渠道、降级或同版本不下载。DEB 依据实际 dpkg 已安装身份、精确版本与架构判断；同时存在用户版/DEB、源码候选或非精确 SemVer 版本不能假装自己是旧正式版。现有用户安装器无正式归档发布契约及安装期运行任务原子保护，本版不自动安装 ZIP/脚本、不隐式 sudo、不切换安装渠道。用户版仍可主动检查官方正式发行，显示发行页及目前不能比较的原因。
+在「关于与更新」点「检查更新」。发现同渠道的较新正式版本时，居中弹出版本号和本次更新说明。「稍后」不会下载，点「确定更新」后可关闭设置。后台完成下载、校验和安装，传输时可取消。系统 DEB 可能弹出系统授权。保持现有进程和任务运行，新版本在下次启动后生效。仅按需联网。
 
-DEB 更新实际下载前，应由用户确认；重新查询时发行版、文件名、SHA256 或当前安装状态变化则拒绝。每个文件只接受固定仓库 tag 下的精确资产；最多一次 HTTPS 固定 GitHub CDN 重定向；校验 SHA256SUMS 的唯一条目及可用的 GitHub asset.digest，完整大小/上限/超时/取消/磁盘空间有界，验证失败不保留部分文件。另核对 DEB 包名/架构/版本。校验完成后交给用户独立安装，由系统安装器决定是否安装。不会调用包管理器来执行安装、停止正在运行的任务或服务、也不更改任何审批/权限；必须在所有任务及待审批结束、关闭软件之后由用户独立进行。SHA256 基于固定 HTTPS 官方来源，不是数字签名或独立 GPG 证明。DEB 元数据检查不是 APK/DEB 内容安全认证。未实现下载归档的自动执行。
+## 渠道与发布
 
-验收：2026-12-25 lbg 匿名 GET 固定 `https://api.github.com/repos/lbg2002/intentos/releases/latest` 实际 HTTP 404，因此本机真实发行下载/升级不可测，不下载未知包。离线三组合同测试使用合成数据（不是发行物）；覆盖草稿/预览、旧版/渠道、错误资产、错误 URL、校验与包身份不符、用户取消、先检查后变化和部分文件清理。命令 `/usr/bin/python3 scripts/test-intentos-update.py -v`。没有读取个人 GitHub token 或执行未知程序。
+只查询 lbg2002/intentos 的 GitHub 最新正式发行版，标签为 vX.Y.Z。包名为 intentos_X.Y.Z_amd64.deb 或 intentos_X.Y.Z_amd64_user.tar.gz，另支持 arm64。必须有同次发布的 SHA256SUMS，若 GitHub 提供资产摘要则要求一致。SHA256 依赖官方 HTTPS 来源，不能代替独立签名。没有正式版、仅有预发布、安装方式混用、版本未知、同版或旧版均不会安装。下载时重新核实版本、资产、说明摘要及本地身份，安装前再校验文件。
 
-## 用户包渠道
+- DEB 通过 dpkg 识别并核实包名、版本及架构，调用系统 pkexec 和 apt-get，禁止移除其他包。核实安装版本后才显示成功。
+- 用户包根目录与去掉 .tar.gz 的包名一致。intentos-release.json 记录 version_base、version、channel、source_commit 和 arch。候选用户版只接受严格高于 version_base 的正式版。沿用现有预构建安装目录结构。拒绝链接、特殊文件、不安全路径和过大归档。当前已安装版本的安装器在文件锁内确认现用版本未变，再切换到独立目录。不会执行刚下载的安装脚本。旧版需要先安装包含此更新组件的版本。
 
-正式用户包名称固定为 `intentos_X.Y.Z_(amd64|arm64)_user.tar.gz`，根目录与去掉 .tar.gz 的文件名完全一致。包内附 `intentos-release.json`，字段 `version_base`（严格 X.Y.Z）、`version`（正式包等于 base）、`channel`（release）、`source_commit`（完整 40 字节十六进制 Git SHA）与 `arch`（amd64/arm64）。包应包含完整独立安装工程，至少需要 `bin/intentosd`、`bin/intentosctl`、`desktop/settings/intentos-settings.py`、`scripts/install-user.py`；校验清单 `SHA256SUMS` 位于同一正式 release。候选包记录相同字段，channel=candidate，version=base+qc.提交前12字符，比较以 base 为严格下界。候选 0.1.0+qc.* 只接受严格高于 0.1.0 的正式版；不降级也不同号覆盖。缺标识不猜测。经验证的本地安装器将标识写入对应 revision，rollback 仍使用对应原版本。
+## 运行保护和验证范围
 
-用户包不自动解包或执行。下载之后只读检查 tar 布局、来源/版本/架构标识、普通文件、无危险链接和特殊对象、不接受异常路径/过大归档；由用户在所有任务和审批结束后按照正式 release 的安全手动安装说明操作。无可验证的官方资产时不尝试访问其他地址。
+运行时检查本机守护进程报告的待审批数和最近 100 条任务。检测到未完成任务、需要恢复、审批或服务响应异常时停止安装。此检查不构成全局任务锁，无法排除检查后刚启动的任务。不会强行退出桌面程序、停止服务、变更审批或启用旧扩展。
+
+运行 `/usr/bin/python3 scripts/test-intentos-update.py -v` 检验合成发行、拒绝路径、模拟系统包授权和临时 HOME 下真实用户安装器的切换。分支 CI 在隔离显示环境下运行 `scripts/test-intentos-settings-update.py`，验证原生 GTK 页、弹窗、取消和单次提交。真实 GitHub 正式包、系统授权与运行中服务升级需另测。
