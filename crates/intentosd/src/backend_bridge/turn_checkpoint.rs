@@ -2710,6 +2710,70 @@ pub fn validate_quick_approval(
 #[cfg(test)]
 mod qc_approval_gate_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn restricted_release_cli_checkpoint_refuses_without_consuming() {
+        use crate::config::{AppConfig, XdgPaths};
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("home");
+        let dir = tmp.path().join("fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf();
+        let xdg = XdgPaths::resolve(Some(&base), repo.clone());
+        xdg.ensure_dirs().unwrap();
+        let cfg = AppConfig { authorized_directories: vec![dir.display().to_string()], ..AppConfig::default() };
+        std::fs::write(xdg.config_dir.join("config.toml"), toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        let core = IntentOsCore::initialize_with_simulated_settings(&base, repo.clone()).unwrap();
+        let opts = DiscoveryOptions::isolated_for_test(base.clone());
+        let session = core.sessions.get_or_create(Some("restricted_release_cli_checkpoint"));
+        let task_id = "restricted_release_fixture_task";
+        let target = dir.join("fixture.txt");
+        let args = json!({"path":target, "content":"benign fixture"});
+        let desc = core.broker.get_descriptor("file.write").unwrap();
+        let pa = core.policy.issue_pending_approval(task_id, desc, &args,
+            "legacy CLI pending confirmation", true);
+        let disc: DiscoveredBackend = serde_json::from_value(json!({
+            "id":"zcode","name":"ZCode fixture","label":"ZCode fixture",
+            "available":false,"installed":false,"binary_path":null,
+            "default_reasoning_effort":"default","models":[],"providers":[]
+        })).unwrap();
+        let active = ActiveBackendSelection {
+            backend:"zcode".into(),provider:"fixture".into(),model:"fixture".into(),
+            reasoning_effort:"default".into(),base_url:None,pinned:true,
+            auto_selected:false,direct_http_capable:false,pill_label:"fixture".into()
+        };
+        let mut ledger = TurnEffectLedger::new("restricted_release_fixture_turn")
+            .with_privacy(PrivacySessionPolicy::Standard);
+        ledger.bind_persistence(core.state_db.clone(),task_id,session.session_id.clone(),PrivacySessionPolicy::Standard);
+        let cp = SuspendedTurnCheckpoint {
+            created_at_instant: Instant::now(), approval_id:pa.approval_id.clone(),
+            pending_approval:pa.clone(),task_id:task_id.into(),session:session.clone(),
+            user_text:"create a fixture note".into(),incognito:false,active,
+            discovery_opts:opts.clone(),extra_blocks:vec![],sys_text:"fixture".into(),
+            taints:vec![Taint::User],data_class:DataClass::Personal,memory_hits:vec![],
+            memory_dot:None,context_compression:crate::memory_hub::ContextCompressionStats::default(),
+            rounds_used:1,paused_call_id:"fixture_call".into(),paused_canonical_tool:"file.write".into(),
+            paused_parsed_args:args,remaining_tool_calls:vec![],effect_ledger:ledger,
+            dialect:SuspendedDialectState::Cli {disc,transcript_history:vec![],prior_round_tool_results:vec![],allow_broker_tools:true},
+        };
+        assert!(save_suspended_checkpoint_with_db(&core.state_db,cp,PrivacySessionPolicy::Standard).unwrap());
+        let payload = json!({"approval_id":pa.approval_id,"nonce":pa.nonce,"digest":pa.digest,
+            "session_id":session.session_id,"decision":"once"});
+        let result = crate::backend_bridge::resume_approved_turn_with_options(&core,&payload,&opts).await;
+        assert!(matches!(result,Err(e) if e.to_string().contains("尚未验收")));
+        assert!(pending_binding(&pa.approval_id).is_some());
+        assert!(core.policy.peek_pending_approval(&pa.approval_id).is_some());
+        let checkpoint_before = core.state_db.get_suspended_checkpoint_row(&pa.approval_id).unwrap().unwrap().checkpoint_json;
+        assert!(!target.exists());
+        clear_in_memory_suspended_checkpoints();
+        drop(core);
+        let restarted = IntentOsCore::initialize_with_simulated_settings(&base,repo).unwrap();
+        let result = crate::backend_bridge::resume_approved_turn_with_options(&restarted,&payload,&opts).await;
+        assert!(matches!(result,Err(e) if e.to_string().contains("尚未验收")));
+        assert_eq!(restarted.state_db.get_suspended_checkpoint_row(&pa.approval_id).unwrap().unwrap().checkpoint_json,checkpoint_before);
+        assert!(!target.exists());
+    }
+
     #[test]
     fn requires_original_session_scope_credentials_and_live_expiry() {
         let args = json!({});
